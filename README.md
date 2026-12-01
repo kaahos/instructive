@@ -157,6 +157,7 @@ model and the samples per instruction, and returns its findings hottest first.
 | `MegamorphicCallRule` | virtual and interface calls dispatching through a vtable or itable stub, whose cost the agent attributes to the call | [Finding megamorphic calls](#finding-megamorphic-calls) |
 | `MissedVectorisationRule` | unrolled loops whose copies do the same scalar operations on adjacent elements, which C2 didn't vectorise, often because two arrays might overlap | [Finding missed vectorisation](#finding-missed-vectorisation) |
 | `FetchInLoopRule` | hot loops that execute atomic updates, fences, or acquire loads and release stores on every iteration, as `Atomic*`, `LongAdder` and volatile fields compile to | [Finding atomics in hot loops](#finding-atomics-in-hot-loops) |
+| `AllocationInLoopRule` | hot loops that allocate from the TLAB: autoboxing, and objects and arrays created per element, that escape analysis didn't remove | [Finding allocation in hot loops](#finding-allocation-in-hot-loops) |
 
 ## Finding long dependency chains
 
@@ -1656,6 +1657,145 @@ iteration, and timer samples can't tell an uncontended update from one whose cac
 moving between cores. A stack profile that resolves inlined frames also shows calls such
 as `AtomicLong.addAndGet` as hot; volatile field accesses and barriers the compiler
 inserts have no frame of their own, and show up here only.
+
+## Finding allocation in hot loops
+
+C2 allocates small objects inline, from the thread's TLAB (thread-local allocation
+buffer): it loads the TLAB's top from the current thread, adds the object's size, checks
+the result against the TLAB's end, stores it back as the new top, and initialises the
+object's header, class and fields. Autoboxing an `int` outside `Integer`'s cache
+(-128 to 127), and creating an object or array per element, compiles to this when escape
+analysis can't remove the object. The garbage collector's share of the cost runs
+elsewhere, mostly in its own threads, so a profile of the loop doesn't show it.
+
+### Boxing into an array
+
+```java
+static long boxIntegers(int[] data, Integer[] out) {
+    for (int i = 0; i < data.length; i++) {
+        out[i] = data[i];        // Integer.valueOf: a new Integer for values outside the cache
+    }
+    return out[out.length - 1];
+}
+```
+
+On 4,096 elements from 1,000 up, one thread, on an Apple M2 (best of 10 rounds; Linux in
+Docker):
+
+| loop body | JDK 17 (Linux) | JDK 21 (Linux) | JDK 25 (Linux) | JDK 25 (macOS) |
+|---|---|---|---|---|
+| `out[i] = data[i]` into an `int[]` | 0.052 ns/element | 0.050 | 0.049 | 0.051 |
+| `out[i] = data[i]` into an `Integer[]` | 3.72 | 3.79 | 3.69 | 1.50 |
+| `out[i] = data[i] & 127` into an `Integer[]`: every box cached | 1.11 | 1.08 | 1.19 | 1.18 |
+| `out[i] = data[i]` into a `Long[]` | 3.98 | 3.93 | 3.97 | 1.80 |
+| `list.add(data[i])` on an `ArrayList<Integer>` | 4.83 | 4.78 | 5.14 | 2.91 |
+| `out[i] = new int[] {data[i], i}` | 4.38 | 4.39 | 4.19 | 2.12 |
+| `Integer sum = 0; sum += data[i]` | 3.27 | 3.15 | 0.39 | 0.44 |
+
+On Linux the cached boxes cost a third of the allocated ones; what remains is storing a
+reference into the array, with G1's write barrier. The boxed sum is the clearest difference between
+JDKs: on 17 and 21 every partial sum is a new `Integer`, two per iteration of the loop
+unrolled twice; JDK 25's escape analysis removes them, and the loop doesn't allocate.
+
+The `Integer[]` loop on JDK 25 (Linux, AArch64). C2 has rotated it: the TLAB check for the
+next element ends the iteration (`+0x124`-`+0x134`), and the iteration starts by storing
+the new top (`str x12, [x28, #0x1c8]`; `x28` is the thread) and initialising the box:
+
+```
+  bytes                     count  offset  instruction
+  8c e7 00 f9                   0  +0x094  str x12, [x28, #0x1c8]
+  4d 03 a0 d2                   0  +0x098  mov x13, #0x1a0000
+  0d a5 9b f2                   0  +0x09c  movk x13, #0xdd28
+  0b 00 00 f9                   0  +0x0a0  str x11, [x0]
+  0d 08 00 b9                   0  +0x0a4  str w13, [x0, #0x8]
+  90 61 80 f9                   0  +0x0a8  prfm pstl1keep, [x12, #0xc0]
+  1f 0c 00 b9                   2  +0x0ac  str wzr, [x0, #0xc]
+  1d 0c 00 b9                   4  +0x0b0  str w29, [x0, #0xc]
+  bf 3a 03 d5                   0  +0x0b4  dmb ishst
+  eb 03 00 aa                  12  +0x0b8  mov x11, x0
+  ...
+  90 23 41 39                  41  +0x0c8  ldrb w16, [x28, #0x48]
+  50 0c 00 35                   0  +0x0cc  cbnz w16, <G1 pre-barrier>
+  8b 01 00 b9                   2  +0x0d0  str w11, [x12]
+  ...
+  0d 02 40 39                  12  +0x0f8  ldrb w13, [x16]
+  ...
+  7d 11 40 b9                   7  +0x114  ldr w29, [x11, #0x10]
+  ac 03 02 11                   0  +0x118  add w12, w29, #0x80
+  9f 01 04 71                   0  +0x11c  cmp w12, #0x100
+  c3 02 00 54                   0  +0x120  b.lo <the cache>
+  80 e7 40 f9                   0  +0x124  ldr x0, [x28, #0x1c8]
+  8b ef 40 f9                   3  +0x128  ldr x11, [x28, #0x1d8]
+  0c 40 00 91                   0  +0x12c  add x12, x0, #0x10
+  9f 01 0b eb                   1  +0x130  cmp x12, x11
+  e3 fa ff 54                   0  +0x134  b.lo <+0x90>
+```
+
+The box is 16 bytes (`add x12, x0, #0x10`): the mark word (`str x11, [x0]`), the compressed
+class pointer (`str w13, [x0, #0x8]`), and the `int`, zeroed and then stored. The
+`dmb ishst` after it is the barrier that makes the object's fields visible before the
+reference to it. Most of the loop's samples aren't on the allocation but on storing the
+reference with G1's barriers (`ldrb w16, [x28, #0x48]`, whether marking is active; the
+card table load at `+0x0f8`). On x86 the same sequence is `mov rax, qword ptr [r15 + 0x1c8]`,
+`mov r10, rax`, `add r10, 0x10`, `cmp r10, qword ptr [r15 + 0x1d8]`, `jb`, and
+`mov qword ptr [r15 + 0x1c8], r10`; JDK 17 and 21 keep the TLAB at other offsets in the
+thread.
+
+### The rule
+
+`AllocationInLoopRule` takes an `AllocationModel` (`Aarch64AllocationModel`,
+`X86AllocationModel`, or `AllocationModel.forArchitecture(os.arch)`), which recognises
+loads and stores of fields of the thread register (`x28`, `r15`), adds of a size
+(`add`, `lea`, of a constant or of a register for an array whose length is computed),
+register moves and compares. An allocation is a store to a thread field whose value is an
+add to a load of the same field, through any moves, and which is compared with another
+thread field. Offsets aren't assumed, since they differ between JDKs, and the compare
+leaves out other thread-local counters that are loaded, changed and stored back, such as
+the index of G1's barrier queues. Values are traced across the loop's back edge too,
+since the store of the new top can start the iteration. The stores addressed by the new
+object are its initialisation.
+
+Each allocation belongs to the smallest natural loop containing it, or, if none does, to
+the cycle in the control flow graph containing it. On x86, the `list.add` loop on JDK 25 is
+entered in its middle and, because calls are assumed to return, also reached through an
+uncommon trap's call; neither entry dominates the other, so it is no natural loop. A loop
+is reported if it has at least 10% of the method's samples (or always, without samples).
+For the profile above:
+
+```java
+List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
+List<AllocationInLoop> findings = new AllocationInLoopRule(new Aarch64AllocationModel())
+        .apply(code, new Aarch64RegisterModel(), i -> profile.count((int) (i.address() - profile.address())));
+AllocationInLoop loop = findings.get(0);
+loop.header();                                   // +0x10c, where the loop is entered
+AllocationInLoop.Allocation box = loop.allocations().get(0);
+box.size();                                      // 16
+box.store();                                     // str x12, [x28, #0x1c8]
+box.fastPath();                                  // the str, ldr x0, ldr x11, add, cmp
+box.initialisation();                            // str x11, [x0]; str w13, [x0, #0x8]; str wzr, [x0, #0xc]; str w29, [x0, #0xc]
+loop.samples();                                  // 95, all of the method's
+loop.allocationSamples();                        // 10, on the allocation and the instructions after it
+```
+
+Whether a loop allocates can't always be read from the source, or even from the JDK
+version. `map.get(key)` on a `HashMap<Integer, String>`, with an `int` key from a random
+number generator, boxes the key for the lookup. Where C2 inlines the whole lookup, it
+removes the box and the loop doesn't allocate. Where the box is compared by reference with
+the node's key and passed to a call C2 doesn't inline, it is allocated, 16 bytes per lookup
+(24 of 78 samples on JDK 25, macOS). JDK 17 removed the box in every run so far, and JDK 21
+and 25 mostly allocated it, but the same Alpine OpenJDK 21 build allocated it on an Apple M2
+and removed it on a GitHub Actions arm64 runner. Measured with
+`ThreadMXBean.getCurrentThreadAllocatedBytes()`, the rule's findings matched what the
+thread allocated in every case. The tests check both directions: with escape analysis on,
+a loop the rule reports no allocation in has to show none in
+`ThreadMXBean.getCurrentThreadAllocatedBytes()`, and one it reports has to show the
+object's size per element; with escape analysis off (`-XX:-DoEscapeAnalysis`), this loop
+and the boxed sum always allocate, and have to be found.
+
+An allocation on a path the loop rarely takes, such as growing an `ArrayList`'s array, is
+reported too, with its own samples (none, in the `list.add` loop). The class allocated
+isn't named: the code has its class pointer as an immediate, which only the JVM can
+resolve.
 
 ## Using it
 
