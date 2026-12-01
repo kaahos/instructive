@@ -71,6 +71,8 @@ tasks.withType<Test>().configureEach {
             "-XX:CompileCommand=dontinline,instructive.agenttest.MissedVectorisationTest::intersect",
             // FetchInLoopTest's loops, each profiled as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.FetchInLoopTest::*",
+            // AllocationInLoopTest's loops, each profiled as a method of its own.
+            "-XX:CompileCommand=dontinline,instructive.agenttest.AllocationInLoopTest::*",
             // DispatchAttributionTest profiles the loop as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.DispatchAttributionTest::sumAreas",
             // MethodNamesTest looks for these as compiled methods of their own.
@@ -106,10 +108,24 @@ val noSuperWordTest = tasks.register<Test>("noSuperWordTest") {
     jvmArgs("-XX:-UseSuperWord")
 }
 
+// Tests tagged "no-escape-analysis" need a JVM of their own, in which C2 doesn't remove
+// allocations that don't escape: whether it can depends on what it inlines, which varies
+// between JDKs and machines.
+val noEscapeAnalysisTest = tasks.register<Test>("noEscapeAnalysisTest") {
+    description = "Runs the tests that need C2's escape analysis turned off."
+    group = "verification"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform {
+        includeTags("no-escape-analysis")
+    }
+    jvmArgs("-XX:-DoEscapeAnalysis")
+}
+
 tasks.test {
     useJUnitPlatform {
-        excludeTags("small-counter-storage", "no-superword")
+        excludeTags("small-counter-storage", "no-superword", "no-escape-analysis")
     }
     // So that running the tests (as CI does) runs these too.
-    dependsOn(smallCounterStorageTest, noSuperWordTest)
+    dependsOn(smallCounterStorageTest, noSuperWordTest, noEscapeAnalysisTest)
 }

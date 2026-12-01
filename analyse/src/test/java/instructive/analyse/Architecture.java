@@ -1,7 +1,9 @@
 package instructive.analyse;
 
+import instructive.analyse.aarch64.Aarch64AllocationModel;
 import instructive.analyse.aarch64.Aarch64MemoryOrderingModel;
 import instructive.analyse.aarch64.Aarch64VectorisationModel;
+import instructive.analyse.x86.X86AllocationModel;
 import instructive.analyse.x86.X86MemoryOrderingModel;
 import instructive.analyse.x86.X86VectorisationModel;
 import instructive.parse.Disassembler;
@@ -14,22 +16,25 @@ import instructive.parse.x86.X86RegisterModel;
 /** An architecture's decoder and models, and where its listings are, for rules tested on both. */
 enum Architecture {
     AARCH64("", new Aarch64Disassembler(), new Aarch64RegisterModel(), new Aarch64VectorisationModel(),
-            new Aarch64MemoryOrderingModel()),
-    X86("x86/", new X86Disassembler(), new X86RegisterModel(), new X86VectorisationModel(), new X86MemoryOrderingModel());
+            new Aarch64MemoryOrderingModel(), new Aarch64AllocationModel()),
+    X86("x86/", new X86Disassembler(), new X86RegisterModel(), new X86VectorisationModel(), new X86MemoryOrderingModel(),
+            new X86AllocationModel());
 
     final String directory;
     final Disassembler disassembler;
     final RegisterModel registers;
     final VectorisationModel vectorisation;
     final MemoryOrderingModel ordering;
+    final AllocationModel allocation;
 
     Architecture(String directory, Disassembler disassembler, RegisterModel registers, VectorisationModel vectorisation,
-            MemoryOrderingModel ordering) {
+            MemoryOrderingModel ordering, AllocationModel allocation) {
         this.directory = directory;
         this.disassembler = disassembler;
         this.registers = registers;
         this.vectorisation = vectorisation;
         this.ordering = ordering;
+        this.allocation = allocation;
     }
 
     /** A listing in this architecture's directory. */
