@@ -106,7 +106,7 @@ public final class AllocationInLoopRule {
 
         // Cycles that aren't natural loops: entered at more than one place, which happens
         // when the control flow graph lets an uncommon trap's call fall through into a loop.
-        List<Set<Integer>> cycles = cycles(controlFlow);
+        List<Set<Integer>> cycles = Cycles.of(controlFlow);
 
         // Each allocation in the smallest natural loop containing it, or else the cycle.
         Map<Set<Integer>, List<AllocationInLoop.Allocation>> byLoop = new LinkedHashMap<>();
@@ -125,7 +125,7 @@ public final class AllocationInLoopRule {
             for (Set<Integer> cycle : cycles) {
                 if (cycle.contains(i) && (loop < 0 || !cycle.equals(bodies.get(loop)))) {
                     regions.add(cycle);
-                    regionHeaders.add(entry(controlFlow, cycle));
+                    regionHeaders.add(Cycles.entry(controlFlow, cycle));
                 }
             }
             for (int region = 0; region < regions.size(); region++) {
@@ -155,84 +155,6 @@ public final class AllocationInLoopRule {
                 .thenComparing(Comparator.comparingLong(AllocationInLoop::samples).reversed())
                 .thenComparingLong(AllocationInLoop::header));
         return findings;
-    }
-
-    // The control flow graph's strongly connected components with a cycle, as sets of
-    // instruction indexes (Tarjan's algorithm, iteratively).
-    private static List<Set<Integer>> cycles(ControlFlowGraph controlFlow) {
-        List<ControlFlowGraph.BasicBlock> blocks = controlFlow.blocks();
-        int n = blocks.size();
-        int[] index = new int[n];
-        int[] low = new int[n];
-        boolean[] onStack = new boolean[n];
-        java.util.Arrays.fill(index, -1);
-        java.util.ArrayDeque<Integer> stack = new java.util.ArrayDeque<>();
-        List<Set<Integer>> cycles = new ArrayList<>();
-        int counter = 0;
-        for (int root = 0; root < n; root++) {
-            if (index[root] >= 0) {
-                continue;
-            }
-            java.util.ArrayDeque<int[]> work = new java.util.ArrayDeque<>();
-            work.push(new int[] {root, 0});
-            index[root] = low[root] = counter++;
-            stack.push(root);
-            onStack[root] = true;
-            while (!work.isEmpty()) {
-                int[] frame = work.peek();
-                int block = frame[0];
-                List<Integer> successors = blocks.get(block).successors();
-                if (frame[1] < successors.size()) {
-                    int successor = successors.get(frame[1]++);
-                    if (index[successor] < 0) {
-                        index[successor] = low[successor] = counter++;
-                        stack.push(successor);
-                        onStack[successor] = true;
-                        work.push(new int[] {successor, 0});
-                    } else if (onStack[successor]) {
-                        low[block] = Math.min(low[block], index[successor]);
-                    }
-                    continue;
-                }
-                work.pop();
-                if (!work.isEmpty()) {
-                    int parent = work.peek()[0];
-                    low[parent] = Math.min(low[parent], low[block]);
-                }
-                if (low[block] == index[block]) {
-                    List<Integer> component = new ArrayList<>();
-                    int member;
-                    do {
-                        member = stack.pop();
-                        onStack[member] = false;
-                        component.add(member);
-                    } while (member != block);
-                    boolean cyclic = component.size() > 1 || blocks.get(block).successors().contains(block);
-                    if (cyclic) {
-                        Set<Integer> instructions = new TreeSet<>();
-                        for (int b : component) {
-                            for (int i = blocks.get(b).start(); i < blocks.get(b).end(); i++) {
-                                instructions.add(i);
-                            }
-                        }
-                        cycles.add(instructions);
-                    }
-                }
-            }
-        }
-        return cycles;
-    }
-
-    // The address of a cycle's entry: its first block, by address, entered from outside it.
-    private static long entry(ControlFlowGraph controlFlow, Set<Integer> cycle) {
-        for (int i : cycle) {
-            ControlFlowGraph.BasicBlock block = controlFlow.blocks().get(controlFlow.blockOf(i));
-            if (block.start() == i && block.predecessors().stream()
-                    .anyMatch(predecessor -> !cycle.contains(controlFlow.blocks().get(predecessor).start()))) {
-                return controlFlow.instructions().get(i).address();
-            }
-        }
-        return controlFlow.instructions().get(cycle.iterator().next()).address();
     }
 
     // The smallest loop containing instruction `i`, or -1.

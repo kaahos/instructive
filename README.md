@@ -158,6 +158,7 @@ model and the samples per instruction, and returns its findings hottest first.
 | `MissedVectorisationRule` | unrolled loops whose copies do the same scalar operations on adjacent elements, which C2 didn't vectorise, often because two arrays might overlap | [Finding missed vectorisation](#finding-missed-vectorisation) |
 | `FetchInLoopRule` | hot loops that execute atomic updates, fences, or acquire loads and release stores on every iteration, as `Atomic*`, `LongAdder` and volatile fields compile to | [Finding atomics in hot loops](#finding-atomics-in-hot-loops) |
 | `AllocationInLoopRule` | hot loops that allocate from the TLAB: autoboxing, and objects and arrays created per element, that escape analysis didn't remove | [Finding allocation in hot loops](#finding-allocation-in-hot-loops) |
+| `CardMarkRule` | hot loops storing references with the Serial and Parallel collectors' card-marking barrier, unconditional or with `-XX:+UseCondCardMark` | [Finding card-marking store barriers](#finding-card-marking-store-barriers) |
 
 ## Finding long dependency chains
 
@@ -1796,6 +1797,124 @@ An allocation on a path the loop rarely takes, such as growing an `ArrayList`'s 
 reported too, with its own samples (none, in the `list.add` loop). The class allocated
 isn't named: the code has its class pointer as an immediate, which only the JVM can
 resolve.
+
+## Finding card-marking store barriers
+
+The Serial and Parallel collectors track references from old objects to young ones with a
+card table: a byte per 512 bytes of heap. After every reference store, C2 marks the card of
+the address stored to as dirty. It shifts the address right by 9, adds the table's base, and
+stores a zero byte there:
+
+```
+  str w13, [x5]                     ; the reference store (a compressed oop)
+  lsr x13, x5, #9                   ; the card's index
+  strb wzr, [x19, x13, lsl #0]      ; dirty it: x19 holds the card table's base
+```
+
+On x86 it is `shr r8, 0x9` and `mov byte ptr [r14 + r8], r12b` (`r12` is the compressed
+oop base, zero here). The barrier is a second store per reference store, and the card table
+is shared: one 64- or 128-byte cache line of it covers the cards of 32 or 64 KiB of heap. So
+threads storing into objects within those few kilobytes of each other write the same line
+of the card table, even though their objects are on different lines, and the line can move
+between their cores. How much that costs depends on the machine, as below. With `-XX:+UseCondCardMark` C2 loads the card first and skips the store
+if it is already dirty, which costs a load and a branch per store instead. G1, ZGC and
+Shenandoah have barriers of their own, which this doesn't cover.
+
+### Two threads storing near each other
+
+Each thread stores references into its own 8-element slice of one `Object[]`, the slices
+1 KiB or 128 KiB apart: on different heap cache lines either way, with their cards on the
+same line of the card table at 1 KiB:
+
+```java
+static long store(Object[] array, int offset, Object[] values, int n) {
+    for (int i = 0; i < n; i++) {
+        array[offset + (i & 7)] = values[i & 15];
+    }
+    return array.length;
+}
+```
+
+With the Parallel collector:
+
+| | JDK 17, Docker on an M2 | JDK 21, Docker on an M2 | JDK 25, Docker on an M2 | JDK 25, x86-64 under Rosetta in Docker | JDK 25, macOS on an M2 | GitHub Actions runners |
+|---|---|---|---|---|---|---|
+| two threads, slices 1 KiB apart | 5.29 ns/store | 4.99 | 4.93 | 7.77 | 0.94 | 0.89 |
+| two threads, slices 128 KiB apart | 1.40 | 1.41 | 1.39 | 2.71 | 0.90 | 0.89 |
+| two threads 1 KiB apart, `-XX:+UseCondCardMark` (Serial) | 0.96 | 0.96 | 0.98 | 2.26 | 0.97 | |
+
+How much sharing a line of the card table costs depends heavily on the machine. Linux in
+Docker on an M2 made each store 3.5 times slower, and checking the card first removed the
+difference; macOS on the same cores barely showed it with two threads (four took 1.32 ns a
+store against 0.89 apart, eight 2.25 against 1.26), and GitHub Actions runners, x86-64 and
+arm64, not at all with two. The Docker result is likely an effect of the virtual machine,
+not of the card table alone. Storing `int`s instead, which needs no barrier, took 0.71 ns
+in Docker.
+
+Where the sharing was expensive, the samples didn't show where the time went. With one
+thread, or with the cards apart, the two card stores of the loop (unrolled twice) had about
+20% of the loop's samples in Docker on the M2. With four threads sharing the line, the store
+took 11 ns, and the card stores had 3%:
+
+```
+  bytes                     count  offset  instruction
+  11 0a 00 12                  83  +0x0c0  and w17, w16, #0x7
+  ff 01 0a 6b                 232  +0x0c8  cmp w15, w10
+  ...
+  ad 11 40 b9                 334  +0x0dc  ldr w13, [x13, #0x10]
+  ...
+  ad 00 00 b9                   1  +0x0f4  str w13, [x5]
+  ad fc 49 d3                   0  +0x0f8  lsr x13, x5, #9
+  ...
+  7f 7a 2d 38                  28  +0x104  strb wzr, [x19, x13, lsl #0]
+  ...
+  0f fc 49 d3                   7  +0x11c  lsr x15, x0, #9
+  ce 09 00 11                   0  +0x120  add w14, w14, #0x2
+  7f 7a 2f 38                   0  +0x124  strb wzr, [x19, x15, lsl #0]
+  0d 00 00 b9                  24  +0x128  str w13, [x0]
+  ...
+  eb fb ff 54                   0  +0x134  b.lt <+0xb0>
+```
+
+The card stores wait in the store buffer for the line, and the stall is sampled at the top
+of the next iteration, on the load of the next value and the compares around it.
+
+### The rule
+
+`CardMarkRule` takes a `CardMarkModel` (`Aarch64CardMarkModel`, `X86CardMarkModel`, or
+`CardMarkModel.forArchitecture(os.arch)`) and finds card marks in hot loops: a byte store
+of zero whose address comes, through adds and moves, from a right shift by 7 to 10 (the
+card shift, 9 unless `-XX:GCCardSizeInBytes` changes it) of the address of a reference
+store in the loop. A byte load of the same card, compared with 0, makes the mark
+conditional. G1's post-barrier, which also shifts by 9 and dirties a card, compares the card
+with its young value, 2, first, and isn't reported.
+
+Since a contended barrier's cost is sampled elsewhere, findings are ranked by the loop's
+samples, and the barrier's own samples (`barrierSamples()`, counting the instruction after
+each of its instructions) show what an uncontended barrier costs. For the single-threaded
+profile on Linux AArch64:
+
+```java
+List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
+List<CardMarkInLoop> findings = new CardMarkRule(new Aarch64CardMarkModel())
+        .apply(code, new Aarch64RegisterModel(), i -> profile.count((int) (i.address() - profile.address())));
+CardMarkInLoop loop = findings.get(0);
+loop.header();                         // +0xb0
+CardMarkInLoop.CardMark mark = loop.marks().get(0);
+mark.referenceStore();                 // str w13, [x5]
+mark.index();                          // lsr x13, x5, #9
+mark.dirty();                          // strb wzr, [x19, x13, lsl #0]
+mark.conditional();                    // false: -XX:+UseCondCardMark isn't set
+loop.samples();                        // 199, all of the method's
+loop.barrierSamples();                 // 82, on both marks and the instructions after them
+```
+
+A finding says the loop stores references with an unconditional (or conditional) card mark
+after each. Whether threads share lines of the card table depends on where their objects
+are, which the code doesn't show, and whether that is expensive depends on the machine. If
+more than one thread runs the loop, storing into objects within a few kilobytes of each
+other, `-XX:+UseCondCardMark` or spreading the objects apart avoids sharing the card
+table's lines.
 
 ## Using it
 

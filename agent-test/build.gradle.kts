@@ -73,6 +73,8 @@ tasks.withType<Test>().configureEach {
             "-XX:CompileCommand=dontinline,instructive.agenttest.FetchInLoopTest::*",
             // AllocationInLoopTest's loops, each profiled as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.AllocationInLoopTest::*",
+            // CardMarkTest's loops, each profiled as a method of its own.
+            "-XX:CompileCommand=dontinline,instructive.agenttest.CardMarkTest::store*",
             // DispatchAttributionTest profiles the loop as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.DispatchAttributionTest::sumAreas",
             // MethodNamesTest looks for these as compiled methods of their own.
@@ -108,6 +110,29 @@ val noSuperWordTest = tasks.register<Test>("noSuperWordTest") {
     jvmArgs("-XX:-UseSuperWord")
 }
 
+// Tests tagged "card-mark" need the Serial or Parallel collector, whose store barrier marks
+// cards unconditionally, or with -XX:+UseCondCardMark checks them first: one JVM each.
+val parallelGcTest = tasks.register<Test>("parallelGcTest") {
+    description = "Runs the tests that need the Parallel collector."
+    group = "verification"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform {
+        includeTags("card-mark")
+    }
+    jvmArgs("-XX:+UseParallelGC")
+}
+val condCardMarkTest = tasks.register<Test>("condCardMarkTest") {
+    description = "Runs the tests that need the Serial collector with -XX:+UseCondCardMark."
+    group = "verification"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform {
+        includeTags("card-mark")
+    }
+    jvmArgs("-XX:+UseSerialGC", "-XX:+UseCondCardMark")
+}
+
 // Tests tagged "no-escape-analysis" need a JVM of their own, in which C2 doesn't remove
 // allocations that don't escape: whether it can depends on what it inlines, which varies
 // between JDKs and machines.
@@ -124,8 +149,9 @@ val noEscapeAnalysisTest = tasks.register<Test>("noEscapeAnalysisTest") {
 
 tasks.test {
     useJUnitPlatform {
-        excludeTags("small-counter-storage", "no-superword", "no-escape-analysis")
+        excludeTags("small-counter-storage", "no-superword", "no-escape-analysis", "card-mark")
     }
     // So that running the tests (as CI does) runs these too.
-    dependsOn(smallCounterStorageTest, noSuperWordTest, noEscapeAnalysisTest)
+    dependsOn(smallCounterStorageTest, noSuperWordTest, noEscapeAnalysisTest, parallelGcTest, condCardMarkTest)
 }
+
