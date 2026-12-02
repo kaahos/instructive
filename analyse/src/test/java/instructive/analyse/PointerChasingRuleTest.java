@@ -108,6 +108,66 @@ class PointerChasingRuleTest {
         assertEquals(1, new PointerChasingRule().apply(method.code(), registers, method::count).size());
     }
 
+    @Test
+    void findsTheChaseThroughALinkedListOnX86() {
+        // The same loop on x86-64, unrolled twice. The heap needs no shift, so the
+        // compressed next pointers are addresses as loaded.
+        Architecture x86 = Architecture.X86;
+        Listing method = x86.load("linked-list-sum.tsv");
+        List<PointerChase> chases = new PointerChasingRule().apply(method.code(), x86.registers, method::count);
+        assertEquals(1, chases.size(), () -> describe(chases));
+        PointerChase chase = chases.get(0);
+        assertEquals(BASE + 0xf4, chase.loopHeader());
+        assertEquals("r11", chase.carriedRegister());
+        assertEquals(List.of("mov edi, dword ptr [r11 + 0x10]", "mov r11d, dword ptr [rdi + 0x10]"), texts(chase.cycle()));
+        assertEquals(chase.cycle(), chase.loads());
+        // Each node's item and the item's class word. The values are added straight from
+        // memory (add eax, dword ptr [rbx + 0xc]): not loads of their own.
+        assertEquals(List.of(
+                "mov r9d, dword ptr [r11 + 0xc]", "mov r13d, dword ptr [r9 + 0x8]",
+                "mov ebx, dword ptr [rdi + 0xc]", "mov edx, dword ptr [rbx + 0x8]"), texts(chase.dereferences()));
+        assertEquals(99, chase.samples());
+        // Not the loop counter's, nor the 45 on the back-edge's jl.
+        assertEquals(52, chase.chaseSamples());
+        // Without samples, the cold post-loop's chase too, which moves the pointer
+        // through ebp.
+        List<PointerChase> all = new PointerChasingRule().apply(method.code(), x86.registers);
+        assertEquals(2, all.size(), () -> describe(all));
+        assertEquals(List.of("mov ebp, dword ptr [r11 + 0x10]", "mov r11d, ebp"), texts(all.get(1).cycle()));
+    }
+
+    @Test
+    void leavesAnArrayWalkAloneOnX86() {
+        Architecture x86 = Architecture.X86;
+        Listing method = x86.load("array-list-sum.tsv");
+        assertTrue(new PointerChasingRule().apply(method.code(), x86.registers, method::count).isEmpty());
+        assertTrue(new PointerChasingRule().apply(method.code(), x86.registers).isEmpty());
+    }
+
+    @Test
+    void leavesLoopsWithoutLoadsOnTheirRecurrencesAloneOnX86() {
+        // The hash and delta decoding recurrences read memory, but through loads folded
+        // into their adds, addressed from the index, not from the carried value.
+        Architecture x86 = Architecture.X86;
+        for (String resource : List.of("hash-code.tsv", "delta-decode.tsv", "delta-encode.tsv")) {
+            assertTrue(new PointerChasingRule().apply(x86.load(resource).code(), x86.registers).isEmpty(), resource);
+        }
+    }
+
+    @Test
+    void findsAChaseThroughAnIndexOnX86() {
+        Architecture x86 = Architecture.X86;
+        List<Instruction> code = Listing.decode(x86.disassembler,
+                "8b 04 87", // mov eax, dword ptr [rdi + 4*rax]
+                "ff c9", // dec ecx
+                "75 f9", // jne 0x1000
+                "c3"); // ret
+        List<PointerChase> chases = new PointerChasingRule().apply(code, x86.registers);
+        assertEquals(1, chases.size());
+        assertEquals("rax", chases.get(0).carriedRegister());
+        assertEquals(List.of("mov eax, dword ptr [rdi + 4*rax]"), texts(chases.get(0).cycle()));
+    }
+
     private static List<String> texts(List<Instruction> instructions) {
         return instructions.stream().map(Instruction::text).toList();
     }

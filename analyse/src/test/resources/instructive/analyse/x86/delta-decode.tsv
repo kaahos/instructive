@@ -1,0 +1,106 @@
+# DependencyChainTest.decodeDeltas([I)V: previous += data[i]; data[i] = previous
+# C2 on JDK 25, Linux x86-64 (SSE4.2, Rosetta on an Apple M2; instructive.agenttest.DependencyChainTest.decodeDeltas([I)V L4), one second of samples. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 20	0	+0x008  sub rsp, 0x20
+41 81 7f 20 01 00 00 00	0	+0x00c  cmp dword ptr [r15 + 0x20], 0x1
+0f 85 68 01 00 00	0	+0x014  jne 0x7fffe800e382
+8b 56 0c	0	+0x01a  mov edx, dword ptr [rsi + 0xc]
+85 d2	0	+0x01d  test edx, edx
+0f 86 1b 01 00 00	0	+0x01f  jbe 0x7fffe800e340
+83 fa 01	0	+0x025  cmp edx, 0x1
+0f 8e e4 00 00 00	0	+0x028  jle 0x7fffe800e312
+44 8b 56 10	0	+0x02e  mov r10d, dword ptr [rsi + 0x10]
+83 fa 01	0	+0x032  cmp edx, 0x1
+0f 86 e7 00 00 00	0	+0x035  jbe 0x7fffe800e322
+44 8b da	0	+0x03b  mov r11d, edx
+41 ff cb	0	+0x03e  dec r11d
+44 3b da	0	+0x041  cmp r11d, edx
+0f 83 d8 00 00 00	0	+0x044  jae 0x7fffe800e322
+44 03 56 14	0	+0x04a  add r10d, dword ptr [rsi + 0x14]
+44 89 56 14	0	+0x04e  mov dword ptr [rsi + 0x14], r10d
+44 8b da	0	+0x052  mov r11d, edx
+41 83 c3 f9	0	+0x055  add r11d, -0x7
+41 b8 02 00 00 00	0	+0x059  mov r8d, 0x2
+41 83 fb 02	0	+0x05f  cmp r11d, 0x2
+0f 8e 8f 00 00 00	0	+0x063  jle 0x7fffe800e2f8
+45 33 c9	0	+0x069  xor r9d, r9d
+b9 40 1f 00 00	0	+0x06c  mov ecx, 0x1f40
+8b fa	0	+0x071  mov edi, edx
+41 2b f8	0	+0x073  sub edi, r8d
+83 c7 f9	0	+0x076  add edi, -0x7
+45 3b d8	0	+0x079  cmp r11d, r8d
+41 0f 4c f9	0	+0x07c  cmovl edi, r9d
+81 ff 40 1f 00 00	0	+0x080  cmp edi, 0x1f40
+0f 47 f9	0	+0x086  cmova edi, ecx
+41 03 f8	0	+0x089  add edi, r8d
+0f 1f 40 00	0	+0x08c  nop dword ptr [rax]
+46 03 54 86 10	2	+0x090  add r10d, dword ptr [rsi + 4*r8 + 0x10]
+46 89 54 86 10	0	+0x095  mov dword ptr [rsi + 4*r8 + 0x10], r10d
+46 03 54 86 14	0	+0x09a  add r10d, dword ptr [rsi + 4*r8 + 0x14]
+46 89 54 86 14	1	+0x09f  mov dword ptr [rsi + 4*r8 + 0x14], r10d
+46 03 54 86 18	0	+0x0a4  add r10d, dword ptr [rsi + 4*r8 + 0x18]
+46 89 54 86 18	1	+0x0a9  mov dword ptr [rsi + 4*r8 + 0x18], r10d
+46 03 54 86 1c	4	+0x0ae  add r10d, dword ptr [rsi + 4*r8 + 0x1c]
+46 89 54 86 1c	2	+0x0b3  mov dword ptr [rsi + 4*r8 + 0x1c], r10d
+46 03 54 86 20	4	+0x0b8  add r10d, dword ptr [rsi + 4*r8 + 0x20]
+46 89 54 86 20	5	+0x0bd  mov dword ptr [rsi + 4*r8 + 0x20], r10d
+46 03 54 86 24	5	+0x0c2  add r10d, dword ptr [rsi + 4*r8 + 0x24]
+46 89 54 86 24	2	+0x0c7  mov dword ptr [rsi + 4*r8 + 0x24], r10d
+46 03 54 86 28	7	+0x0cc  add r10d, dword ptr [rsi + 4*r8 + 0x28]
+46 89 54 86 28	1	+0x0d1  mov dword ptr [rsi + 4*r8 + 0x28], r10d
+46 03 54 86 2c	4	+0x0d6  add r10d, dword ptr [rsi + 4*r8 + 0x2c]
+46 89 54 86 2c	27	+0x0db  mov dword ptr [rsi + 4*r8 + 0x2c], r10d
+41 83 c0 08	0	+0x0e0  add r8d, 0x8
+44 3b c7	1	+0x0e4  cmp r8d, edi
+7c a7	5	+0x0e7  jl 0x7fffe800e290
+49 8b 5f 30	0	+0x0e9  mov rbx, qword ptr [r15 + 0x30]
+85 03	0	+0x0ed  test dword ptr [rbx], eax
+45 3b c3	0	+0x0ef  cmp r8d, r11d
+0f 8c 79 ff ff ff	0	+0x0f2  jl 0x7fffe800e271
+44 3b c2	0	+0x0f8  cmp r8d, edx
+7d 15	0	+0x0fb  jge 0x7fffe800e312
+66 66 90	0	+0x0fd  nop
+46 03 54 86 10	0	+0x100  add r10d, dword ptr [rsi + 4*r8 + 0x10]
+46 89 54 86 10	0	+0x105  mov dword ptr [rsi + 4*r8 + 0x10], r10d
+41 ff c0	0	+0x10a  inc r8d
+44 3b c2	0	+0x10d  cmp r8d, edx
+7c ee	0	+0x110  jl 0x7fffe800e300
+48 83 c4 20	0	+0x112  add rsp, 0x20
+5d	0	+0x116  pop rbp
+49 3b 67 28	0	+0x117  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 4b 00 00 00	0	+0x11b  ja 0x7fffe800e36c
+c3	0	+0x121  ret
+48 8b ee	0	+0x122  mov rbp, rsi
+44 89 14 24	0	+0x125  mov dword ptr [rsp], r10d
+89 54 24 04	0	+0x129  mov dword ptr [rsp + 0x4], edx
+be 6e ff ff ff	0	+0x12d  mov esi, 0xffffff6e
+90	0	+0x132  nop
+e8 a8 a6 ae ff	0	+0x133  call 0x7fffe7af89e0
+0f 1f 84 00 30 02 00 01	0	+0x138  nop dword ptr [rax + rax + 0x1000230]
+48 89 34 24	0	+0x140  mov qword ptr [rsp], rsi
+be e4 ff ff ff	0	+0x144  mov esi, 0xffffffe4
+66 90	0	+0x149  nop
+e8 90 a6 ae ff	0	+0x14b  call 0x7fffe7af89e0
+0f 1f 84 00 48 02 00 02	0	+0x150  nop dword ptr [rax + rax + 0x2000248]
+be f6 ff ff ff	0	+0x158  mov esi, 0xfffffff6
+66 90	0	+0x15d  nop
+e8 7c a6 ae ff	0	+0x15f  call 0x7fffe7af89e0
+0f 1f 84 00 5c 02 00 03	0	+0x164  nop dword ptr [rax + rax + 0x300025c]
+49 ba 17 e3 00 e8 ff 7f 00 00	0	+0x16c  movabs r10, 0x7fffe800e317
+4d 89 97 38 05 00 00	0	+0x176  mov qword ptr [r15 + 0x538], r10
+e9 5e 70 a1 ff	0	+0x17d  jmp 0x7fffe7a253e0
+e8 79 ca 9f ff	0	+0x182  call 0x7fffe7a0ae00
+e9 8e fe ff ff	0	+0x187  jmp 0x7fffe800e21a
+f4	0	+0x18c  hlt
+f4	0	+0x18d  hlt
+f4	0	+0x18e  hlt
+f4	0	+0x18f  hlt
+e9 4b a9 ae ff	0	+0x190  jmp 0x7fffe7af8ce0
+e8 00 00 00 00	0	+0x195  call 0x7fffe800e39a
+48 83 2c 24 05	0	+0x19a  sub qword ptr [rsp], 0x5
+e9 3c 73 a1 ff	0	+0x19f  jmp 0x7fffe7a256e0
+f4	0	+0x1a4  hlt
+f4	0	+0x1a5  hlt
+f4	0	+0x1a6  hlt
+f4	0	+0x1a7  hlt

@@ -344,6 +344,105 @@ class LongDependencyChainRuleTest {
     }
 
     @Test
+    void findsTheHashRecurrenceOnX86() {
+        // ArraysSupport.hashCode's 8x unrolled loop on x86-64: mov, shl, sub (31 * h) and
+        // an add with the element's load folded in, per element.
+        Architecture x86 = Architecture.X86;
+        Listing method = x86.load("hash-code.tsv");
+        List<DependencyChain> chains = new LongDependencyChainRule().apply(method.code(), x86.registers, method::count);
+        assertEquals(1, chains.size(), () -> describe(chains));
+        DependencyChain chain = chains.get(0);
+        assertEquals(DependencyChain.Kind.LOOP_CARRIED, chain.kind());
+        assertEquals(Optional.of("rbx"), chain.carriedRegister());
+        assertEquals(OptionalLong.of(Listing.BASE + 0xa3), chain.loopHeader());
+        List<Instruction> path = chain.criticalPath();
+        assertEquals(32, path.size(), () -> describe(chains));
+        assertEquals("mov r11d, ebx", path.get(0).text());
+        assertEquals("add ebx, dword ptr [rdx + 4*rax + 0x2c]", path.get(path.size() - 1).text());
+        List<String> mnemonics = path.stream().map(Instruction::mnemonic).collect(Collectors.toList());
+        for (int i = 0; i < mnemonics.size(); i += 4) {
+            assertEquals(List.of("mov", "shl", "sub", "add"), mnemonics.subList(i, i + 4), mnemonics::toString);
+        }
+        // The loads are folded into the adds: the only instruction off the cycle is the
+        // index the later elements' addresses use.
+        assertEquals(33, chain.length(), () -> describe(chains));
+        assertEquals("movsxd rax, ecx", chain.instructions().get(0).text());
+        assertEquals(96, chain.samples());
+        assertEquals(100, chain.spanSamples());
+        assertEquals(100, method.total());
+        // Without samples, the same and nothing else.
+        List<DependencyChain> unsampled = new LongDependencyChainRule().apply(method.code(), x86.registers);
+        assertEquals(1, unsampled.size(), () -> describe(unsampled));
+        assertEquals(chain.instructions(), unsampled.get(0).instructions());
+    }
+
+    @Test
+    void findsTheDeltaDecodingRecurrenceOnX86() {
+        // decodeDeltas's 8x unrolled loop on x86-64: previous += data[i] is an add from
+        // memory into the carried r10d, and data[i] = previous a store of it.
+        Architecture x86 = Architecture.X86;
+        Listing method = x86.load("delta-decode.tsv");
+        List<DependencyChain> chains = new LongDependencyChainRule().apply(method.code(), x86.registers, method::count);
+        assertEquals(1, chains.size(), () -> describe(chains));
+        DependencyChain chain = chains.get(0);
+        assertEquals(DependencyChain.Kind.LOOP_CARRIED, chain.kind());
+        assertEquals(Optional.of("r10"), chain.carriedRegister());
+        assertEquals(OptionalLong.of(Listing.BASE + 0x90), chain.loopHeader());
+        assertEquals(8, chain.criticalPathLength());
+        assertTrue(chain.criticalPath().stream().allMatch(i -> i.text().matches("add r10d, dword ptr \\[rsi \\+ 4\\*r8 \\+ 0x\\w+]")),
+                () -> describe(chains));
+        // The 8 adds and the 8 stores writing out each decoded value; not the loop
+        // counter, the compare or the branch.
+        assertEquals(16, chain.length(), () -> describe(chains));
+        assertEquals(8, chain.instructions().stream().filter(i -> i.text().matches("mov dword ptr \\[.*], r10d")).count());
+        assertEquals(65, chain.samples());
+        assertEquals(71, chain.spanSamples());
+    }
+
+    @Test
+    void findsNoChainInDeltaEncodingOnX86() {
+        // encodeDeltas on x86-64: the previous input is carried, but straight from a load.
+        Architecture x86 = Architecture.X86;
+        Listing method = x86.load("delta-encode.tsv");
+        assertEquals(List.of(), new LongDependencyChainRule().apply(method.code(), x86.registers, method::count));
+        assertEquals(List.of(), new LongDependencyChainRule(Integer.MAX_VALUE, 2).apply(method.code(), x86.registers));
+        // A sub reads a register a load wrote on the previous iteration...
+        DependencyGraph graph = DependencyGraph.of(method.code(), x86.registers);
+        boolean carriesALoad = false;
+        for (int i = 0; i < graph.size(); i++) {
+            if (graph.instruction(i).mnemonic().equals("sub")) {
+                for (int writer : graph.loopCarriedDependencies(i)) {
+                    carriesALoad |= graph.instruction(writer).kind() == InstructionKind.LOAD;
+                }
+            }
+        }
+        assertTrue(carriesALoad);
+        // ...but the only cycles are the loop counters, of the unrolled loop and the post-loop.
+        assertEquals(List.of(List.of("add r9d, 0x8"), List.of("inc r9d")), graph.recurrences().stream()
+                .map(r -> r.cycle().stream().map(i -> graph.instruction(i).text()).toList()).toList());
+    }
+
+    @Test
+    void chainsReadModifyWriteDestinationsOnX86() {
+        // x86's two-operand forms read their destination: eight add rax, 0x1 carried round
+        // a loop are a recurrence of eight; the counter's inc rcx isn't reported.
+        Architecture x86 = Architecture.X86;
+        List<String> code = new ArrayList<>(List.of(repeat("48 83 c0 01", 8))); // add rax, 0x1
+        code.add("48 ff c1"); // inc rcx
+        code.add("48 39 d1"); // cmp rcx, rdx
+        code.add("7c d8"); // jl 0x1000
+        code.add("c3"); // ret
+        List<Instruction> instructions = Listing.decode(x86.disassembler, code.toArray(new String[0]));
+        assertEquals(OptionalLong.of(Listing.BASE), instructions.get(10).branchTarget());
+        List<DependencyChain> chains = new LongDependencyChainRule().apply(instructions, x86.registers);
+        assertEquals(1, chains.size(), () -> describe(chains));
+        assertEquals(DependencyChain.Kind.LOOP_CARRIED, chains.get(0).kind());
+        assertEquals(Optional.of("rax"), chains.get(0).carriedRegister());
+        assertEquals(8, chains.get(0).criticalPathLength());
+        assertEquals(8, chains.get(0).length());
+    }
+
+    @Test
     void rejectsChainsShorterThanTwo() {
         assertThrows(IllegalArgumentException.class, () -> new LongDependencyChainRule(1, 8));
         assertThrows(IllegalArgumentException.class, () -> new LongDependencyChainRule(16, 0));
