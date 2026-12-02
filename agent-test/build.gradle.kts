@@ -73,6 +73,12 @@ tasks.withType<Test>().configureEach {
             "-XX:CompileCommand=dontinline,instructive.agenttest.FetchInLoopTest::*",
             // AllocationInLoopTest's loops, each profiled as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.AllocationInLoopTest::*",
+            // G1BarrierTest's loops, each profiled as a method of its own, and the container's
+            // add kept out of line, as RoaringBitmap's polymorphic Container.add was.
+            "-XX:CompileCommand=dontinline,instructive.agenttest.G1BarrierTest::store",
+            "-XX:CompileCommand=dontinline,instructive.agenttest.G1BarrierTest::selfAssigning",
+            "-XX:CompileCommand=dontinline,instructive.agenttest.G1BarrierTest::checked",
+            "-XX:CompileCommand=dontinline,instructive.agenttest.G1BarrierTest\$Container::add",
             // CardMarkTest's loops, each profiled as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.CardMarkTest::store*",
             // DispatchAttributionTest profiles the loop as a method of its own.
@@ -133,6 +139,19 @@ val condCardMarkTest = tasks.register<Test>("condCardMarkTest") {
     jvmArgs("-XX:+UseSerialGC", "-XX:+UseCondCardMark")
 }
 
+// Tests tagged "g1-barrier" need G1 with a small heap, so a full GC promotes an array to
+// an old region of known size (1 MiB at 128 MiB).
+val g1BarrierTest = tasks.register<Test>("g1BarrierTest") {
+    description = "Runs the tests that need G1 with a 128 MiB heap."
+    group = "verification"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform {
+        includeTags("g1-barrier")
+    }
+    jvmArgs("-XX:+UseG1GC", "-Xmx128m")
+}
+
 // Tests tagged "no-escape-analysis" need a JVM of their own, in which C2 doesn't remove
 // allocations that don't escape: whether it can depends on what it inlines, which varies
 // between JDKs and machines.
@@ -149,9 +168,11 @@ val noEscapeAnalysisTest = tasks.register<Test>("noEscapeAnalysisTest") {
 
 tasks.test {
     useJUnitPlatform {
-        excludeTags("small-counter-storage", "no-superword", "no-escape-analysis", "card-mark")
+        excludeTags("small-counter-storage", "no-superword", "no-escape-analysis", "card-mark", "g1-barrier")
     }
     // So that running the tests (as CI does) runs these too.
-    dependsOn(smallCounterStorageTest, noSuperWordTest, noEscapeAnalysisTest, parallelGcTest, condCardMarkTest)
+    dependsOn(smallCounterStorageTest, noSuperWordTest, noEscapeAnalysisTest, parallelGcTest, condCardMarkTest, g1BarrierTest)
 }
+
+
 

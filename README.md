@@ -159,6 +159,7 @@ model and the samples per instruction, and returns its findings hottest first.
 | `FetchInLoopRule` | hot loops that execute atomic updates, fences, or acquire loads and release stores on every iteration, as `Atomic*`, `LongAdder` and volatile fields compile to | [Finding atomics in hot loops](#finding-atomics-in-hot-loops) |
 | `AllocationInLoopRule` | hot loops that allocate from the TLAB: autoboxing, and objects and arrays created per element, that escape analysis didn't remove | [Finding allocation in hot loops](#finding-allocation-in-hot-loops) |
 | `CardMarkRule` | hot loops storing references with the Serial and Parallel collectors' card-marking barrier, unconditional or with `-XX:+UseCondCardMark` | [Finding card-marking store barriers](#finding-card-marking-store-barriers) |
+| `G1PostBarrierRule` | hot loops where G1's post-barrier has a large share of the samples: references to young objects stored into old ones | [Finding expensive G1 write barriers](#finding-expensive-g1-write-barriers) |
 
 ## Finding long dependency chains
 
@@ -1915,6 +1916,180 @@ are, which the code doesn't show, and whether that is expensive depends on the m
 more than one thread runs the loop, storing into objects within a few kilobytes of each
 other, `-XX:+UseCondCardMark` or spreading the objects apart avoids sharing the card
 table's lines.
+
+## Finding expensive G1 write barriers
+
+G1 tracks references between regions with its own post-barrier after every reference
+store. The barrier filters out what it can as cheaply as it can: a store that stays in its
+region (the address and the new value, XORed and shifted by the region size, are zero), a
+store of null, and a store into a young region (its card is young). Everything else, which
+is mostly references to young objects stored into old ones, runs the slow path: a StoreLoad
+fence, a reload of the card, and, when concurrent refinement has cleaned the card since it
+was last dirtied, dirtying it and pushing it onto the thread's queue for refinement.
+
+### An old array filled with new objects
+
+```java
+static long store(Object[] array, Object[] values, int n) {
+    for (int i = 0; i < n; i++) {
+        array[i & 1023] = values[i & 15];
+    }
+    return array.length;
+}
+```
+
+With G1 and a 128 MiB heap (1 MiB regions), the array either allocated just before each
+call, or kept across a full GC (`System.gc()`) so that it is in an old region; the values
+always allocated just before:
+
+| stores | JDK 17 (Linux) | JDK 21 (Linux) | JDK 25 (Linux) | JDK 25 (macOS) |
+|---|---|---|---|---|
+| young array, young values | 0.99 ns/store | 1.00 | 1.02 | 1.04 |
+| old array, old values | 0.98 | 0.98 | 0.99 | 1.35 |
+| old array, young values | 1.34 | 1.25 | 1.38 | 1.62 |
+
+(Apple M2 cores; Linux in Docker.) In the old-to-young loop on JDK 25 (Linux, AArch64), the
+part of the barrier a store crossing regions runs (from the card onwards) and the
+instructions just after its parts have 50 of the loop's 198 samples:
+
+```
+  bytes                     count  offset  instruction
+  91 23 41 39                  14  +0x094  ldrb w17, [x28, #0x48]       ; is marking active (the pre-barrier)
+  d1 07 00 35                   0  +0x098  cbnz w17, <pre-barrier>
+  d2 01 00 b9                  26  +0x09c  str w18, [x14]               ; the store
+  e0 03 12 aa                   0  +0x0a0  mov x0, x18
+  d1 01 00 ca                   0  +0x0a4  eor x17, x14, x0             ; address ^ new value
+  31 fe 54 d3                   0  +0x0a8  lsr x17, x17, #20            ; >> log2(region size)
+  51 01 00 b4                   6  +0x0ac  cbz x17, <done>              ; same region
+  20 01 00 b4                  17  +0x0b0  cbz x0, <done>               ; null
+  d1 fd 49 d3                   0  +0x0b4  lsr x17, x14, #9             ; the card
+  ...
+  31 02 0f 8b                   0  +0x0c4  add x17, x17, x15
+  2f 02 40 39                  32  +0x0c8  ldrb w15, [x17]
+  ff 09 00 71                   6  +0x0cc  cmp w15, #0x2                ; young card
+  21 09 00 54                   0  +0x0d0  b.ne <slow path>
+  11 0e 00 12                  31  +0x0d4  and w17, w16, #0xf
+  ...
+  bf 3b 03 d5                   0  +0x1f4  dmb ish                      ; slow path: StoreLoad
+  2f 02 40 39                  12  +0x1f8  ldrb w15, [x17]
+  cf f6 ff 34                   0  +0x1fc  cbz w15, <done>              ; already dirty
+  3f 02 00 39                   0  +0x200  strb wzr, [x17]              ; dirty it
+  8f 2b 40 f9                   0  +0x204  ldr x15, [x28, #0x50]        ; and queue it
+  ...
+```
+
+Within a region, young to young or old to old, the first `cbz` leaves the barrier, and it has
+1% of the samples or less. On x86 the same barrier is `xor r14, r13`, `shr r14, 0x14`, ...,
+`cmp byte ptr [r14], 0x2`, and on the slow path `lock add dword ptr [rsp - 0x40], 0x0`.
+JDK 17's young card value is 4 rather than 2.
+
+### The rule
+
+`G1PostBarrierRule` takes a `CardMarkModel` (the same one as `CardMarkRule`, which also
+describes XORs, shifts by a region size and fences) and finds G1 post-barriers in loops by
+their shape: an XOR of a reference store's address with another register, shifted right by
+20 to 29 (1 MiB to 512 MiB regions), and a card index (a shift by 9) of the same address
+whose card is compared with a non-zero constant, the young card value. Serial and Parallel
+card marks, unconditional or conditional, compare with 0 or not at all, and aren't
+reported. The barrier's instructions are everything that uses the XOR's and the card
+index's results, and the fences in their blocks. Its samples are only on what a store
+crossing regions runs past the region filter (the card index and what uses it, and the
+fences), and on the instruction after each. The pre-barrier, the store itself and the
+region filter aren't counted: every reference store runs them, whatever it stores. In a
+short loop they take their share of the samples regardless: on a GitHub Actions runner,
+stores within a region put 12% to 14% of their loop's samples on the region filter and the
+instructions next to it, and none past it.
+
+A loop is reported when it is hot (10% of the method's samples) and its barriers, past the
+region filter, have at least 5% of its samples. Stores crossing regions had 13% to 80% in
+the recorded listings, stores within a region none. For the loop above:
+
+```java
+List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
+List<G1PostBarrierInLoop> findings = new G1PostBarrierRule(new Aarch64CardMarkModel())
+        .apply(code, new Aarch64RegisterModel(), i -> profile.count((int) (i.address() - profile.address())));
+G1PostBarrierInLoop loop = findings.get(0);
+loop.barrierShare();                       // 0.25
+G1PostBarrierInLoop.Barrier barrier = loop.barriers().get(0);
+barrier.referenceStore();                  // str w18, [x14]
+barrier.regionCheck();                     // eor x17, x14, x0
+barrier.regionSize();                      // 1 MiB
+barrier.youngCheck();                      // ldrb w15, [x17]
+barrier.instructions();                    // eor ... cmp w15, #0x2, dmb ish, ldrb, cbz, strb wzr, the queueing
+```
+
+The recorded `list.add` and `Integer[]` boxing loops (from the allocation section) are
+reported too: their boxes are young, and the list's array and the `Integer[]` had survived
+earlier collections.
+
+### Storing a reference back where it came from
+
+[RoaringBitmap #294](https://github.com/RoaringBitmap/RoaringBitmap/pull/294) (2018) sped up
+appending to bitmaps, by about 13% in its benchmark with G1, by not storing a container
+back into the field it came from when `add` returned the same one:
+
+```java
+// before
+container = container.add(lowbits(value));
+// after
+C tmp = container.add(lowbits(value));
+if (tmp != container) {
+  container = tmp;
+}
+```
+
+G1's post-barrier doesn't check whether a store changes anything, only whether it crosses
+regions, and the appender lived much longer than its containers. The same in miniature,
+with `add` kept out of line as `Container.add` was (it was polymorphic) and returning
+`this`, the appender promoted by a full GC and the container allocated after it (G1,
+`-Xmx128m`):
+
+```java
+static long selfAssigning(Appender appender, int n) {
+    for (int i = 0; i < n; i++) {
+        appender.container = appender.container.add(i);
+    }
+    return appender.container.count;
+}
+```
+
+| | JDK 17 (Linux) | JDK 21 (Linux) | JDK 25 (Linux) | JDK 25 (macOS) |
+|---|---|---|---|---|
+| `add` out of line, self-assigning | 4.01 ns/add | 4.14 | 3.88 | 2.32 |
+| `add` out of line, checked first | 1.96 | 3.36 | 2.19 | 2.04 |
+| `add` inlined, self-assigning | 2.83 | 1.94 | 2.79 | 1.17 |
+| `add` inlined, checked first | 0.52 | 0.49 | 0.49 | 0.49 |
+
+(Apple M2 cores; Linux in Docker.) Checked first, the store goes from the loop altogether:
+with `add` out of line the branch around it is never taken, and C2 compiles it as an
+uncommon trap; inlined, C2 knows `add` returns `this`. Self-assigning, every call stores
+across regions into a card that isn't young, and runs the slow path. On JDK 25 (Linux,
+AArch64), `add` out of line:
+
+```
+  bytes                     count  offset  instruction
+  6d fe ff 97                   0  +0x06c  bl <Container.add>
+  ...
+  8a 23 41 39                   5  +0x07c  ldrb w10, [x28, #0x48]
+  0a 07 00 35                   0  +0x080  cbnz w10, <pre-barrier>
+  eb 03 00 aa                   0  +0x084  mov x11, x0
+  ab 03 00 b9                   6  +0x088  str w11, [x29]               ; appender.container = what add returned
+  aa 03 00 ca                   0  +0x08c  eor x10, x29, x0             ; the appender's field ^ the container
+  4a fd 54 d3                   0  +0x090  lsr x10, x10, #20
+  4a 01 00 b4                   0  +0x094  cbz x10, <done>
+  20 01 00 b4                   1  +0x098  cbz x0, <done>
+  aa ff 49 d3                   0  +0x09c  lsr x10, x29, #9
+  ...
+  4c 01 40 39                  10  +0x0b0  ldrb w12, [x10]
+  9f 09 00 71                   0  +0x0b4  cmp w12, #0x2
+  81 07 00 54                   0  +0x0b8  b.ne <slow path: dmb ish, ...>
+```
+
+`G1PostBarrierRule` reports the loop (the barrier has 16 of its 38 samples; most of the
+method's time is in `add`), and finds no barrier in the checked loop. With `add` inlined on
+JDK 17, the barrier checks the appender's own address (`x27`), which the loop never writes:
+the rule treats a register the loop doesn't write as a value's source in its own right, so
+it still ties the barrier to its store.
 
 ## Using it
 

@@ -47,6 +47,9 @@ public final class X86CardMarkModel implements CardMarkModel {
                     if (shift >= 7 && shift <= 10) {
                         return Optional.of(new CardIndex(X86RegisterModel.canonical(operands.get(0)), shift));
                     }
+                    if (shift >= 20 && shift <= 29) {
+                        return Optional.of(new RegionShift(X86RegisterModel.canonical(operands.get(0)), shift));
+                    }
                 }
                 return Optional.empty();
             }
@@ -76,6 +79,23 @@ public final class X86CardMarkModel implements CardMarkModel {
                     }
                 }
                 return Optional.empty();
+            }
+            case "xor" -> {
+                // "xor r14, r13", not a zeroing idiom
+                if (operands.size() == 2 && WIDE.matcher(operands.get(0)).matches() && WIDE.matcher(operands.get(1)).matches()
+                        && !operands.get(0).equals(operands.get(1))) {
+                    return Optional.of(new Xor(List.of(X86RegisterModel.canonical(operands.get(0)),
+                            X86RegisterModel.canonical(operands.get(1)))));
+                }
+                return Optional.empty();
+            }
+            case "mfence" -> {
+                return Optional.of(new Fence());
+            }
+            case "lock add", "lock or" -> {
+                // "lock add dword ptr [rsp - 0x40], 0x0": HotSpot's StoreLoad fence
+                return instruction.operands().matches("\\w+ ptr \\[rsp(?: [+-] 0x[0-9a-f]+)?\\], 0x0")
+                        ? Optional.of(new Fence()) : Optional.empty();
             }
             case "add" -> {
                 if (operands.size() != 2 || !WIDE.matcher(operands.get(0)).matches()) {

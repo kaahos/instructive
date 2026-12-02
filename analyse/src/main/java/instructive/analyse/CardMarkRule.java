@@ -169,6 +169,9 @@ public final class CardMarkRule {
         return smallest;
     }
 
+    // A register the loop doesn't write, standing for its value as a root.
+    private record Invariant(String register) {}
+
     // Traces values within one loop's body, through adds and moves.
     private static final class Tracer {
         final DependencyGraph graph;
@@ -187,8 +190,9 @@ public final class CardMarkRule {
         CardMarkInLoop.CardMark mark(int dirty, long[] samples) {
             CardStore store = (CardStore) operation(dirty);
             // The card's address: the table's base plus the card index.
-            Map<Integer, Set<Integer>> address = roots(dirty, store.address());
-            List<Integer> indexes = address.keySet().stream().filter(root -> operation(root) instanceof CardIndex).toList();
+            Map<Object, Set<Integer>> address = roots(dirty, store.address());
+            List<Integer> indexes = address.keySet().stream().filter(root -> operation(root) instanceof CardIndex)
+                    .map(root -> (Integer) root).toList();
             if (indexes.size() != 1) {
                 return null;
             }
@@ -198,7 +202,7 @@ public final class CardMarkRule {
             barrier.add(dirty);
             // The reference store the barrier follows: its address and the shifted value
             // come from the same instructions.
-            Set<Integer> shifted = roots(index, List.of(((CardIndex) operation(index)).source())).keySet();
+            Set<Object> shifted = roots(index, List.of(((CardIndex) operation(index)).source())).keySet();
             int referenceStore = -1;
             for (int i : body) {
                 Instruction instruction = graph.instruction(i);
@@ -211,7 +215,7 @@ public final class CardMarkRule {
                 if (usage.stored().isEmpty() || base.isEmpty()) {
                     continue;
                 }
-                Set<Integer> stored = new HashSet<>(roots(i, base).keySet());
+                Set<Object> stored = new HashSet<>(roots(i, base).keySet());
                 stored.retainAll(shifted);
                 if (!stored.isEmpty() && (referenceStore < 0 || distance(i, index) < distance(referenceStore, index))) {
                     referenceStore = i;
@@ -257,19 +261,25 @@ public final class CardMarkRule {
 
         // The instructions in the body that may compute the values of `registers` at
         // `user`, through adds and moves, each with the adds and moves on the way.
-        private Map<Integer, Set<Integer>> roots(int user, List<String> registers) {
-            Map<Integer, Set<Integer>> roots = new LinkedHashMap<>();
+        private Map<Object, Set<Integer>> roots(int user, List<String> registers) {
+            Map<Object, Set<Integer>> roots = new LinkedHashMap<>();
             for (String register : registers) {
                 roots(user, register, new TreeSet<>(), roots, 0);
             }
             return roots;
         }
 
-        private void roots(int user, String register, Set<Integer> path, Map<Integer, Set<Integer>> roots, int depth) {
+        private void roots(int user, String register, Set<Integer> path, Map<Object, Set<Integer>> roots, int depth) {
             if (depth > 8) {
                 return;
             }
-            for (int writer : writers(user, register)) {
+            Set<Integer> writers = writers(user, register);
+            if (writers.isEmpty()) {
+                // Not written in the loop: the register itself, such as an object the loop
+                // stores into, is the value's source.
+                roots.putIfAbsent(new Invariant(register), path);
+            }
+            for (int writer : writers) {
                 Operation operation = operation(writer);
                 if (path.contains(writer)) {
                     continue;
@@ -304,6 +314,11 @@ public final class CardMarkRule {
 
         private Operation operation(int i) {
             return described.get(i).orElse(null);
+        }
+
+        // An instruction's operation, or null if `root` is an invariant register.
+        private Operation operation(Object root) {
+            return root instanceof Integer i ? operation(i.intValue()) : null;
         }
     }
 }

@@ -1,0 +1,138 @@
+# Self.selfAssigning(LSelf$Appender;I)J: appender.container = appender.container.add(i), add kept out of line and returning this: the appender survived a full GC, the container is young, so each self-assignment crosses from old to young
+# C2 on JDK 25, Linux x86-64 (SSE4.2, Rosetta on an Apple M2), G1 with -Xmx128m (1 MiB regions), one second of samples. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 20	0	+0x008  sub rsp, 0x20
+41 81 7f 20 02 00 00 00	0	+0x00c  cmp dword ptr [r15 + 0x20], 0x2
+0f 85 e7 01 00 00	0	+0x014  jne 0x7fffe7ff8301
+89 54 24 08	0	+0x01a  mov dword ptr [rsp + 0x8], edx
+85 d2	0	+0x01e  test edx, edx
+0f 8e be 00 00 00	0	+0x020  jle 0x7fffe7ff81e4
+48 89 34 24	0	+0x026  mov qword ptr [rsp], rsi
+44 8b 5e 0c	0	+0x02a  mov r11d, dword ptr [rsi + 0xc]
+49 8b f3	0	+0x02e  mov rsi, r11
+33 ed	0	+0x031  xor ebp, ebp
+eb 0e	0	+0x033  jmp 0x7fffe7ff8143
+66 66 66 0f 1f 84 00 00 00 00 00	0	+0x035  nop word ptr [rax + rax]
+48 8b f0	6	+0x040  mov rsi, rax
+48 85 f6	0	+0x043  test rsi, rsi
+0f 84 85 00 00 00	13	+0x046  je 0x7fffe7ff81d1
+8b d5	0	+0x04c  mov edx, ebp
+90	0	+0x04e  nop
+e8 3c f9 ff ff	0	+0x04f  call 0x7fffe7ff7a90
+0f 1f 84 00 4c 01 00 00	0	+0x054  nop dword ptr [rax + rax + 0x14c]
+4c 8b 0c 24	0	+0x05c  mov r9, qword ptr [rsp]
+4d 8d 59 0c	0	+0x060  lea r11, [r9 + 0xc]
+41 80 7f 48 00	3	+0x064  cmp byte ptr [r15 + 0x48], 0x0
+0f 85 cd 00 00 00	0	+0x069  jne 0x7fffe7ff823c
+4c 8b d0	0	+0x06f  mov r10, rax
+45 89 13	2	+0x072  mov dword ptr [r11], r10d
+4d 8b c3	0	+0x075  mov r8, r11
+4c 33 c0	0	+0x078  xor r8, rax
+49 c1 e8 14	0	+0x07b  shr r8, 0x14
+0f 84 28 00 00 00	0	+0x07f  je 0x7fffe7ff81ad
+48 83 f8 00	0	+0x085  cmp rax, 0x0
+0f 84 1e 00 00 00	0	+0x089  je 0x7fffe7ff81ad
+4d 8b c3	0	+0x08f  mov r8, r11
+49 c1 e8 09	0	+0x092  shr r8, 0x9
+49 ba 00 c0 8c fc ff 7f 00 00	0	+0x096  movabs r10, 0x7ffffc8cc000
+4d 03 c2	0	+0x0a0  add r8, r10
+41 80 38 02	7	+0x0a3  cmp byte ptr [r8], 0x2
+0f 85 e7 00 00 00	1	+0x0a7  jne 0x7fffe7ff8294
+ff c5	5	+0x0ad  inc ebp
+3b 6c 24 08	2	+0x0af  cmp ebp, dword ptr [rsp + 0x8]
+7c 8b	0	+0x0b3  jl 0x7fffe7ff8140
+4c 8b 14 24	0	+0x0b5  mov r10, qword ptr [rsp]
+45 8b 5a 0c	0	+0x0b9  mov r11d, dword ptr [r10 + 0xc]
+49 63 43 0c	0	+0x0bd  movsxd rax, dword ptr [r11 + 0xc]
+48 83 c4 20	0	+0x0c1  add rsp, 0x20
+5d	0	+0x0c5  pop rbp
+49 3b 67 28	0	+0x0c6  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 1b 01 00 00	0	+0x0ca  ja 0x7fffe7ff82eb
+c3	0	+0x0d0  ret
+be f6 ff ff ff	0	+0x0d1  mov esi, 0xfffffff6
+90	0	+0x0d6  nop
+e8 04 08 b0 ff	0	+0x0d7  call 0x7fffe7af89e0
+0f 1f 84 00 d4 01 00 01	0	+0x0dc  nop dword ptr [rax + rax + 0x10001d4]
+48 89 34 24	0	+0x0e4  mov qword ptr [rsp], rsi
+eb cb	0	+0x0e8  jmp 0x7fffe7ff81b5
+48 8b f0	0	+0x0ea  mov rsi, rax
+48 83 c4 20	0	+0x0ed  add rsp, 0x20
+5d	0	+0x0f1  pop rbp
+e9 69 86 b1 ff	0	+0x0f2  jmp 0x7fffe7b10860
+be 6e ff ff ff	0	+0x0f7  mov esi, 0xffffff6e
+48 8b 2c 24	0	+0x0fc  mov rbp, qword ptr [rsp]
+89 54 24 04	0	+0x100  mov dword ptr [rsp + 0x4], edx
+66 66 90	0	+0x104  nop
+e8 d4 07 b0 ff	0	+0x107  call 0x7fffe7af89e0
+0f 1f 84 00 04 02 00 02	0	+0x10c  nop dword ptr [rax + rax + 0x2000204]
+be f6 ff ff ff	0	+0x114  mov esi, 0xfffffff6
+66 90	0	+0x119  nop
+e8 c0 07 b0 ff	0	+0x11b  call 0x7fffe7af89e0
+0f 1f 84 00 18 02 00 03	0	+0x120  nop dword ptr [rax + rax + 0x3000218]
+be f6 ff ff ff	0	+0x128  mov esi, 0xfffffff6
+66 90	0	+0x12d  nop
+e8 ac 07 b0 ff	0	+0x12f  call 0x7fffe7af89e0
+0f 1f 84 00 2c 02 00 04	0	+0x134  nop dword ptr [rax + rax + 0x400022c]
+45 8b 13	0	+0x13c  mov r10d, dword ptr [r11]
+49 83 fa 00	0	+0x13f  cmp r10, 0x0
+0f 84 26 ff ff ff	0	+0x143  je 0x7fffe7ff816f
+4d 8b 47 38	0	+0x149  mov r8, qword ptr [r15 + 0x38]
+4d 85 c0	0	+0x14d  test r8, r8
+0f 84 14 00 00 00	0	+0x150  je 0x7fffe7ff826a
+49 83 e8 08	0	+0x156  sub r8, 0x8
+4d 89 47 38	0	+0x15a  mov qword ptr [r15 + 0x38], r8
+4d 03 47 40	0	+0x15e  add r8, qword ptr [r15 + 0x40]
+4d 89 10	0	+0x162  mov qword ptr [r8], r10
+e9 05 ff ff ff	0	+0x165  jmp 0x7fffe7ff816f
+48 83 ec 10	0	+0x16a  sub rsp, 0x10
+4c 89 5c 24 08	0	+0x16e  mov qword ptr [rsp + 0x8], r11
+48 89 04 24	0	+0x173  mov qword ptr [rsp], rax
+49 8b fa	0	+0x177  mov rdi, r10
+49 8b f7	0	+0x17a  mov rsi, r15
+e8 6e f7 60 16	0	+0x17d  call 0x7ffffe6079f0
+48 8b 04 24	0	+0x182  mov rax, qword ptr [rsp]
+4c 8b 5c 24 08	0	+0x186  mov r11, qword ptr [rsp + 0x8]
+48 83 c4 10	0	+0x18b  add rsp, 0x10
+e9 db fe ff ff	0	+0x18f  jmp 0x7fffe7ff816f
+f0 83 44 24 c0 00	10	+0x194  lock add dword ptr [rsp - 0x40], 0x0
+41 80 38 00	26	+0x19a  cmp byte ptr [r8], 0x0
+0f 84 09 ff ff ff	0	+0x19e  je 0x7fffe7ff81ad
+41 c6 00 00	0	+0x1a4  mov byte ptr [r8], 0x0
+4d 8b 57 50	0	+0x1a8  mov r10, qword ptr [r15 + 0x50]
+4d 85 d2	0	+0x1ac  test r10, r10
+0f 84 14 00 00 00	0	+0x1af  je 0x7fffe7ff82c9
+49 83 ea 08	0	+0x1b5  sub r10, 0x8
+4d 89 57 50	0	+0x1b9  mov qword ptr [r15 + 0x50], r10
+4d 03 57 58	0	+0x1bd  add r10, qword ptr [r15 + 0x58]
+4d 89 02	0	+0x1c1  mov qword ptr [r10], r8
+e9 e4 fe ff ff	0	+0x1c4  jmp 0x7fffe7ff81ad
+48 83 ec 10	0	+0x1c9  sub rsp, 0x10
+48 89 44 24 08	0	+0x1cd  mov qword ptr [rsp + 0x8], rax
+49 8b f8	0	+0x1d2  mov rdi, r8
+49 8b f7	0	+0x1d5  mov rsi, r15
+e8 33 f7 60 16	0	+0x1d8  call 0x7ffffe607a10
+48 8b 44 24 08	0	+0x1dd  mov rax, qword ptr [rsp + 0x8]
+48 83 c4 10	0	+0x1e2  add rsp, 0x10
+e9 c2 fe ff ff	0	+0x1e6  jmp 0x7fffe7ff81ad
+49 ba c6 81 ff e7 ff 7f 00 00	0	+0x1eb  movabs r10, 0x7fffe7ff81c6
+4d 89 97 38 05 00 00	0	+0x1f5  mov qword ptr [r15 + 0x538], r10
+e9 df d0 a2 ff	0	+0x1fc  jmp 0x7fffe7a253e0
+e8 fa 2a a1 ff	0	+0x201  call 0x7fffe7a0ae00
+e9 0f fe ff ff	0	+0x206  jmp 0x7fffe7ff811a
+f4	0	+0x20b  hlt
+f4	0	+0x20c  hlt
+f4	0	+0x20d  hlt
+f4	0	+0x20e  hlt
+f4	0	+0x20f  hlt
+48 bb 00 00 00 00 00 00 00 00	0	+0x210  movabs rbx, 0x0
+e9 fb ff ff ff	0	+0x21a  jmp 0x7fffe7ff831a
+e9 bc 09 b0 ff	0	+0x21f  jmp 0x7fffe7af8ce0
+e8 00 00 00 00	0	+0x224  call 0x7fffe7ff8329
+48 83 2c 24 05	0	+0x229  sub qword ptr [rsp], 0x5
+e9 ad d3 a2 ff	0	+0x22e  jmp 0x7fffe7a256e0
+f4	0	+0x233  hlt
+f4	0	+0x234  hlt
+f4	0	+0x235  hlt
+f4	0	+0x236  hlt
+f4	0	+0x237  hlt

@@ -31,6 +31,7 @@ public final class Aarch64CardMarkModel implements CardMarkModel {
     private static final Pattern SHIFT = Pattern.compile("x\\d+, (x\\d+), #(\\d+)");
     private static final Pattern MEMORY = Pattern.compile("\\[(x\\d+|sp)(?:, (x\\d+)(?:, lsl #0)?|, #(?:0x[0-9a-f]+|\\d+))?\\]");
     private static final Pattern MOVE = Pattern.compile("x\\d+, (x\\d+)");
+    private static final Pattern XOR = Pattern.compile("x\\d+, (x\\d+), (x\\d+)");
     private static final Pattern COMPARE = Pattern.compile("[wx](\\d+), #(0x[0-9a-f]+|\\d+)");
     private static final Pattern ADD = Pattern.compile("x\\d+, (x\\d+), (x\\d+|#(?:0x[0-9a-f]+|\\d+))");
 
@@ -46,6 +47,9 @@ public final class Aarch64CardMarkModel implements CardMarkModel {
                     if (amount >= 7 && amount <= 10) {
                         return Optional.of(new CardIndex(shift.group(1), amount));
                     }
+                    if (amount >= 20 && amount <= 29) {
+                        return Optional.of(new RegionShift(shift.group(1), amount));
+                    }
                 }
                 return Optional.empty();
             }
@@ -60,6 +64,13 @@ public final class Aarch64CardMarkModel implements CardMarkModel {
                 int comma = operands.indexOf(", ");
                 List<String> address = comma < 0 ? List.of() : address(operands.substring(comma + 2));
                 return address.isEmpty() ? Optional.empty() : Optional.of(new CardCheck(address, OptionalLong.empty()));
+            }
+            case "eor" -> {
+                Matcher xor = XOR.matcher(operands);
+                return xor.matches() ? Optional.of(new Xor(List.of(xor.group(1), xor.group(2)))) : Optional.empty();
+            }
+            case "dmb" -> {
+                return operands.equals("ish") || operands.equals("sy") ? Optional.of(new Fence()) : Optional.empty();
             }
             case "cmp" -> {
                 Matcher compare = COMPARE.matcher(operands);

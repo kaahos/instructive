@@ -9,8 +9,9 @@ import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
- * The instructions of one architecture that make up the card-marking store barrier of the
- * Serial and Parallel collectors, as {@link CardMarkRule} needs to know them. After a
+ * The instructions of one architecture that make up the card-marking store barriers of the
+ * Serial and Parallel collectors and G1's post-barrier, as {@link CardMarkRule} and
+ * {@link G1PostBarrierRule} need to know them. After a
  * reference is stored into an object, C2 marks the object's card dirty: it shifts the
  * store's address right by the card shift (9 for the default 512-byte cards; 7 to 10 with
  * {@code -XX:GCCardSizeInBytes}), adds the card table's base, and stores a zero byte there.
@@ -21,7 +22,7 @@ import java.util.OptionalLong;
 public interface CardMarkModel {
 
     /** What an instruction contributes to a card mark. */
-    sealed interface Operation permits CardIndex, CardStore, CardCheck, Compare, Add, Move {}
+    sealed interface Operation permits CardIndex, CardStore, CardCheck, Compare, Xor, RegionShift, Fence, Add, Move {}
 
     /**
      * Shifts an address right by a card shift: the card's index in the table.
@@ -65,6 +66,30 @@ public interface CardMarkModel {
      * @param value    the immediate
      */
     record Compare(String register, long value) implements Operation {}
+
+    /**
+     * XORs two registers: G1's post-barrier XORs a store's address with the new value to
+     * see whether the store crosses regions.
+     *
+     * @param sources the registers XORed
+     */
+    record Xor(List<String> sources) implements Operation {
+        public Xor {
+            sources = List.copyOf(sources);
+        }
+    }
+
+    /**
+     * Shifts right by a G1 region size's logarithm, 20 to 29 (1 MiB to 512 MiB regions):
+     * whether the XORed address and value are in different regions.
+     *
+     * @param source the register shifted
+     * @param shift  the shift
+     */
+    record RegionShift(String source, int shift) implements Operation {}
+
+    /** A full fence: G1's post-barrier orders the store before reloading the card. */
+    record Fence() implements Operation {}
 
     /**
      * Adds registers or an immediate: the table's base to an index, or an offset to an
