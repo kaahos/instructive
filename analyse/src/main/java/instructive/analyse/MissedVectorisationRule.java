@@ -15,14 +15,11 @@ import instructive.parse.RegisterModel;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.ToLongFunction;
 
 /**
@@ -103,21 +100,19 @@ public final class MissedVectorisationRule {
         List<MissedVectorisation> findings = new ArrayList<>();
         for (int loop = 0; loop < controlFlow.loops().size(); loop++) {
             BitSet blocks = controlFlow.loops().get(loop).blocks();
-            Set<Integer> body = new TreeSet<>();
+            BitSet body = new BitSet();
             boolean innermost = true;
             for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
                 innermost &= controlFlow.innermostLoop(block) == loop;
                 ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                for (int i = basicBlock.start(); i < basicBlock.end(); i++) {
-                    body.add(i);
-                }
+                body.set(basicBlock.start(), basicBlock.end());
             }
             if (!innermost) {
                 continue;
             }
             long samples = 0;
             boolean vectorised = false;
-            for (int i : body) {
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 samples += sampleCount.applyAsLong(code.get(i));
                 vectorised |= model.isVector(code.get(i));
             }
@@ -126,8 +121,8 @@ public final class MissedVectorisationRule {
             }
 
             Map<String, List<Expression>> byShape = new LinkedHashMap<>();
-            for (int i : body) {
-                Expression expression = expression(graph, registers, body, i);
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                Expression expression = expression(graph, body, i);
                 if (expression != null) {
                     byShape.computeIfAbsent(expression.shape, shape -> new ArrayList<>()).add(expression);
                 }
@@ -138,15 +133,12 @@ public final class MissedVectorisationRule {
                 if (copies.isEmpty()) {
                     continue;
                 }
-                List<Instruction> instructionsInLoop = new ArrayList<>();
-                for (int i : body) {
-                    instructionsInLoop.add(code.get(i));
-                }
+                List<Instruction> instructionsInLoop = body.stream().mapToObj(code::get).toList();
                 List<List<Instruction>> copyInstructions = new ArrayList<>();
                 for (Expression copy : copies) {
-                    copyInstructions.add(copy.nodes.stream().sorted().map(code::get).toList());
+                    copyInstructions.add(copy.nodes.stream().mapToObj(code::get).toList());
                 }
-                List<Instruction> operations = copies.get(0).operations.stream().sorted().map(code::get).toList();
+                List<Instruction> operations = copies.get(0).operations.stream().mapToObj(code::get).toList();
                 findings.add(new MissedVectorisation(header, instructionsInLoop, samples, copyInstructions, operations,
                         copies.get(0).stored.size()));
             }
@@ -168,14 +160,14 @@ public final class MissedVectorisationRule {
      * @param operations the operations
      */
     private record Expression(
-            int store, Memory stored, String shape, Set<Integer> nodes, List<Memory> loads, Set<Integer> operations) {}
+            int store, Memory stored, String shape, BitSet nodes, List<Memory> loads, BitSet operations) {}
 
     // The expression stored by instruction `i`, or null if it isn't a plain store of a
     // value computed in the loop from loads by vectorisable operations.
-    private Expression expression(DependencyGraph graph, RegisterModel registers, Set<Integer> body, int i) {
+    private Expression expression(DependencyGraph graph, BitSet body, int i) {
         Optional<Operation> operation = model.describe(graph.instruction(i));
-        Builder builder = new Builder(graph, registers, body);
-        builder.nodes.add(i);
+        Builder builder = new Builder(graph, body);
+        builder.nodes.set(i);
         Memory to;
         String value;
         if (operation.isPresent() && operation.get() instanceof Store store) {
@@ -197,16 +189,14 @@ public final class MissedVectorisationRule {
 
     private final class Builder {
         final DependencyGraph graph;
-        final RegisterModel registers;
-        final Set<Integer> body;
-        final Set<Integer> nodes = new HashSet<>();
+        final BitSet body;
+        final BitSet nodes = new BitSet();
         final List<Memory> loads = new ArrayList<>();
-        final Set<Integer> operations = new HashSet<>();
+        final BitSet operations = new BitSet();
         boolean failed;
 
-        Builder(DependencyGraph graph, RegisterModel registers, Set<Integer> body) {
+        Builder(DependencyGraph graph, BitSet body) {
             this.graph = graph;
-            this.registers = registers;
             this.body = body;
         }
 
@@ -221,7 +211,7 @@ public final class MissedVectorisationRule {
                 failed = true;
                 return "?";
             }
-            nodes.add(writer);
+            nodes.set(writer);
             Operation operation = described.get();
             if (operation instanceof Load load) {
                 loads.add(load.from());
@@ -239,7 +229,7 @@ public final class MissedVectorisationRule {
 
         // The shape of the value instruction `i` computes with `compute`.
         String compute(int i, Compute compute) {
-            operations.add(i);
+            operations.set(i);
             StringBuilder shape = new StringBuilder(compute.shape()).append(" (");
             for (int source = 0; source < compute.sources().size(); source++) {
                 shape.append(source == 0 ? "" : ", ").append(shape(i, compute.sources().get(source)));
@@ -264,7 +254,7 @@ public final class MissedVectorisationRule {
         int writer(int user, String register) {
             int found = -1;
             for (int writer : graph.dependencies(user)) {
-                if (body.contains(writer) && registers.usage(graph.instruction(writer)).writes().contains(register)) {
+                if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
                     if (found != -1) {
                         return -2;
                     }
@@ -272,7 +262,7 @@ public final class MissedVectorisationRule {
                 }
             }
             for (int writer : graph.loopCarriedDependencies(user)) {
-                if (body.contains(writer) && registers.usage(graph.instruction(writer)).writes().contains(register)) {
+                if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
                     return -2;
                 }
             }
@@ -302,14 +292,16 @@ public final class MissedVectorisationRule {
         // Independent: no shared instructions, and none reads a value another copy computed.
         Map<Integer, Expression> owner = new LinkedHashMap<>();
         for (Expression expression : sorted) {
-            for (int node : expression.nodes) {
+            BitSet nodes = expression.nodes;
+            for (int node = nodes.nextSetBit(0); node >= 0; node = nodes.nextSetBit(node + 1)) {
                 if (owner.put(node, expression) != null) {
                     return List.of();
                 }
             }
         }
         for (Expression expression : sorted) {
-            for (int node : expression.nodes) {
+            BitSet nodes = expression.nodes;
+            for (int node = nodes.nextSetBit(0); node >= 0; node = nodes.nextSetBit(node + 1)) {
                 for (int[] writers : new int[][] {graph.dependencies(node), graph.loopCarriedDependencies(node)}) {
                     for (int writer : writers) {
                         Expression other = owner.get(writer);

@@ -3,13 +3,12 @@ package instructive.analyse;
 import instructive.parse.Instruction;
 import instructive.parse.RegisterModel;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.function.ToLongFunction;
 
 /**
@@ -77,16 +76,16 @@ public final class LongDependencyChainRule {
         // Longest first, so a recurrence inside a longer one is recognised and dropped.
         List<DependencyGraph.Recurrence> recurrences = new ArrayList<>(graph.recurrences());
         recurrences.sort(Comparator.comparingInt(DependencyGraph.Recurrence::length).reversed());
-        List<Set<Integer>> reported = new ArrayList<>();
+        List<BitSet> reported = new ArrayList<>();
         // Every reported recurrence's instructions: its cycle, and the loads and address
         // arithmetic feeding it.
-        List<Set<Integer>> reportedInstructions = new ArrayList<>();
+        List<BitSet> reportedInstructions = new ArrayList<>();
         for (DependencyGraph.Recurrence recurrence : recurrences) {
-            Set<Integer> members = new HashSet<>(recurrence.cycle());
-            if (recurrence.length() < minimumRecurrenceLength || reported.stream().anyMatch(r -> r.containsAll(members))) {
+            if (recurrence.length() < minimumRecurrenceLength
+                    || reported.stream().anyMatch(r -> recurrence.cycle().stream().allMatch(r::get))) {
                 continue;
             }
-            reported.add(members);
+            reported.add(Bits.of(recurrence.cycle()));
             ControlFlowGraph.Loop loop = controlFlow.loops().get(recurrence.loop());
             long loopSamples = 0;
             for (int i = 0; i < graph.size(); i++) {
@@ -99,7 +98,7 @@ public final class LongDependencyChainRule {
             List<Integer> chain = new ArrayList<>(graph.dependenciesWithin(producer, recurrence.loop()));
             chain.addAll(graph.storesOf(chain, recurrence.loop()));
             Collections.sort(chain);
-            reportedInstructions.add(new HashSet<>(chain));
+            reportedInstructions.add(Bits.of(chain));
             findings.add(new DependencyChain(DependencyChain.Kind.LOOP_CARRIED, instructions(graph, chain),
                     instructions(graph, recurrence.cycle()), sum(sampleCounts, chain), loopSamples,
                     Optional.of(recurrence.register()), OptionalLong.of(header)));
@@ -112,7 +111,7 @@ public final class LongDependencyChainRule {
             List<Integer> chain = graph.longestChainEndingAt(i);
             // A chain into a recurrence, such as the first element's load and then the
             // cycle, is part of the recurrence's finding.
-            if (reportedInstructions.stream().anyMatch(r -> r.containsAll(chain))) {
+            if (reportedInstructions.stream().anyMatch(r -> chain.stream().allMatch(r::get))) {
                 continue;
             }
             int first = chain.stream().mapToInt(Integer::intValue).min().orElseThrow();

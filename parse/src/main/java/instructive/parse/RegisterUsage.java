@@ -7,6 +7,9 @@ import java.util.Set;
  * register share a name ({@code w5} and {@code x5} are both {@code x5}), and the zero
  * register, which carries no data, is left out. Condition flags are not included.
  *
+ * <p>The sets aren't copied: the usage takes ownership of them, and nothing may modify
+ * them afterwards. Their iteration order is the order the model added registers in.
+ *
  * @param reads  registers whose values the instruction uses
  * @param writes registers the instruction changes
  * @param stored the registers among {@code reads} whose values the instruction writes to
@@ -18,12 +21,6 @@ import java.util.Set;
 public record RegisterUsage(Set<String> reads, Set<String> writes, Set<String> stored, boolean known) {
 
     public static final RegisterUsage UNKNOWN = new RegisterUsage(Set.of(), Set.of(), Set.of(), false);
-
-    public RegisterUsage {
-        reads = Set.copyOf(reads);
-        writes = Set.copyOf(writes);
-        stored = Set.copyOf(stored);
-    }
 
     /** The usage of an instruction that stores no registers. */
     public RegisterUsage(Set<String> reads, Set<String> writes, boolean known) {

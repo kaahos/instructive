@@ -93,10 +93,10 @@ public final class FailedCheckRule {
         }
 
         // Lengths compared by range checks, so that a test of one for zero is one too.
-        Set<Integer> rangeChecks = new HashSet<>();
+        BitSet rangeChecks = new BitSet();
         for (int i : branches) {
             if (!onFailurePaths.get(i) && isRangeCheck(code, i)) {
-                rangeChecks.add(i);
+                rangeChecks.set(i);
             }
         }
 
@@ -108,9 +108,9 @@ public final class FailedCheckRule {
             int target = indexOf.get(code.get(i).branchTarget().getAsLong());
             FailurePath path = paths.get(target);
             FailedCheck.Kind kind;
-            if (rangeChecks.contains(i) || isLengthTest(code, graph, registers, i, rangeChecks)) {
+            if (rangeChecks.get(i) || isLengthTest(code, graph, i, rangeChecks)) {
                 kind = FailedCheck.Kind.RANGE_CHECK;
-            } else if (isNullCheck(code, graph, registers, i)) {
+            } else if (isNullCheck(code, graph, i)) {
                 kind = FailedCheck.Kind.NULL_CHECK;
             } else {
                 continue;
@@ -225,21 +225,19 @@ public final class FailedCheckRule {
 
     // cbz of a length that a range check compares with: the array is empty.
     private static boolean isLengthTest(
-            List<Instruction> code, DependencyGraph graph, RegisterModel registers, int branch, Set<Integer> rangeChecks) {
+            List<Instruction> code, DependencyGraph graph, int branch, BitSet rangeChecks) {
         Instruction test = code.get(branch);
         if (!test.mnemonic().equals("cbz") && !test.mnemonic().equals("cbnz")) {
             return false;
         }
-        Set<Integer> writers = writersOf(graph, registers, branch, tested(registers, test));
-        for (int check : rangeChecks) {
+        BitSet writers = writersOf(graph, branch, tested(graph, branch));
+        for (int check = rangeChecks.nextSetBit(0); check >= 0; check = rangeChecks.nextSetBit(check + 1)) {
             int compare = check - 1;
             Matcher operands = COMPARE.matcher(code.get(compare).operands());
             if (operands.matches()) {
                 for (String register : List.of("x" + operands.group(1), "x" + operands.group(2))) {
-                    for (int writer : writersOf(graph, registers, compare, register)) {
-                        if (writers.contains(writer)) {
-                            return true;
-                        }
+                    if (writers.intersects(writersOf(graph, compare, register))) {
+                        return true;
                     }
                 }
             }
@@ -248,24 +246,24 @@ public final class FailedCheckRule {
     }
 
     // cbz/cbnz of a register the code it guards uses as an address, directly or decoded.
-    private static boolean isNullCheck(List<Instruction> code, DependencyGraph graph, RegisterModel registers, int branch) {
+    private static boolean isNullCheck(List<Instruction> code, DependencyGraph graph, int branch) {
         Instruction test = code.get(branch);
         if (!test.mnemonic().equals("cbz") && !test.mnemonic().equals("cbnz")) {
             return false;
         }
-        String register = tested(registers, test);
+        String register = tested(graph, branch);
         // The value the test reads, and what is decoded from it.
         Set<String> addresses = new HashSet<>(Set.of(register));
         for (int i = branch + 1; i < code.size() && i <= branch + 16; i++) {
             Instruction instruction = code.get(i);
-            Set<String> reads = registers.usage(instruction).reads();
+            Set<String> reads = graph.usage(i).reads();
             if (instruction.kind() == InstructionKind.LOAD || instruction.kind() == InstructionKind.STORE) {
                 Matcher base = BASE.matcher(instruction.operands());
                 if (base.find() && addresses.contains("x" + base.group(1).substring(1))) {
                     return true;
                 }
             }
-            RegisterUsage usage = registers.usage(instruction);
+            RegisterUsage usage = graph.usage(i);
             if ((instruction.mnemonic().equals("lsl") || instruction.mnemonic().equals("add")
                     || instruction.mnemonic().equals("mov")) && reads.stream().anyMatch(addresses::contains)) {
                 addresses.addAll(usage.writes());
@@ -279,17 +277,17 @@ public final class FailedCheckRule {
         return false;
     }
 
-    private static String tested(RegisterModel registers, Instruction test) {
-        return registers.usage(test).reads().iterator().next();
+    private static String tested(DependencyGraph graph, int test) {
+        return graph.usage(test).reads().iterator().next();
     }
 
     // The instructions writing `register` that reach instruction `i`.
-    private static Set<Integer> writersOf(DependencyGraph graph, RegisterModel registers, int i, String register) {
-        Set<Integer> writers = new HashSet<>();
+    private static BitSet writersOf(DependencyGraph graph, int i, String register) {
+        BitSet writers = new BitSet();
         for (int[] dependencies : new int[][] {graph.dependencies(i), graph.loopCarriedDependencies(i)}) {
             for (int writer : dependencies) {
-                if (registers.usage(graph.instruction(writer)).writes().contains(register)) {
-                    writers.add(writer);
+                if (graph.usage(writer).writes().contains(register)) {
+                    writers.set(writer);
                 }
             }
         }

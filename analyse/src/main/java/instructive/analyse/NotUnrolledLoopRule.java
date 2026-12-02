@@ -116,8 +116,8 @@ public final class NotUnrolledLoopRule {
 
             InductionVariable oneElement = null;
             boolean unrolled = false;
-            for (InductionVariable variable : inductionVariables(graph, registers, loop)) {
-                long elements = elementsPerStep(graph, registers, body, variable);
+            for (InductionVariable variable : inductionVariables(graph, loop)) {
+                long elements = elementsPerStep(graph, body, variable);
                 if (elements > 1) {
                     unrolled = true;
                 } else if (elements == 1 && oneElement == null) {
@@ -158,11 +158,11 @@ public final class NotUnrolledLoopRule {
             List<Instruction> instructions) {}
 
     // The loop's recurrences made only of adds or subtracts of constants and moves.
-    private static List<InductionVariable> inductionVariables(DependencyGraph graph, RegisterModel registers, int loop) {
+    private static List<InductionVariable> inductionVariables(DependencyGraph graph, int loop) {
         List<InductionVariable> variables = new ArrayList<>();
-        Set<Set<Integer>> seen = new HashSet<>();
+        Set<BitSet> seen = new HashSet<>();
         for (DependencyGraph.Recurrence recurrence : graph.recurrences()) {
-            if (recurrence.loop() != loop || !seen.add(new HashSet<>(recurrence.cycle()))) {
+            if (recurrence.loop() != loop || !seen.add(Bits.of(recurrence.cycle()))) {
                 continue;
             }
             long step = 0;
@@ -173,7 +173,7 @@ public final class NotUnrolledLoopRule {
             for (int i : recurrence.cycle()) {
                 Instruction instruction = graph.instruction(i);
                 instructions.add(instruction);
-                held.addAll(registers.usage(instruction).writes());
+                held.addAll(graph.usage(i).writes());
                 Matcher constant = STEP.matcher(instruction.operands());
                 if ((instruction.mnemonic().equals("add") || instruction.mnemonic().equals("sub")) && constant.matches()) {
                     long amount = Long.decode(constant.group(3));
@@ -188,8 +188,7 @@ public final class NotUnrolledLoopRule {
                 }
             }
             if (stepping && step != 0) {
-                Instruction last = graph.instruction(recurrence.cycle().get(recurrence.cycle().size() - 1));
-                String register = registers.usage(last).writes().iterator().next();
+                String register = graph.usage(recurrence.cycle().get(recurrence.cycle().size() - 1)).writes().iterator().next();
                 variables.add(new InductionVariable(register, held, recurrence.cycle(), step, wide, instructions));
             }
         }
@@ -199,15 +198,15 @@ public final class NotUnrolledLoopRule {
     // How many elements one step of `variable` covers: the most implied by any use as an
     // index or a base register, or 0 if it has neither use.
     private static long elementsPerStep(
-            DependencyGraph graph, RegisterModel registers, List<Integer> body, InductionVariable variable) {
-        Set<Integer> cycle = new HashSet<>(variable.cycle());
+            DependencyGraph graph, List<Integer> body, InductionVariable variable) {
+        BitSet cycle = Bits.of(variable.cycle());
         long most = 0;
         for (int i : body) {
-            if (cycle.contains(i)) {
+            if (cycle.get(i)) {
                 continue;
             }
             Instruction instruction = graph.instruction(i);
-            Set<String> fromVariable = readsFrom(graph, registers, i, cycle, variable.registers());
+            Set<String> fromVariable = readsFrom(graph, i, cycle, variable.registers());
             if (fromVariable.isEmpty()) {
                 continue;
             }
@@ -236,14 +235,14 @@ public final class NotUnrolledLoopRule {
 
     // The registers instruction `i` reads whose value comes from the cycle.
     private static Set<String> readsFrom(
-            DependencyGraph graph, RegisterModel registers, int i, Set<Integer> cycle, Set<String> held) {
-        Set<String> reads = new HashSet<>(registers.usage(graph.instruction(i)).reads());
+            DependencyGraph graph, int i, BitSet cycle, Set<String> held) {
+        Set<String> reads = new HashSet<>(graph.usage(i).reads());
         reads.retainAll(held);
         Set<String> fromCycle = new HashSet<>();
         for (int[] writers : new int[][] {graph.dependencies(i), graph.loopCarriedDependencies(i)}) {
             for (int writer : writers) {
-                if (cycle.contains(writer)) {
-                    RegisterUsage usage = registers.usage(graph.instruction(writer));
+                if (cycle.get(writer)) {
+                    RegisterUsage usage = graph.usage(writer);
                     for (String register : reads) {
                         if (usage.writes().contains(register)) {
                             fromCycle.add(register);

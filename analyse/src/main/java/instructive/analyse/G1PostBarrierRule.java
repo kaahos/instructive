@@ -23,7 +23,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.ToLongFunction;
 
 /**
@@ -107,50 +106,47 @@ public final class G1PostBarrierRule {
             described.add(model.describe(code.get(i)));
         }
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
-        List<Set<Integer>> bodies = new ArrayList<>();
+        List<BitSet> bodies = new ArrayList<>();
         for (ControlFlowGraph.Loop loop : loops) {
-            Set<Integer> body = new TreeSet<>();
+            BitSet body = new BitSet();
             BitSet blocks = loop.blocks();
             for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
                 ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                for (int i = basicBlock.start(); i < basicBlock.end(); i++) {
-                    body.add(i);
-                }
+                body.set(basicBlock.start(), basicBlock.end());
             }
             bodies.add(body);
         }
-        List<Set<Integer>> cycles = Cycles.of(controlFlow);
+        List<BitSet> cycles = Cycles.of(controlFlow);
 
         // Each barrier, found from its region check, in the smallest natural loop
         // containing it, or else the cycle.
-        Map<Set<Integer>, List<Integer>> regionChecks = new LinkedHashMap<>();
-        Map<Set<Integer>, Long> headers = new LinkedHashMap<>();
-        Map<Set<Integer>, List<G1PostBarrierInLoop.Barrier>> byLoop = new LinkedHashMap<>();
-        Map<Set<Integer>, Set<Integer>> barrierInstructions = new LinkedHashMap<>();
+        Map<BitSet, Long> headers = new LinkedHashMap<>();
+        Map<BitSet, List<G1PostBarrierInLoop.Barrier>> byLoop = new LinkedHashMap<>();
+        Map<BitSet, BitSet> barrierInstructions = new LinkedHashMap<>();
         for (int i = 0; i < code.size(); i++) {
             if (described.get(i).isEmpty() || !(described.get(i).get() instanceof RegionShift)) {
                 continue;
             }
-            List<Set<Integer>> regions = new ArrayList<>();
+            List<BitSet> regions = new ArrayList<>();
             List<Long> regionHeaders = new ArrayList<>();
             int loop = smallestLoop(controlFlow, bodies, i);
             if (loop >= 0) {
                 regions.add(bodies.get(loop));
                 regionHeaders.add(code.get(controlFlow.blocks().get(loops.get(loop).header()).start()).address());
             }
-            for (Set<Integer> cycle : cycles) {
-                if (cycle.contains(i) && (loop < 0 || !cycle.equals(bodies.get(loop)))) {
+            for (BitSet cycle : cycles) {
+                if (cycle.get(i) && (loop < 0 || !cycle.equals(bodies.get(loop)))) {
                     regions.add(cycle);
                     regionHeaders.add(Cycles.entry(controlFlow, cycle));
                 }
             }
             for (int region = 0; region < regions.size(); region++) {
-                Tracer tracer = new Tracer(controlFlow, graph, registers, described, regions.get(region));
-                Set<Integer> members = new TreeSet<>();
+                Tracer tracer = new Tracer(controlFlow, graph, described, regions.get(region));
+                BitSet members = new BitSet();
                 G1PostBarrierInLoop.Barrier barrier = tracer.barrier(i, samples, members);
                 if (barrier != null) {
                     byLoop.computeIfAbsent(regions.get(region), r -> new ArrayList<>()).add(barrier);
-                    barrierInstructions.computeIfAbsent(regions.get(region), r -> new TreeSet<>()).addAll(members);
+                    barrierInstructions.computeIfAbsent(regions.get(region), r -> new BitSet()).or(members);
                     headers.put(regions.get(region), regionHeaders.get(region));
                     break;
                 }
@@ -158,13 +154,13 @@ public final class G1PostBarrierRule {
         }
 
         List<G1PostBarrierInLoop> findings = new ArrayList<>();
-        for (Map.Entry<Set<Integer>, List<G1PostBarrierInLoop.Barrier>> entry : byLoop.entrySet()) {
-            Set<Integer> body = entry.getKey();
+        for (Map.Entry<BitSet, List<G1PostBarrierInLoop.Barrier>> entry : byLoop.entrySet()) {
+            BitSet body = entry.getKey();
             long loopSamples = body.stream().mapToLong(i -> samples[i]).sum();
-            Set<Integer> counted = new HashSet<>();
-            for (int i : barrierInstructions.get(body)) {
-                counted.add(i);
-                counted.add(i + 1);
+            BitSet counted = new BitSet();
+            BitSet members = barrierInstructions.get(body);
+            for (int i = members.nextSetBit(0); i >= 0; i = members.nextSetBit(i + 1)) {
+                counted.set(i, i + 2);
             }
             long barrierSamples = counted.stream().filter(i -> i < samples.length).mapToLong(i -> samples[i]).sum();
             if (total > 0 && (loopSamples < minimumShare * total || barrierSamples < minimumBarrierShare * loopSamples)) {
@@ -172,7 +168,7 @@ public final class G1PostBarrierRule {
             }
             List<G1PostBarrierInLoop.Barrier> barriers = new ArrayList<>(entry.getValue());
             barriers.sort(Comparator.comparingLong(barrier -> barrier.referenceStore().address()));
-            findings.add(new G1PostBarrierInLoop(headers.get(body), body.stream().map(code::get).toList(), loopSamples,
+            findings.add(new G1PostBarrierInLoop(headers.get(body), body.stream().mapToObj(code::get).toList(), loopSamples,
                     barrierSamples, barriers));
         }
         findings.sort(Comparator.comparingLong(G1PostBarrierInLoop::barrierSamples).reversed()
@@ -182,11 +178,11 @@ public final class G1PostBarrierRule {
     }
 
     // The smallest loop containing instruction `i`, or -1.
-    private static int smallestLoop(ControlFlowGraph controlFlow, List<Set<Integer>> bodies, int i) {
+    private static int smallestLoop(ControlFlowGraph controlFlow, List<BitSet> bodies, int i) {
         int smallest = -1;
         for (int loop = 0; loop < bodies.size(); loop++) {
             if (controlFlow.loops().get(loop).contains(controlFlow.blockOf(i))
-                    && (smallest == -1 || bodies.get(loop).size() < bodies.get(smallest).size())) {
+                    && (smallest == -1 || bodies.get(loop).cardinality() < bodies.get(smallest).cardinality())) {
                 smallest = loop;
             }
         }
@@ -200,22 +196,19 @@ public final class G1PostBarrierRule {
     private static final class Tracer {
         final ControlFlowGraph controlFlow;
         final DependencyGraph graph;
-        final RegisterModel registers;
         final List<Optional<Operation>> described;
-        final Set<Integer> body;
+        final BitSet body;
 
-        Tracer(ControlFlowGraph controlFlow, DependencyGraph graph, RegisterModel registers,
-                List<Optional<Operation>> described, Set<Integer> body) {
+        Tracer(ControlFlowGraph controlFlow, DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
             this.controlFlow = controlFlow;
             this.graph = graph;
-            this.registers = registers;
             this.described = described;
             this.body = body;
         }
 
         // The barrier whose region check's shift is `shift`, or null if it isn't one. Its
         // instructions join `members`.
-        G1PostBarrierInLoop.Barrier barrier(int shift, long[] samples, Set<Integer> members) {
+        G1PostBarrierInLoop.Barrier barrier(int shift, long[] samples, BitSet members) {
             RegionShift region = (RegionShift) operation(shift);
             List<Integer> xors = roots(shift, List.of(region.source())).keySet().stream()
                     .filter(root -> operation(root) instanceof Xor).map(root -> (Integer) root).toList();
@@ -226,12 +219,12 @@ public final class G1PostBarrierRule {
             Set<Object> xored = roots(xor, ((Xor) operation(xor)).sources()).keySet();
             // The reference store whose address is one of the XOR's sources.
             int referenceStore = -1;
-            for (int i : body) {
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 Instruction instruction = graph.instruction(i);
                 if (instruction.kind() != InstructionKind.STORE || operation(i) != null) {
                     continue;
                 }
-                RegisterUsage usage = registers.usage(instruction);
+                RegisterUsage usage = graph.usage(i);
                 List<String> address = new ArrayList<>(usage.reads());
                 address.removeAll(usage.stored());
                 if (usage.stored().isEmpty() || address.isEmpty()) {
@@ -251,7 +244,7 @@ public final class G1PostBarrierRule {
             // compared with a non-zero constant.
             int cardIndex = -1;
             int youngCheck = -1;
-            for (int i : body) {
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (!(operation(i) instanceof CardIndex index)) {
                     continue;
                 }
@@ -272,40 +265,42 @@ public final class G1PostBarrierRule {
             }
             // The region filter: the XOR, its shift and what uses them. Every reference store
             // runs it, whatever it stores.
-            Set<Integer> filter = new TreeSet<>(List.of(xor, shift));
+            BitSet filter = new BitSet();
+            filter.set(xor);
+            filter.set(shift);
             users(xor, filter);
             // What a store crossing regions runs past it: everything using the card index's
             // result, and the fences in their blocks.
-            Set<Integer> crossing = new TreeSet<>(List.of(cardIndex));
+            BitSet crossing = new BitSet();
+            crossing.set(cardIndex);
             users(cardIndex, crossing);
-            Set<Integer> blocks = new HashSet<>();
-            for (int i : crossing) {
-                blocks.add(controlFlow.blockOf(i));
+            BitSet blocks = new BitSet();
+            for (int i = crossing.nextSetBit(0); i >= 0; i = crossing.nextSetBit(i + 1)) {
+                blocks.set(controlFlow.blockOf(i));
             }
-            for (int i : body) {
-                if (operation(i) instanceof Fence && blocks.contains(controlFlow.blockOf(i))) {
-                    crossing.add(i);
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                if (operation(i) instanceof Fence && blocks.get(controlFlow.blockOf(i))) {
+                    crossing.set(i);
                 }
             }
-            crossing.removeAll(filter);
-            Set<Integer> instructions = new TreeSet<>(filter);
-            instructions.addAll(crossing);
-            members.addAll(crossing);
-            Set<Integer> counted = new HashSet<>();
-            for (int i : crossing) {
-                counted.add(i);
-                counted.add(i + 1);
+            crossing.andNot(filter);
+            BitSet instructions = (BitSet) filter.clone();
+            instructions.or(crossing);
+            members.or(crossing);
+            BitSet counted = new BitSet();
+            for (int i = crossing.nextSetBit(0); i >= 0; i = crossing.nextSetBit(i + 1)) {
+                counted.set(i, i + 2);
             }
             long barrierSamples = counted.stream().filter(i -> i < samples.length).mapToLong(i -> samples[i]).sum();
             return new G1PostBarrierInLoop.Barrier(graph.instruction(referenceStore), graph.instruction(xor),
                     graph.instruction(shift), graph.instruction(cardIndex), graph.instruction(youngCheck),
-                    instructions.stream().map(graph::instruction).toList(), barrierSamples);
+                    instructions.stream().mapToObj(graph::instruction).toList(), barrierSamples);
         }
 
         // The load or compare of the card that card index `index` addresses against a
         // non-zero constant, or -1.
         private int youngCheck(int index) {
-            for (int i : body) {
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (!(operation(i) instanceof CardCheck check) || !roots(i, check.address()).containsKey(index)) {
                     continue;
                 }
@@ -315,7 +310,7 @@ public final class G1PostBarrierRule {
                     }
                     continue;
                 }
-                for (int j : body) {
+                for (int j = body.nextSetBit(0); j >= 0; j = body.nextSetBit(j + 1)) {
                     if (operation(j) instanceof Compare compare && compare.value() != 0
                             && roots(j, List.of(compare.register())).containsKey(i)) {
                         return i;
@@ -327,7 +322,7 @@ public final class G1PostBarrierRule {
 
         // The roots of a store's address registers.
         private Set<Object> addressRoots(int store) {
-            RegisterUsage usage = registers.usage(graph.instruction(store));
+            RegisterUsage usage = graph.usage(store);
             List<String> address = new ArrayList<>(usage.reads());
             address.removeAll(usage.stored());
             return roots(store, address).keySet();
@@ -335,19 +330,20 @@ public final class G1PostBarrierRule {
 
         // Adds to `users` every instruction in the body reading, within the iteration, a
         // value computed from instruction `from`, transitively.
-        private void users(int from, Set<Integer> users) {
+        private void users(int from, BitSet users) {
             List<Integer> work = new ArrayList<>(List.of(from));
-            Set<Integer> seen = new HashSet<>(work);
+            BitSet seen = new BitSet();
+            seen.set(from);
             while (!work.isEmpty()) {
                 int writer = work.remove(work.size() - 1);
-                for (int i : body) {
-                    if (seen.contains(i)) {
+                for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                    if (seen.get(i)) {
                         continue;
                     }
                     for (int dependency : graph.dependencies(i)) {
                         if (dependency == writer) {
-                            seen.add(i);
-                            users.add(i);
+                            seen.set(i);
+                            users.set(i);
                             work.add(i);
                             break;
                         }
@@ -358,31 +354,31 @@ public final class G1PostBarrierRule {
 
         // The instructions in the body that may compute the values of `registers` at
         // `user`, through adds and moves, each with the adds and moves on the way.
-        private Map<Object, Set<Integer>> roots(int user, List<String> registers) {
-            Map<Object, Set<Integer>> roots = new LinkedHashMap<>();
+        private Map<Object, BitSet> roots(int user, List<String> registers) {
+            Map<Object, BitSet> roots = new LinkedHashMap<>();
             for (String register : registers) {
-                roots(user, register, new TreeSet<>(), roots, 0);
+                roots(user, register, new BitSet(), roots, 0);
             }
             return roots;
         }
 
-        private void roots(int user, String register, Set<Integer> path, Map<Object, Set<Integer>> roots, int depth) {
+        private void roots(int user, String register, BitSet path, Map<Object, BitSet> roots, int depth) {
             if (depth > 8) {
                 return;
             }
-            Set<Integer> writers = writers(user, register);
+            BitSet writers = writers(user, register);
             if (writers.isEmpty()) {
                 // Not written in the loop: the register itself, such as an object the loop
                 // stores into, is the value's source.
                 roots.putIfAbsent(new Invariant(register), path);
             }
-            for (int writer : writers) {
+            for (int writer = writers.nextSetBit(0); writer >= 0; writer = writers.nextSetBit(writer + 1)) {
                 Operation operation = operation(writer);
-                if (path.contains(writer)) {
+                if (path.get(writer)) {
                     continue;
                 }
-                Set<Integer> next = new TreeSet<>(path);
-                next.add(writer);
+                BitSet next = (BitSet) path.clone();
+                next.set(writer);
                 if (operation instanceof Move move) {
                     roots(writer, move.source(), next, roots, depth + 1);
                 } else if (operation instanceof Add add) {
@@ -396,12 +392,12 @@ public final class G1PostBarrierRule {
             }
         }
 
-        private Set<Integer> writers(int user, String register) {
-            Set<Integer> writers = new TreeSet<>();
+        private BitSet writers(int user, String register) {
+            BitSet writers = new BitSet();
             for (int[] candidates : new int[][] {graph.dependencies(user), graph.loopCarriedDependencies(user)}) {
                 for (int writer : candidates) {
-                    if (body.contains(writer) && registers.usage(graph.instruction(writer)).writes().contains(register)) {
-                        writers.add(writer);
+                    if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
+                        writers.set(writer);
                     }
                 }
             }

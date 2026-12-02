@@ -3,9 +3,8 @@ package instructive.analyse;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
 
 /**
  * Cycles in a control flow graph that may not be natural loops: entered at more than one
@@ -18,7 +17,7 @@ final class Cycles {
 
     // The control flow graph's strongly connected components with a cycle, as sets of
     // instruction indexes (Tarjan's algorithm, iteratively).
-    static List<Set<Integer>> of(ControlFlowGraph controlFlow) {
+    static List<BitSet> of(ControlFlowGraph controlFlow) {
         List<ControlFlowGraph.BasicBlock> blocks = controlFlow.blocks();
         int n = blocks.size();
         int[] index = new int[n];
@@ -26,7 +25,7 @@ final class Cycles {
         boolean[] onStack = new boolean[n];
         Arrays.fill(index, -1);
         ArrayDeque<Integer> stack = new ArrayDeque<>();
-        List<Set<Integer>> cycles = new ArrayList<>();
+        List<BitSet> cycles = new ArrayList<>();
         int counter = 0;
         for (int root = 0; root < n; root++) {
             if (index[root] >= 0) {
@@ -68,11 +67,9 @@ final class Cycles {
                     } while (member != block);
                     boolean cyclic = component.size() > 1 || blocks.get(block).successors().contains(block);
                     if (cyclic) {
-                        Set<Integer> instructions = new TreeSet<>();
+                        BitSet instructions = new BitSet();
                         for (int b : component) {
-                            for (int i = blocks.get(b).start(); i < blocks.get(b).end(); i++) {
-                                instructions.add(i);
-                            }
+                            instructions.set(blocks.get(b).start(), blocks.get(b).end());
                         }
                         cycles.add(instructions);
                     }
@@ -83,15 +80,15 @@ final class Cycles {
     }
 
     // The address of a cycle's entry: its first block, by address, entered from outside it.
-    static long entry(ControlFlowGraph controlFlow, Set<Integer> cycle) {
-        for (int i : cycle) {
+    static long entry(ControlFlowGraph controlFlow, BitSet cycle) {
+        for (int i = cycle.nextSetBit(0); i >= 0; i = cycle.nextSetBit(i + 1)) {
             ControlFlowGraph.BasicBlock block = controlFlow.blocks().get(controlFlow.blockOf(i));
             if (block.start() == i && block.predecessors().stream()
-                    .anyMatch(predecessor -> !cycle.contains(controlFlow.blocks().get(predecessor).start()))) {
+                    .anyMatch(predecessor -> !cycle.get(controlFlow.blocks().get(predecessor).start()))) {
                 return controlFlow.instructions().get(i).address();
             }
         }
-        return controlFlow.instructions().get(cycle.iterator().next()).address();
+        return controlFlow.instructions().get(cycle.nextSetBit(0)).address();
     }
 
 }

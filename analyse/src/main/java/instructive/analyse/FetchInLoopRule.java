@@ -5,13 +5,11 @@ import instructive.parse.Instruction;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.ToLongFunction;
 
 /**
@@ -121,14 +119,11 @@ public final class FetchInLoopRule {
                 continue;
             }
             List<FetchInLoop.Access> accesses = new ArrayList<>();
-            Set<Integer> counted = new HashSet<>();
+            BitSet counted = new BitSet();
             for (int i : entry.getValue()) {
                 long accessSamples = samples[i] + (i + 1 < code.size() ? samples[i + 1] : 0);
                 accesses.add(new FetchInLoop.Access(code.get(i), orderings.get(i), accessSamples));
-                counted.add(i);
-                if (i + 1 < code.size()) {
-                    counted.add(i + 1);
-                }
+                counted.set(i, Math.min(i + 2, code.size()));
             }
             long accessSamples = counted.stream().mapToLong(i -> samples[i]).sum();
             long header = code.get(controlFlow.blocks().get(loops.get(entry.getKey()).header()).start()).address();

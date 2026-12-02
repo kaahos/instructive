@@ -21,7 +21,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.ToLongFunction;
 
 /**
@@ -97,42 +96,40 @@ public final class CardMarkRule {
             described.add(model.describe(code.get(i)));
         }
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
-        List<Set<Integer>> bodies = new ArrayList<>();
+        List<BitSet> bodies = new ArrayList<>();
         for (ControlFlowGraph.Loop loop : loops) {
-            Set<Integer> body = new TreeSet<>();
+            BitSet body = new BitSet();
             BitSet blocks = loop.blocks();
             for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
                 ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                for (int i = basicBlock.start(); i < basicBlock.end(); i++) {
-                    body.add(i);
-                }
+                body.set(basicBlock.start(), basicBlock.end());
             }
             bodies.add(body);
         }
-        List<Set<Integer>> cycles = Cycles.of(controlFlow);
+        List<BitSet> cycles = Cycles.of(controlFlow);
 
         // Each card mark in the smallest natural loop containing it, or else the cycle.
-        Map<Set<Integer>, List<CardMarkInLoop.CardMark>> byLoop = new LinkedHashMap<>();
-        Map<Set<Integer>, Long> headers = new LinkedHashMap<>();
+        Map<BitSet, List<CardMarkInLoop.CardMark>> byLoop = new LinkedHashMap<>();
+        Map<BitSet, Long> headers = new LinkedHashMap<>();
         for (int i = 0; i < code.size(); i++) {
             if (described.get(i).isEmpty() || !(described.get(i).get() instanceof CardStore)) {
                 continue;
             }
-            List<Set<Integer>> regions = new ArrayList<>();
+            List<BitSet> regions = new ArrayList<>();
             List<Long> regionHeaders = new ArrayList<>();
             int loop = smallestLoop(controlFlow, bodies, i);
             if (loop >= 0) {
                 regions.add(bodies.get(loop));
                 regionHeaders.add(code.get(controlFlow.blocks().get(loops.get(loop).header()).start()).address());
             }
-            for (Set<Integer> cycle : cycles) {
-                if (cycle.contains(i) && (loop < 0 || !cycle.equals(bodies.get(loop)))) {
+            for (BitSet cycle : cycles) {
+                if (cycle.get(i) && (loop < 0 || !cycle.equals(bodies.get(loop)))) {
                     regions.add(cycle);
                     regionHeaders.add(Cycles.entry(controlFlow, cycle));
                 }
             }
             for (int region = 0; region < regions.size(); region++) {
-                CardMarkInLoop.CardMark mark = new Tracer(graph, registers, described, regions.get(region)).mark(i, samples);
+                CardMarkInLoop.CardMark mark = new Tracer(graph, described, regions.get(region)).mark(i, samples);
                 if (mark != null) {
                     byLoop.computeIfAbsent(regions.get(region), r -> new ArrayList<>()).add(mark);
                     headers.put(regions.get(region), regionHeaders.get(region));
@@ -142,13 +139,13 @@ public final class CardMarkRule {
         }
 
         List<CardMarkInLoop> findings = new ArrayList<>();
-        for (Map.Entry<Set<Integer>, List<CardMarkInLoop.CardMark>> entry : byLoop.entrySet()) {
-            Set<Integer> body = entry.getKey();
+        for (Map.Entry<BitSet, List<CardMarkInLoop.CardMark>> entry : byLoop.entrySet()) {
+            BitSet body = entry.getKey();
             long loopSamples = body.stream().mapToLong(i -> samples[i]).sum();
             if (total > 0 && loopSamples < minimumShare * total) {
                 continue;
             }
-            findings.add(new CardMarkInLoop(headers.get(body), body.stream().map(code::get).toList(), loopSamples,
+            findings.add(new CardMarkInLoop(headers.get(body), body.stream().mapToObj(code::get).toList(), loopSamples,
                     entry.getValue()));
         }
         findings.sort(Comparator.comparingLong(CardMarkInLoop::samples).reversed()
@@ -158,11 +155,11 @@ public final class CardMarkRule {
     }
 
     // The smallest loop containing instruction `i`, or -1.
-    private static int smallestLoop(ControlFlowGraph controlFlow, List<Set<Integer>> bodies, int i) {
+    private static int smallestLoop(ControlFlowGraph controlFlow, List<BitSet> bodies, int i) {
         int smallest = -1;
         for (int loop = 0; loop < bodies.size(); loop++) {
             if (controlFlow.loops().get(loop).contains(controlFlow.blockOf(i))
-                    && (smallest == -1 || bodies.get(loop).size() < bodies.get(smallest).size())) {
+                    && (smallest == -1 || bodies.get(loop).cardinality() < bodies.get(smallest).cardinality())) {
                 smallest = loop;
             }
         }
@@ -175,13 +172,11 @@ public final class CardMarkRule {
     // Traces values within one loop's body, through adds and moves.
     private static final class Tracer {
         final DependencyGraph graph;
-        final RegisterModel registers;
         final List<Optional<Operation>> described;
-        final Set<Integer> body;
+        final BitSet body;
 
-        Tracer(DependencyGraph graph, RegisterModel registers, List<Optional<Operation>> described, Set<Integer> body) {
+        Tracer(DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
             this.graph = graph;
-            this.registers = registers;
             this.described = described;
             this.body = body;
         }
@@ -190,26 +185,26 @@ public final class CardMarkRule {
         CardMarkInLoop.CardMark mark(int dirty, long[] samples) {
             CardStore store = (CardStore) operation(dirty);
             // The card's address: the table's base plus the card index.
-            Map<Object, Set<Integer>> address = roots(dirty, store.address());
+            Map<Object, BitSet> address = roots(dirty, store.address());
             List<Integer> indexes = address.keySet().stream().filter(root -> operation(root) instanceof CardIndex)
                     .map(root -> (Integer) root).toList();
             if (indexes.size() != 1) {
                 return null;
             }
             int index = indexes.get(0);
-            Set<Integer> barrier = new TreeSet<>(address.get(index));
-            barrier.add(index);
-            barrier.add(dirty);
+            BitSet barrier = (BitSet) address.get(index).clone();
+            barrier.set(index);
+            barrier.set(dirty);
             // The reference store the barrier follows: its address and the shifted value
             // come from the same instructions.
             Set<Object> shifted = roots(index, List.of(((CardIndex) operation(index)).source())).keySet();
             int referenceStore = -1;
-            for (int i : body) {
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 Instruction instruction = graph.instruction(i);
                 if (i == dirty || instruction.kind() != InstructionKind.STORE || operation(i) instanceof CardStore) {
                     continue;
                 }
-                RegisterUsage usage = registers.usage(instruction);
+                RegisterUsage usage = graph.usage(i);
                 List<String> base = new ArrayList<>(usage.reads());
                 base.removeAll(usage.stored());
                 if (usage.stored().isEmpty() || base.isEmpty()) {
@@ -227,31 +222,30 @@ public final class CardMarkRule {
             // With -XX:+UseCondCardMark, a load of the same card, compared with 0 (dirty).
             // G1 compares it with 2 (young) and dirties it on a slow path: not this barrier.
             int check = -1;
-            for (int i : body) {
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (operation(i) instanceof CardCheck load && roots(i, load.address()).containsKey(index)) {
                     if (load.comparedWith().isPresent() && load.comparedWith().getAsLong() != 0) {
                         return null;
                     }
-                    for (int j : body) {
+                    for (int j = body.nextSetBit(0); j >= 0; j = body.nextSetBit(j + 1)) {
                         if (operation(j) instanceof Compare compare && compare.value() != 0
                                 && roots(j, List.of(compare.register())).containsKey(i)) {
                             return null;
                         }
                     }
                     check = i;
-                    barrier.add(i);
+                    barrier.set(i);
                     break;
                 }
             }
-            Set<Integer> counted = new HashSet<>();
-            for (int i : barrier) {
-                counted.add(i);
-                counted.add(i + 1);
+            BitSet counted = new BitSet();
+            for (int i = barrier.nextSetBit(0); i >= 0; i = barrier.nextSetBit(i + 1)) {
+                counted.set(i, i + 2);
             }
             long barrierSamples = counted.stream().filter(i -> i < samples.length).mapToLong(i -> samples[i]).sum();
             return new CardMarkInLoop.CardMark(graph.instruction(referenceStore), graph.instruction(index),
                     check < 0 ? Optional.empty() : Optional.of(graph.instruction(check)), graph.instruction(dirty),
-                    barrier.stream().map(graph::instruction).toList(), barrierSamples);
+                    barrier.stream().mapToObj(graph::instruction).toList(), barrierSamples);
         }
 
         // How far apart two instructions are, in instructions.
@@ -261,31 +255,31 @@ public final class CardMarkRule {
 
         // The instructions in the body that may compute the values of `registers` at
         // `user`, through adds and moves, each with the adds and moves on the way.
-        private Map<Object, Set<Integer>> roots(int user, List<String> registers) {
-            Map<Object, Set<Integer>> roots = new LinkedHashMap<>();
+        private Map<Object, BitSet> roots(int user, List<String> registers) {
+            Map<Object, BitSet> roots = new LinkedHashMap<>();
             for (String register : registers) {
-                roots(user, register, new TreeSet<>(), roots, 0);
+                roots(user, register, new BitSet(), roots, 0);
             }
             return roots;
         }
 
-        private void roots(int user, String register, Set<Integer> path, Map<Object, Set<Integer>> roots, int depth) {
+        private void roots(int user, String register, BitSet path, Map<Object, BitSet> roots, int depth) {
             if (depth > 8) {
                 return;
             }
-            Set<Integer> writers = writers(user, register);
+            BitSet writers = writers(user, register);
             if (writers.isEmpty()) {
                 // Not written in the loop: the register itself, such as an object the loop
                 // stores into, is the value's source.
                 roots.putIfAbsent(new Invariant(register), path);
             }
-            for (int writer : writers) {
+            for (int writer = writers.nextSetBit(0); writer >= 0; writer = writers.nextSetBit(writer + 1)) {
                 Operation operation = operation(writer);
-                if (path.contains(writer)) {
+                if (path.get(writer)) {
                     continue;
                 }
-                Set<Integer> next = new TreeSet<>(path);
-                next.add(writer);
+                BitSet next = (BitSet) path.clone();
+                next.set(writer);
                 if (operation instanceof Move move) {
                     roots(writer, move.source(), next, roots, depth + 1);
                 } else if (operation instanceof Add add) {
@@ -300,12 +294,12 @@ public final class CardMarkRule {
         }
 
         // The instructions in the body writing `register` that reach `user`.
-        private Set<Integer> writers(int user, String register) {
-            Set<Integer> writers = new TreeSet<>();
+        private BitSet writers(int user, String register) {
+            BitSet writers = new BitSet();
             for (int[] candidates : new int[][] {graph.dependencies(user), graph.loopCarriedDependencies(user)}) {
                 for (int writer : candidates) {
-                    if (body.contains(writer) && registers.usage(graph.instruction(writer)).writes().contains(register)) {
-                        writers.add(writer);
+                    if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
+                        writers.set(writer);
                     }
                 }
             }

@@ -8,7 +8,6 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.ToLongFunction;
@@ -107,7 +106,7 @@ public final class UnpredictableBranchRule {
             }
             // The branches on loaded data, and the blocks they end.
             List<int[]> candidates = new ArrayList<>();
-            Set<Integer> branchBlocks = new HashSet<>();
+            BitSet branchBlocks = new BitSet();
             for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
                 ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
                 int last = basicBlock.end() - 1;
@@ -119,7 +118,7 @@ public final class UnpredictableBranchRule {
                 int load = condition < 0 ? -1 : loadFeeding(graph, controlFlow, loop, condition);
                 if (load >= 0) {
                     candidates.add(new int[] {block, last, condition, load});
-                    branchBlocks.add(block);
+                    branchBlocks.set(block);
                 }
             }
             // Samples land at the start of the paths those branches choose between: the
@@ -131,7 +130,7 @@ public final class UnpredictableBranchRule {
             for (int[] candidate : candidates) {
                 long here = 0;
                 for (int successor : controlFlow.blocks().get(candidate[0]).successors()) {
-                    if (branchBlocks.contains(successor)) {
+                    if (branchBlocks.get(successor)) {
                         continue;
                     }
                     ControlFlowGraph.BasicBlock target = controlFlow.blocks().get(successor);
@@ -177,13 +176,14 @@ public final class UnpredictableBranchRule {
     // A load in `loop` that `condition` depends on within the iteration, or -1.
     private static int loadFeeding(DependencyGraph graph, ControlFlowGraph controlFlow, ControlFlowGraph.Loop loop, int condition) {
         Deque<Integer> work = new ArrayDeque<>();
-        Set<Integer> seen = new HashSet<>();
+        BitSet seen = new BitSet();
         work.push(condition);
         while (!work.isEmpty()) {
             int i = work.pop();
-            if (!seen.add(i)) {
+            if (seen.get(i)) {
                 continue;
             }
+            seen.set(i);
             if (i != condition && graph.instruction(i).kind() == InstructionKind.LOAD) {
                 return i;
             }

@@ -21,7 +21,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.ToLongFunction;
 
 /**
@@ -91,45 +90,43 @@ public final class AllocationInLoopRule {
             described.add(model.describe(code.get(i)));
         }
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
-        List<Set<Integer>> bodies = new ArrayList<>();
+        List<BitSet> bodies = new ArrayList<>();
         for (ControlFlowGraph.Loop loop : loops) {
-            Set<Integer> body = new TreeSet<>();
+            BitSet body = new BitSet();
             BitSet blocks = loop.blocks();
             for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
                 ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                for (int i = basicBlock.start(); i < basicBlock.end(); i++) {
-                    body.add(i);
-                }
+                body.set(basicBlock.start(), basicBlock.end());
             }
             bodies.add(body);
         }
 
         // Cycles that aren't natural loops: entered at more than one place, which happens
         // when the control flow graph lets an uncommon trap's call fall through into a loop.
-        List<Set<Integer>> cycles = Cycles.of(controlFlow);
+        List<BitSet> cycles = Cycles.of(controlFlow);
 
         // Each allocation in the smallest natural loop containing it, or else the cycle.
-        Map<Set<Integer>, List<AllocationInLoop.Allocation>> byLoop = new LinkedHashMap<>();
-        Map<Set<Integer>, Long> headers = new LinkedHashMap<>();
+        Map<BitSet, List<AllocationInLoop.Allocation>> byLoop = new LinkedHashMap<>();
+        Map<BitSet, Long> headers = new LinkedHashMap<>();
         for (int i = 0; i < code.size(); i++) {
             if (described.get(i).isEmpty() || !(described.get(i).get() instanceof ThreadStore)) {
                 continue;
             }
-            List<Set<Integer>> regions = new ArrayList<>();
+            List<BitSet> regions = new ArrayList<>();
             List<Long> regionHeaders = new ArrayList<>();
             int loop = smallestLoop(controlFlow, bodies, i);
             if (loop >= 0) {
                 regions.add(bodies.get(loop));
                 regionHeaders.add(code.get(controlFlow.blocks().get(loops.get(loop).header()).start()).address());
             }
-            for (Set<Integer> cycle : cycles) {
-                if (cycle.contains(i) && (loop < 0 || !cycle.equals(bodies.get(loop)))) {
+            for (BitSet cycle : cycles) {
+                if (cycle.get(i) && (loop < 0 || !cycle.equals(bodies.get(loop)))) {
                     regions.add(cycle);
                     regionHeaders.add(Cycles.entry(controlFlow, cycle));
                 }
             }
             for (int region = 0; region < regions.size(); region++) {
-                Tracer tracer = new Tracer(graph, registers, described, regions.get(region));
+                Tracer tracer = new Tracer(graph, described, regions.get(region));
                 AllocationInLoop.Allocation allocation = tracer.allocation(i, samples);
                 if (allocation != null) {
                     byLoop.computeIfAbsent(regions.get(region), l -> new ArrayList<>()).add(allocation);
@@ -140,8 +137,8 @@ public final class AllocationInLoopRule {
         }
 
         List<AllocationInLoop> findings = new ArrayList<>();
-        for (Map.Entry<Set<Integer>, List<AllocationInLoop.Allocation>> entry : byLoop.entrySet()) {
-            Set<Integer> body = entry.getKey();
+        for (Map.Entry<BitSet, List<AllocationInLoop.Allocation>> entry : byLoop.entrySet()) {
+            BitSet body = entry.getKey();
             long loopSamples = body.stream().mapToLong(i -> samples[i]).sum();
             if (total > 0 && loopSamples < minimumShare * total) {
                 continue;
@@ -149,7 +146,7 @@ public final class AllocationInLoopRule {
             long header = headers.get(body);
             List<AllocationInLoop.Allocation> allocations = new ArrayList<>(entry.getValue());
             allocations.sort(Comparator.comparingLong(allocation -> allocation.bump().address()));
-            findings.add(new AllocationInLoop(header, body.stream().map(code::get).toList(), loopSamples, allocations));
+            findings.add(new AllocationInLoop(header, body.stream().mapToObj(code::get).toList(), loopSamples, allocations));
         }
         findings.sort(Comparator.comparingLong(AllocationInLoop::allocationSamples).reversed()
                 .thenComparing(Comparator.comparingLong(AllocationInLoop::samples).reversed())
@@ -158,11 +155,11 @@ public final class AllocationInLoopRule {
     }
 
     // The smallest loop containing instruction `i`, or -1.
-    private static int smallestLoop(ControlFlowGraph controlFlow, List<Set<Integer>> bodies, int i) {
+    private static int smallestLoop(ControlFlowGraph controlFlow, List<BitSet> bodies, int i) {
         int smallest = -1;
         for (int loop = 0; loop < bodies.size(); loop++) {
             if (controlFlow.loops().get(loop).contains(controlFlow.blockOf(i))
-                    && (smallest == -1 || bodies.get(loop).size() < bodies.get(smallest).size())) {
+                    && (smallest == -1 || bodies.get(loop).cardinality() < bodies.get(smallest).cardinality())) {
                 smallest = loop;
             }
         }
@@ -172,13 +169,11 @@ public final class AllocationInLoopRule {
     // Traces values within one loop's body, through moves.
     private static final class Tracer {
         final DependencyGraph graph;
-        final RegisterModel registers;
         final List<Optional<Operation>> described;
-        final Set<Integer> body;
+        final BitSet body;
 
-        Tracer(DependencyGraph graph, RegisterModel registers, List<Optional<Operation>> described, Set<Integer> body) {
+        Tracer(DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
             this.graph = graph;
-            this.registers = registers;
             this.described = described;
             this.body = body;
         }
@@ -186,80 +181,79 @@ public final class AllocationInLoopRule {
         // The allocation whose new top `store` stores, or null if it isn't one.
         AllocationInLoop.Allocation allocation(int store, long[] samples) {
             ThreadStore top = (ThreadStore) described.get(store).get();
-            Set<Integer> fastPath = new TreeSet<>(List.of(store));
+            BitSet fastPath = new BitSet();
+            fastPath.set(store);
             // The stored value is a bump of the TLAB's top.
-            Map<Integer, Set<Integer>> stored = roots(store, top.source());
+            Map<Integer, BitSet> stored = roots(store, top.source());
             List<Integer> bumps = stored.keySet().stream().filter(root -> operation(root) instanceof Bump).toList();
             if (bumps.size() != 1) {
                 return null;
             }
             int bump = bumps.get(0);
             Bump add = (Bump) operation(bump);
-            fastPath.add(bump);
-            fastPath.addAll(stored.get(bump));
+            fastPath.set(bump);
+            fastPath.or(stored.get(bump));
             // One of the bump's sources is the TLAB's top, loaded from the same field.
             int load = -1;
             for (String source : add.sources()) {
-                Map<Integer, Set<Integer>> roots = roots(bump, source);
+                Map<Integer, BitSet> roots = roots(bump, source);
                 List<Integer> loads = roots.keySet().stream()
                         .filter(root -> operation(root) instanceof ThreadLoad field && field.offset() == top.offset())
                         .toList();
                 if (loads.size() == 1) {
                     load = loads.get(0);
-                    fastPath.addAll(roots.get(load));
+                    fastPath.or(roots.get(load));
                     break;
                 }
             }
             if (load < 0) {
                 return null;
             }
-            fastPath.add(load);
+            fastPath.set(load);
             // The new top is compared with another field of the thread: the TLAB's end.
             if (!compared(bump, top.offset(), fastPath)) {
                 return null;
             }
             // The stores addressed by the new object: its initialisation.
-            Set<Integer> initialisation = new TreeSet<>();
-            for (int i : body) {
+            BitSet initialisation = new BitSet();
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (i == store || graph.instruction(i).kind() != InstructionKind.STORE) {
                     continue;
                 }
-                RegisterUsage usage = registers.usage(graph.instruction(i));
+                RegisterUsage usage = graph.usage(i);
                 Set<String> address = new HashSet<>(usage.reads());
                 address.removeAll(usage.stored());
                 for (String register : address) {
                     if (roots(i, register).containsKey(load)) {
-                        initialisation.add(i);
+                        initialisation.set(i);
                         break;
                     }
                 }
             }
-            Set<Integer> counted = new HashSet<>();
-            for (int i : fastPath) {
-                counted.add(i);
-                counted.add(i + 1);
+            BitSet counted = new BitSet();
+            for (int i = fastPath.nextSetBit(0); i >= 0; i = fastPath.nextSetBit(i + 1)) {
+                counted.set(i, i + 2);
             }
-            for (int i : initialisation) {
-                counted.add(i);
-                counted.add(i + 1);
+            for (int i = initialisation.nextSetBit(0); i >= 0; i = initialisation.nextSetBit(i + 1)) {
+                counted.set(i, i + 2);
             }
             long allocationSamples = counted.stream().filter(i -> i < samples.length).mapToLong(i -> samples[i]).sum();
             return new AllocationInLoop.Allocation(graph.instruction(store), graph.instruction(bump),
-                    fastPath.stream().map(graph::instruction).toList(), initialisation.stream().map(graph::instruction).toList(),
+                    fastPath.stream().mapToObj(graph::instruction).toList(), initialisation.stream().mapToObj(graph::instruction).toList(),
                     add.size(), allocationSamples);
         }
 
         // Whether a compare in the loop reads the bumped value and another thread field,
         // in memory or loaded into a register. The compare and that load join `fastPath`.
-        private boolean compared(int bump, long topOffset, Set<Integer> fastPath) {
-            for (int i : body) {
+        private boolean compared(int bump, long topOffset, BitSet fastPath) {
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (!(operation(i) instanceof Compare compare)) {
                     continue;
                 }
                 boolean readsBump = false;
                 int end = -1;
                 for (String register : compare.registers()) {
-                    Map<Integer, Set<Integer>> roots = roots(i, register);
+                    Map<Integer, BitSet> roots = roots(i, register);
                     if (roots.containsKey(bump)) {
                         readsBump = true;
                     }
@@ -271,9 +265,9 @@ public final class AllocationInLoopRule {
                 }
                 OptionalLong field = compare.threadField();
                 if (readsBump && (end >= 0 || (field.isPresent() && field.getAsLong() != topOffset))) {
-                    fastPath.add(i);
+                    fastPath.set(i);
                     if (end >= 0) {
-                        fastPath.add(end);
+                        fastPath.set(end);
                     }
                     return true;
                 }
@@ -285,20 +279,21 @@ public final class AllocationInLoopRule {
         // this iteration or from the one before, each with the moves on the way. More than
         // one can reach where the control flow graph lets an uncommon trap's call fall
         // through; the callers pick the one with the shape they need.
-        private Map<Integer, Set<Integer>> roots(int user, String register) {
-            Map<Integer, Set<Integer>> roots = new LinkedHashMap<>();
-            roots(user, register, new TreeSet<>(), roots, 0);
+        private Map<Integer, BitSet> roots(int user, String register) {
+            Map<Integer, BitSet> roots = new LinkedHashMap<>();
+            roots(user, register, new BitSet(), roots, 0);
             return roots;
         }
 
-        private void roots(int user, String register, Set<Integer> moves, Map<Integer, Set<Integer>> roots, int depth) {
+        private void roots(int user, String register, BitSet moves, Map<Integer, BitSet> roots, int depth) {
             if (depth > 8) {
                 return;
             }
-            for (int writer : writers(user, register)) {
-                if (operation(writer) instanceof Move move && !moves.contains(writer)) {
-                    Set<Integer> path = new TreeSet<>(moves);
-                    path.add(writer);
+            BitSet writers = writers(user, register);
+            for (int writer = writers.nextSetBit(0); writer >= 0; writer = writers.nextSetBit(writer + 1)) {
+                if (operation(writer) instanceof Move move && !moves.get(writer)) {
+                    BitSet path = (BitSet) moves.clone();
+                    path.set(writer);
                     roots(writer, move.source(), path, roots, depth + 1);
                 } else {
                     roots.putIfAbsent(writer, moves);
@@ -307,12 +302,12 @@ public final class AllocationInLoopRule {
         }
 
         // The instructions in the body writing `register` that reach `user`.
-        private Set<Integer> writers(int user, String register) {
-            Set<Integer> writers = new TreeSet<>();
+        private BitSet writers(int user, String register) {
+            BitSet writers = new BitSet();
             for (int[] candidates : new int[][] {graph.dependencies(user), graph.loopCarriedDependencies(user)}) {
                 for (int writer : candidates) {
-                    if (body.contains(writer) && registers.usage(graph.instruction(writer)).writes().contains(register)) {
-                        writers.add(writer);
+                    if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
+                        writers.set(writer);
                     }
                 }
             }

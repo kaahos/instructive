@@ -76,10 +76,10 @@ public final class PointerChasingRule {
                 .thenComparing(Comparator.comparingInt(DependencyGraph.Recurrence::length).reversed()));
 
         List<PointerChase> findings = new ArrayList<>();
-        Set<Integer> reported = new HashSet<>();
-        Set<Set<Integer>> seen = new HashSet<>();
+        BitSet reported = new BitSet();
+        Set<BitSet> seen = new HashSet<>();
         for (DependencyGraph.Recurrence recurrence : chases) {
-            if (!seen.add(new HashSet<>(recurrence.cycle()))) {
+            if (!seen.add(Bits.of(recurrence.cycle()))) {
                 continue;
             }
             List<Integer> cycleLoads = new ArrayList<>();
@@ -88,7 +88,7 @@ public final class PointerChasingRule {
                     cycleLoads.add(i);
                 }
             }
-            if (cycleLoads.stream().anyMatch(reported::contains)) {
+            if (cycleLoads.stream().anyMatch(reported::get)) {
                 continue;
             }
             ControlFlowGraph.Loop loop = controlFlow.loops().get(recurrence.loop());
@@ -103,15 +103,15 @@ public final class PointerChasingRule {
             if (total > 0 && samples < minimumShare * total) {
                 continue;
             }
-            reported.addAll(cycleLoads);
+            cycleLoads.forEach(reported::set);
 
             BitSet dependents = dependents(graph, controlFlow, loop, recurrence.cycle());
-            Set<Integer> onCycle = new HashSet<>(recurrence.cycle());
+            BitSet onCycle = Bits.of(recurrence.cycle());
             List<Integer> dereferences = new ArrayList<>();
             long chaseSamples = 0;
             for (int i = dependents.nextSetBit(0); i >= 0; i = dependents.nextSetBit(i + 1)) {
                 chaseSamples += sampleCount.applyAsLong(code.get(i));
-                if (!onCycle.contains(i) && code.get(i).kind() == InstructionKind.LOAD) {
+                if (!onCycle.get(i) && code.get(i).kind() == InstructionKind.LOAD) {
                     dereferences.add(i);
                 }
             }
@@ -132,11 +132,11 @@ public final class PointerChasingRule {
         BitSet reached = new BitSet();
         cycle.forEach(reached::set);
         Deque<Integer> work = new ArrayDeque<>(cycle);
-        Set<Integer> onCycle = new HashSet<>(cycle);
+        BitSet onCycle = Bits.of(cycle);
         for (int i = 0; i < graph.size(); i++) {
             if (!reached.get(i) && loop.contains(controlFlow.blockOf(i))) {
                 for (int writer : graph.loopCarriedDependencies(i)) {
-                    if (onCycle.contains(writer)) {
+                    if (onCycle.get(writer)) {
                         reached.set(i);
                         work.push(i);
                         break;

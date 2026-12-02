@@ -34,6 +34,9 @@ import java.util.regex.Pattern;
  *       reads it.</li>
  * </ul>
  * Condition flags are not modelled.
+ *
+ * <p>An instance reuses its regex {@link Matcher}s from call to call, so it must not be
+ * used by more than one thread at a time.
  */
 public final class Aarch64RegisterModel implements RegisterModel {
 
@@ -49,6 +52,14 @@ public final class Aarch64RegisterModel implements RegisterModel {
     private static final Pattern COMPARE_AND_SWAP = Pattern.compile("cas(a|l|al)?[bh]?");
     private static final Pattern STORE_EXCLUSIVE = Pattern.compile("stl?xr[bh]?");
     private static final Set<String> LOAD_PAIRS = Set.of("ldp", "ldnp", "ldpsw");
+
+    // Reset for each string matched, instead of allocating a Matcher every time.
+    private final Matcher register = REGISTER.matcher("");
+    private final Matcher atomicLoad = ATOMIC_LOAD.matcher("");
+    private final Matcher atomicStore = ATOMIC_STORE.matcher("");
+    private final Matcher swap = SWAP.matcher("");
+    private final Matcher compareAndSwap = COMPARE_AND_SWAP.matcher("");
+    private final Matcher storeExclusive = STORE_EXCLUSIVE.matcher("");
 
     @Override
     public RegisterUsage usage(Instruction instruction) {
@@ -79,22 +90,22 @@ public final class Aarch64RegisterModel implements RegisterModel {
             default -> {
                 if (READ_ONLY.contains(mnemonic)) {
                     operands.forEach(operand -> registers(operand, reads));
-                } else if (ATOMIC_STORE.matcher(mnemonic).matches()) {
+                } else if (atomicStore.reset(mnemonic).matches()) {
                     operands.forEach(operand -> registers(operand, reads));
                     registers(operands.get(0), stored);
-                } else if (ATOMIC_LOAD.matcher(mnemonic).matches() || SWAP.matcher(mnemonic).matches()) {
+                } else if (atomicLoad.reset(mnemonic).matches() || swap.reset(mnemonic).matches()) {
                     registers(operands.get(0), reads);
                     registers(operands.get(2), reads);
                     registers(operands.get(1), writes);
                     registers(operands.get(0), stored);
-                } else if (COMPARE_AND_SWAP.matcher(mnemonic).matches()) {
+                } else if (compareAndSwap.reset(mnemonic).matches()) {
                     operands.forEach(operand -> registers(operand, reads));
                     registers(operands.get(0), writes);
                     // The new value; a pair (casp) stores the second pair.
                     for (int i = memory / 2; i < memory; i++) {
                         registers(operands.get(i), stored);
                     }
-                } else if (STORE_EXCLUSIVE.matcher(mnemonic).matches()) {
+                } else if (storeExclusive.reset(mnemonic).matches()) {
                     registers(operands.get(0), writes);
                     for (int i = 1; i < operands.size(); i++) {
                         registers(operands.get(i), reads);
@@ -173,8 +184,8 @@ public final class Aarch64RegisterModel implements RegisterModel {
     }
 
     // Adds the canonical names of the registers in `operand` to `into`.
-    private static void registers(String operand, Set<String> into) {
-        Matcher matcher = REGISTER.matcher(operand);
+    private void registers(String operand, Set<String> into) {
+        Matcher matcher = register.reset(operand);
         while (matcher.find()) {
             String name = canonical(matcher);
             if (name != null) {

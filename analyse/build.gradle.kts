@@ -1,5 +1,6 @@
 plugins {
     `java-library`
+    id("me.champeau.jmh") version "0.7.3"
 }
 
 dependencies {
@@ -13,4 +14,16 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// The benchmarks run the rules on the recorded listings the tests use.
+sourceSets.named("jmh") {
+    resources.srcDir("src/test/resources")
+}
+
+jmh {
+    jmhVersion = "1.37"
+    includeTests = false
+    // e.g. ./gradlew :analyse:jmh -Pjmh.includes=PointerChasing
+    providers.gradleProperty("jmh.includes").orNull?.let { includes = listOf(it) }
 }
