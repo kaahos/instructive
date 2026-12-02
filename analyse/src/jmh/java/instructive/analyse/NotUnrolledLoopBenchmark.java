@@ -29,7 +29,10 @@ public class NotUnrolledLoopBenchmark {
         "sum-with-call-in-condition.tsv",
         "add-with-call-in-condition.tsv",
         "sum.tsv",
-        "add-sve.tsv"
+        "add-sve.tsv",
+        "x86/sum-with-call-in-condition.tsv",
+        "x86/add-with-call-in-condition.tsv",
+        "x86/sum.tsv"
     })
     public String listing;
 
@@ -39,7 +42,7 @@ public class NotUnrolledLoopBenchmark {
     @Setup
     public void setup() {
         method = RecordedListing.load(listing);
-        rule = new NotUnrolledLoopRule();
+        rule = new NotUnrolledLoopRule(method.architecture().induction);
     }
 
     @Benchmark

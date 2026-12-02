@@ -10,10 +10,9 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.ToLongFunction;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Flags hot loops that haven't been unrolled: ones that process a single element per
@@ -26,14 +25,14 @@ import java.util.regex.Pattern;
  * <p>For each innermost loop, finds its induction variables: recurrences made only of
  * adds and subtracts of constants and register moves, so the value changes by a fixed
  * step each iteration. Then works out what one step covers from how the variable is
- * used:
+ * used, as the {@link InductionModel} describes the uses:
  * <ul>
- *   <li>as a scaled or extended index ({@code add x10, x11, w13, sxtw #2}, or
- *       {@code [x1, x2, lsl #2]}), or scaled by an instruction of its own
- *       ({@code sbfiz x10, x29, #2, #32}), it counts elements, so a step of one is one
- *       element;</li>
+ *   <li>as a scaled or extended index ({@code add x10, x11, w13, sxtw #2},
+ *       {@code [x1, x2, lsl #2]}, {@code [rsi + 4*rcx + 0x10]}), or scaled or extended by
+ *       an instruction of its own ({@code sbfiz x10, x29, #2, #32},
+ *       {@code movsxd r10, ecx}), it counts elements, so a step of one is one element;</li>
  *   <li>as a load or store's base register, it counts bytes, so a step of one
- *       register's width is one element: a load of a pair covers two.</li>
+ *       element's size is one element: a load of a pair covers two.</li>
  * </ul>
  * A loop is reported if every induction variable classified this way covers one element
  * per iteration and the loop has at least {@code minimumShare} of the method's samples.
@@ -48,26 +47,18 @@ public final class NotUnrolledLoopRule {
     /** The default share of the method's samples a loop needs before it is reported. */
     public static final double DEFAULT_MINIMUM_SHARE = 0.1;
 
-    // A register operand extended or shifted, as an index is: "w13, sxtw #2", "x2, lsl #2".
-    private static final Pattern INDEX = Pattern.compile("\\b[wx](\\d+), (?:sxtw|uxtw|sxtx|uxtx|lsl)\\b");
-    // An instruction scaling or extending its source on its own, as an index:
-    // "sbfiz x10, x29, #2, #32", "lsl x1, x2, #3", "sxtw x1, w2".
-    private static final Pattern SCALE = Pattern.compile("[wx]\\d+, [wx](\\d+)(?:, #\\d+)*");
-    private static final Set<String> SCALING = Set.of("sbfiz", "ubfiz", "lsl", "sxtw", "uxtw");
-    private static final Pattern STEP = Pattern.compile("[wx](\\d+), [wx](\\d+), #(-?0x[0-9a-f]+|-?\\d+)(?:, lsl #12)?");
-    private static final Pattern MOVE = Pattern.compile("[wx](\\d+), [wx](\\d+)");
-    private static final Pattern BASE = Pattern.compile("\\[([wx]\\d+|sp)\\b");
-
+    private final InductionModel model;
     private final double minimumShare;
 
-    public NotUnrolledLoopRule() {
-        this(DEFAULT_MINIMUM_SHARE);
+    public NotUnrolledLoopRule(InductionModel model) {
+        this(model, DEFAULT_MINIMUM_SHARE);
     }
 
-    public NotUnrolledLoopRule(double minimumShare) {
+    public NotUnrolledLoopRule(InductionModel model, double minimumShare) {
         if (!(minimumShare >= 0 && minimumShare <= 1)) {
             throw new IllegalArgumentException("minimum share not in [0, 1]: " + minimumShare);
         }
+        this.model = model;
         this.minimumShare = minimumShare;
     }
 
@@ -158,7 +149,7 @@ public final class NotUnrolledLoopRule {
             List<Instruction> instructions) {}
 
     // The loop's recurrences made only of adds or subtracts of constants and moves.
-    private static List<InductionVariable> inductionVariables(DependencyGraph graph, int loop) {
+    private List<InductionVariable> inductionVariables(DependencyGraph graph, int loop) {
         List<InductionVariable> variables = new ArrayList<>();
         Set<BitSet> seen = new HashSet<>();
         for (DependencyGraph.Recurrence recurrence : graph.recurrences()) {
@@ -174,15 +165,11 @@ public final class NotUnrolledLoopRule {
                 Instruction instruction = graph.instruction(i);
                 instructions.add(instruction);
                 held.addAll(graph.usage(i).writes());
-                Matcher constant = STEP.matcher(instruction.operands());
-                if ((instruction.mnemonic().equals("add") || instruction.mnemonic().equals("sub")) && constant.matches()) {
-                    long amount = Long.decode(constant.group(3));
-                    if (instruction.operands().endsWith("lsl #12")) {
-                        amount <<= 12;
-                    }
-                    step += instruction.mnemonic().equals("add") ? amount : -amount;
-                    wide |= instruction.operands().startsWith("x");
-                } else if (!(instruction.mnemonic().equals("mov") && MOVE.matcher(instruction.operands()).matches())) {
+                Optional<InductionModel.Step> constant = model.step(instruction);
+                if (constant.isPresent()) {
+                    step += constant.get().amount();
+                    wide |= constant.get().wide();
+                } else if (!model.isMove(instruction)) {
                     stepping = false;
                     break;
                 }
@@ -197,7 +184,7 @@ public final class NotUnrolledLoopRule {
 
     // How many elements one step of `variable` covers: the most implied by any use as an
     // index or a base register, or 0 if it has neither use.
-    private static long elementsPerStep(
+    private long elementsPerStep(
             DependencyGraph graph, List<Integer> body, InductionVariable variable) {
         BitSet cycle = Bits.of(variable.cycle());
         long most = 0;
@@ -210,23 +197,16 @@ public final class NotUnrolledLoopRule {
             if (fromVariable.isEmpty()) {
                 continue;
             }
-            Matcher scale = SCALE.matcher(instruction.operands());
-            if (SCALING.contains(instruction.mnemonic()) && scale.matches() && fromVariable.contains("x" + scale.group(1))) {
-                most = Math.max(most, Math.abs(variable.step()));
-            }
-            Matcher index = INDEX.matcher(instruction.operands());
-            while (index.find()) {
-                if (fromVariable.contains("x" + index.group(1))) {
+            for (String index : model.indexes(instruction)) {
+                if (fromVariable.contains(index)) {
                     most = Math.max(most, Math.abs(variable.step()));
                 }
             }
-            if (instruction.kind() == InstructionKind.LOAD || instruction.kind() == InstructionKind.STORE) {
-                Matcher base = BASE.matcher(instruction.operands());
-                if (base.find() && fromVariable.contains(canonical(base.group(1)))) {
-                    int size = elementSize(instruction);
-                    if (size > 0 && variable.step() % size == 0) {
-                        most = Math.max(most, Math.abs(variable.step()) / size);
-                    }
+            Optional<InductionModel.Access> access = model.access(instruction);
+            if (access.isPresent() && fromVariable.contains(access.get().base())) {
+                int size = access.get().elementSize();
+                if (variable.step() % size == 0) {
+                    most = Math.max(most, Math.abs(variable.step()) / size);
                 }
             }
         }
@@ -252,37 +232,5 @@ public final class NotUnrolledLoopRule {
             }
         }
         return fromCycle;
-    }
-
-    private static String canonical(String register) {
-        return register.equals("sp") ? "sp" : "x" + register.substring(1);
-    }
-
-    // The size of one element a load or store moves (one register of a pair), or 0 if
-    // unknown.
-    static int elementSize(Instruction instruction) {
-        String mnemonic = instruction.mnemonic();
-        if (mnemonic.endsWith("sw")) {
-            return 4;
-        }
-        if (mnemonic.endsWith("b")) {
-            return 1;
-        }
-        if (mnemonic.endsWith("h")) {
-            return 2;
-        }
-        String operands = instruction.operands();
-        // A store-exclusive's first operand is its status register.
-        if (mnemonic.matches("stl?xp?r?")) {
-            operands = operands.substring(operands.indexOf(',') + 1).trim();
-        }
-        return switch (operands.isEmpty() ? ' ' : operands.charAt(0)) {
-            case 'b' -> 1;
-            case 'h' -> 2;
-            case 'w', 's' -> 4;
-            case 'x', 'd' -> 8;
-            case 'q' -> 16;
-            default -> 0;
-        };
     }
 }

@@ -29,7 +29,10 @@ public class MegamorphicCallBenchmark {
         "megamorphic-call-jdk25.tsv",
         "monomorphic-call.tsv",
         "static-call.tsv",
-        "list-add.tsv"
+        "list-add.tsv",
+        "x86/megamorphic-call-jdk25.tsv",
+        "x86/monomorphic-call.tsv",
+        "x86/list-add.tsv"
     })
     public String listing;
 
@@ -39,16 +42,16 @@ public class MegamorphicCallBenchmark {
     @Setup
     public void setup() {
         method = RecordedListing.load(listing);
-        rule = new MegamorphicCallRule();
+        rule = new MegamorphicCallRule(method.architecture().inlineCaches);
     }
 
     @Benchmark
     public List<MegamorphicCall> sampled() {
-        return rule.apply(method.code(), method.registers(), method::count);
+        return rule.apply(method.code(), method::count);
     }
 
     @Benchmark
     public List<MegamorphicCall> unsampled() {
-        return rule.apply(method.code(), method.registers());
+        return rule.apply(method.code());
     }
 }

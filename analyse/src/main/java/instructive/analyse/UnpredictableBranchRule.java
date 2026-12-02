@@ -9,7 +9,6 @@ import java.util.BitSet;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
-import java.util.Set;
 import java.util.function.ToLongFunction;
 
 /**
@@ -33,10 +32,13 @@ import java.util.function.ToLongFunction;
  * chain elsewhere in the loop can hide the penalty. How far samples skid past the point
  * of the stall depends on the CPU.
  *
- * <p>A {@code b.cond}'s condition comes from the nearest flag-setting instruction before
- * it in its block ({@code cmp}, {@code tst}, {@code subs}...); a {@code cbz},
- * {@code cbnz}, {@code tbz} or {@code tbnz} tests a register itself. Loops with less
- * than {@code minimumShare} of the method's samples aren't considered. Without samples,
+ * <p>A branch on the flags ({@code b.cond}, {@code jcc}) gets its condition from the
+ * nearest flag-setting instruction before it in its block ({@code cmp}, {@code tst},
+ * {@code subs}, {@code test}...); a {@code cbz}, {@code cbnz}, {@code tbz} or
+ * {@code tbnz} tests a register itself. The {@link BranchModel} says which is which, and
+ * which instructions load: on x86 the load can be the compare itself
+ * ({@code cmp ecx, dword ptr [...]}). Loops with less than {@code minimumShare} of the
+ * method's samples aren't considered. Without samples,
  * every loop with such branches is reported. Findings come hottest first.
  */
 public final class UnpredictableBranchRule {
@@ -53,21 +55,19 @@ public final class UnpredictableBranchRule {
     /** How many instructions at the start of a branch's target count as landing there. */
     public static final int LANDING_INSTRUCTIONS = 2;
 
-    private static final Set<String> FLAG_SETTERS = Set.of(
-            "cmp", "cmn", "tst", "subs", "adds", "ands", "bics", "negs", "ngcs", "sbcs", "adcs", "ccmp", "ccmn",
-            "fcmp", "fcmpe", "fccmp", "fccmpe");
-
+    private final BranchModel model;
     private final double minimumShare;
     private final double minimumLandingShare;
 
-    public UnpredictableBranchRule() {
-        this(DEFAULT_MINIMUM_SHARE, DEFAULT_MINIMUM_LANDING_SHARE);
+    public UnpredictableBranchRule(BranchModel model) {
+        this(model, DEFAULT_MINIMUM_SHARE, DEFAULT_MINIMUM_LANDING_SHARE);
     }
 
-    public UnpredictableBranchRule(double minimumShare, double minimumLandingShare) {
+    public UnpredictableBranchRule(BranchModel model, double minimumShare, double minimumLandingShare) {
         if (!(minimumShare >= 0 && minimumShare <= 1) || !(minimumLandingShare >= 0 && minimumLandingShare <= 1)) {
             throw new IllegalArgumentException("shares not in [0, 1]: " + minimumShare + ", " + minimumLandingShare);
         }
+        this.model = model;
         this.minimumShare = minimumShare;
         this.minimumLandingShare = minimumLandingShare;
     }
@@ -160,21 +160,21 @@ public final class UnpredictableBranchRule {
     // Where the branch at `last` gets its condition: the register-testing branch itself,
     // or the nearest flag setter before it in its block; -1 if the flags come from
     // elsewhere.
-    private static int condition(List<Instruction> code, ControlFlowGraph.BasicBlock block, int last) {
-        String mnemonic = code.get(last).mnemonic();
-        if (!mnemonic.startsWith("b.")) {
+    private int condition(List<Instruction> code, ControlFlowGraph.BasicBlock block, int last) {
+        if (model.testsRegister(code.get(last))) {
             return last;
         }
         for (int i = last - 1; i >= block.start(); i--) {
-            if (FLAG_SETTERS.contains(code.get(i).mnemonic())) {
+            if (model.setsFlags(code.get(i))) {
                 return i;
             }
         }
         return -1;
     }
 
-    // A load in `loop` that `condition` depends on within the iteration, or -1.
-    private static int loadFeeding(DependencyGraph graph, ControlFlowGraph controlFlow, ControlFlowGraph.Loop loop, int condition) {
+    // A load in `loop` that `condition` depends on within the iteration, or -1. On x86
+    // the condition can be the load itself.
+    private int loadFeeding(DependencyGraph graph, ControlFlowGraph controlFlow, ControlFlowGraph.Loop loop, int condition) {
         Deque<Integer> work = new ArrayDeque<>();
         BitSet seen = new BitSet();
         work.push(condition);
@@ -184,7 +184,7 @@ public final class UnpredictableBranchRule {
                 continue;
             }
             seen.set(i);
-            if (i != condition && graph.instruction(i).kind() == InstructionKind.LOAD) {
+            if (model.loads(graph.instruction(i))) {
                 return i;
             }
             for (int writer : graph.dependencies(i)) {

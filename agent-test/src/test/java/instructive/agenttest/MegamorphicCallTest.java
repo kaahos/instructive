@@ -8,11 +8,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import instructive.agent.InstructionProfile;
 import instructive.agent.InstructionProfileFormatter;
 import instructive.agent.Sampler;
+import instructive.analyse.InlineCacheModel;
 import instructive.analyse.MegamorphicCall;
 import instructive.analyse.MegamorphicCallRule;
 import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.aarch64.Aarch64RegisterModel;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -28,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * samples the agent attributes to the call, and none in a loop over one.
  */
 class MegamorphicCallTest {
+    private static final String ARCHITECTURE = System.getProperty("os.arch");
 
     interface Shape {
         long area(long x);
@@ -58,8 +58,8 @@ class MegamorphicCallTest {
     }
 
     @BeforeAll
-    static void onlyOnAarch64() {
-        assumeTrue(System.getProperty("os.arch").equals("aarch64"), "the rule matches aarch64 code");
+    static void onlyOnASupportedArchitecture() {
+        assumeTrue(InlineCacheModel.forArchitecture(ARCHITECTURE).isPresent(), "no model for " + ARCHITECTURE);
     }
 
     @AfterEach
@@ -107,8 +107,9 @@ class MegamorphicCallTest {
     }
 
     private static List<MegamorphicCall> apply(InstructionProfile profile) {
-        List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
-        return new MegamorphicCallRule().apply(code, new Aarch64RegisterModel(),
+        List<Instruction> code = InstructionProfileFormatter.forArchitecture(ARCHITECTURE).orElseThrow()
+                .decodeAll(profile.machineCode().orElseThrow(), profile.address());
+        return new MegamorphicCallRule(InlineCacheModel.forArchitecture(ARCHITECTURE).orElseThrow()).apply(code,
                 instruction -> profile.count((int) (instruction.address() - profile.address())));
     }
 

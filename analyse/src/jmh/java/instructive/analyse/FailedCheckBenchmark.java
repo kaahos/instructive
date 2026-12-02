@@ -29,7 +29,10 @@ public class FailedCheckBenchmark {
         "sum-boxes-after-null.tsv",
         "sum-range-after-overflow.tsv",
         "add-with-call-in-condition.tsv",
-        "sum-boxes.tsv"
+        "sum-boxes.tsv",
+        "x86/sum-boxes-after-null.tsv",
+        "x86/sum-range-after-overflow.tsv",
+        "x86/add-with-call-in-condition.tsv"
     })
     public String listing;
 
@@ -39,7 +42,7 @@ public class FailedCheckBenchmark {
     @Setup
     public void setup() {
         method = RecordedListing.load(listing);
-        rule = new FailedCheckRule();
+        rule = new FailedCheckRule(method.architecture().checks);
     }
 
     @Benchmark

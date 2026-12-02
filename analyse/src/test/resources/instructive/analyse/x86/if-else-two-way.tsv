@@ -1,0 +1,138 @@
+# for (x : data) { h = ...; if (x < 1 << 19) a += x; else a -= x; } over random values: C2 keeps the branch
+# C2 on JDK 25, Linux x86-64 (SSE4.2, Rosetta on an Apple M2; twoWay([I)J L4), one second of samples. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 20	0	+0x008  sub rsp, 0x20
+41 81 7f 20 01 00 00 00	0	+0x00c  cmp dword ptr [r15 + 0x20], 0x1
+0f 85 bc 01 00 00	0	+0x014  jne 0x7fffe808cfd6
+66 48 0f 6e c6	0	+0x01a  movq xmm0, rsi
+8b 5e 0c	0	+0x01f  mov ebx, dword ptr [rsi + 0xc]
+85 db	0	+0x022  test ebx, ebx
+0f 86 62 01 00 00	0	+0x024  jbe 0x7fffe808cf8c
+44 8b d3	0	+0x02a  mov r10d, ebx
+41 ff ca	0	+0x02d  dec r10d
+44 3b d3	0	+0x030  cmp r10d, ebx
+0f 83 57 01 00 00	0	+0x033  jae 0x7fffe808cf90
+44 8b 46 10	0	+0x039  mov r8d, dword ptr [rsi + 0x10]
+4d 63 d8	0	+0x03d  movsxd r11, r8d
+41 81 f8 00 00 08 00	0	+0x040  cmp r8d, 0x80000
+7c 08	0	+0x047  jl 0x7fffe808ce51
+49 8b fb	0	+0x049  mov rdi, r11
+48 f7 df	0	+0x04c  neg rdi
+eb 03	0	+0x04f  jmp 0x7fffe808ce54
+49 8b fb	0	+0x051  mov rdi, r11
+41 b8 01 00 00 00	0	+0x054  mov r8d, 0x1
+48 be 15 7c 4a 7f b9 79 37 9e	0	+0x05a  movabs rsi, -0x61c8864680b583eb
+4c 0f af de	0	+0x064  imul r11, rsi
+49 8b eb	0	+0x068  mov rbp, r11
+48 c1 ed 1d	0	+0x06b  shr rbp, 0x1d
+49 33 eb	0	+0x06f  xor rbp, r11
+41 83 fa 01	0	+0x072  cmp r10d, 0x1
+0f 8e ab 00 00 00	0	+0x076  jle 0x7fffe808cf27
+45 33 db	0	+0x07c  xor r11d, r11d
+b9 d0 07 00 00	0	+0x07f  mov ecx, 0x7d0
+e9 83 00 00 00	0	+0x084  jmp 0x7fffe808cf0c
+0f 1f 80 00 00 00 00	0	+0x089  nop dword ptr [rax]
+49 8b fe	21	+0x090  mov rdi, r14
+49 03 f9	0	+0x093  add rdi, r9
+49 33 ed	2	+0x096  xor rbp, r13
+48 0f af ee	0	+0x099  imul rbp, rsi
+4c 8b cd	0	+0x09d  mov r9, rbp
+49 c1 e9 1d	0	+0x0a0  shr r9, 0x1d
+4c 33 cd	0	+0x0a4  xor r9, rbp
+4d 33 ce	1	+0x0a7  xor r9, r14
+4c 0f af ce	1	+0x0aa  imul r9, rsi
+49 8b e9	5	+0x0ae  mov rbp, r9
+48 c1 ed 1d	0	+0x0b1  shr rbp, 0x1d
+49 33 e9	0	+0x0b5  xor rbp, r9
+41 83 c0 02	0	+0x0b8  add r8d, 0x2
+44 3b c0	5	+0x0bc  cmp r8d, eax
+7d 40	0	+0x0bf  jge 0x7fffe808cf01
+66 49 0f 7e c1	0	+0x0c1  movq r9, xmm0
+43 8b 54 81 10	7	+0x0c6  mov edx, dword ptr [r9 + 4*r8 + 0x10]
+4c 63 ea	0	+0x0cb  movsxd r13, edx
+81 fa 00 00 08 00	0	+0x0ce  cmp edx, 0x80000
+7c 08	0	+0x0d4  jl 0x7fffe808cede
+4c 8b cf	19	+0x0d6  mov r9, rdi
+4d 2b cd	0	+0x0d9  sub r9, r13
+eb 06	0	+0x0dc  jmp 0x7fffe808cee4
+4d 8b cd	15	+0x0de  mov r9, r13
+4c 03 cf	0	+0x0e1  add r9, rdi
+66 48 0f 7e c7	1	+0x0e4  movq rdi, xmm0
+42 8b 54 87 14	4	+0x0e9  mov edx, dword ptr [rdi + 4*r8 + 0x14]
+4c 63 f2	0	+0x0ee  movsxd r14, edx
+81 fa 00 00 08 00	0	+0x0f1  cmp edx, 0x80000
+7c 97	0	+0x0f7  jl 0x7fffe808ce90
+49 8b f9	18	+0x0f9  mov rdi, r9
+49 2b fe	0	+0x0fc  sub rdi, r14
+eb 95	0	+0x0ff  jmp 0x7fffe808ce96
+49 8b 57 30	0	+0x101  mov rdx, qword ptr [r15 + 0x30]
+85 02	0	+0x105  test dword ptr [rdx], eax
+45 3b c2	0	+0x107  cmp r8d, r10d
+7d 1b	0	+0x10a  jge 0x7fffe808cf27
+8b c3	0	+0x10c  mov eax, ebx
+41 2b c0	0	+0x10e  sub eax, r8d
+ff c8	0	+0x111  dec eax
+45 3b d0	0	+0x113  cmp r10d, r8d
+41 0f 4c c3	0	+0x116  cmovl eax, r11d
+3d d0 07 00 00	0	+0x11a  cmp eax, 0x7d0
+0f 47 c1	0	+0x11f  cmova eax, ecx
+41 03 c0	0	+0x122  add eax, r8d
+eb 9a	0	+0x125  jmp 0x7fffe808cec1
+44 3b c3	0	+0x127  cmp r8d, ebx
+7d 58	0	+0x12a  jge 0x7fffe808cf84
+66 49 0f 7e c2	0	+0x12c  movq r10, xmm0
+47 8b 5c 82 10	0	+0x131  mov r11d, dword ptr [r10 + 4*r8 + 0x10]
+4d 63 d3	0	+0x136  movsxd r10, r11d
+41 81 fb 00 00 08 00	0	+0x139  cmp r11d, 0x80000
+7c 08	0	+0x140  jl 0x7fffe808cf4a
+4c 8b df	0	+0x142  mov r11, rdi
+4d 2b da	0	+0x145  sub r11, r10
+eb 06	0	+0x148  jmp 0x7fffe808cf50
+4d 8b da	0	+0x14a  mov r11, r10
+4c 03 df	0	+0x14d  add r11, rdi
+49 33 ea	0	+0x150  xor rbp, r10
+48 0f af ee	0	+0x153  imul rbp, rsi
+48 8b c5	0	+0x157  mov rax, rbp
+48 c1 e8 1d	0	+0x15a  shr rax, 0x1d
+48 33 c5	0	+0x15e  xor rax, rbp
+41 ff c0	0	+0x161  inc r8d
+44 3b c3	0	+0x164  cmp r8d, ebx
+7d 08	0	+0x167  jge 0x7fffe808cf71
+49 8b fb	0	+0x169  mov rdi, r11
+48 8b e8	0	+0x16c  mov rbp, rax
+eb bb	0	+0x16f  jmp 0x7fffe808cf2c
+49 03 c3	0	+0x171  add rax, r11
+48 83 c4 20	0	+0x174  add rsp, 0x20
+5d	0	+0x178  pop rbp
+49 3b 67 28	0	+0x179  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 3d 00 00 00	0	+0x17d  ja 0x7fffe808cfc0
+c3	0	+0x183  ret
+4c 8b df	0	+0x184  mov r11, rdi
+48 8b c5	0	+0x187  mov rax, rbp
+eb e5	0	+0x18a  jmp 0x7fffe808cf71
+33 c0	0	+0x18c  xor eax, eax
+eb e4	0	+0x18e  jmp 0x7fffe808cf74
+be 6e ff ff ff	0	+0x190  mov esi, 0xffffff6e
+66 48 0f 7e c5	0	+0x195  movq rbp, xmm0
+89 1c 24	0	+0x19a  mov dword ptr [rsp], ebx
+66 90	0	+0x19d  nop
+e8 3c ba a6 ff	0	+0x19f  call 0x7fffe7af89e0
+0f 1f 84 00 9c 02 00 01	0	+0x1a4  nop dword ptr [rax + rax + 0x100029c]
+be f6 ff ff ff	0	+0x1ac  mov esi, 0xfffffff6
+66 90	0	+0x1b1  nop
+e8 28 ba a6 ff	0	+0x1b3  call 0x7fffe7af89e0
+0f 1f 84 00 b0 02 00 02	0	+0x1b8  nop dword ptr [rax + rax + 0x20002b0]
+49 ba 79 cf 08 e8 ff 7f 00 00	0	+0x1c0  movabs r10, 0x7fffe808cf79
+4d 89 97 38 05 00 00	0	+0x1ca  mov qword ptr [r15 + 0x538], r10
+e9 0a 84 99 ff	0	+0x1d1  jmp 0x7fffe7a253e0
+e8 25 de 97 ff	0	+0x1d6  call 0x7fffe7a0ae00
+e9 3a fe ff ff	0	+0x1db  jmp 0x7fffe808ce1a
+e9 fb bc a6 ff	0	+0x1e0  jmp 0x7fffe7af8ce0
+e8 00 00 00 00	0	+0x1e5  call 0x7fffe808cfea
+48 83 2c 24 05	0	+0x1ea  sub qword ptr [rsp], 0x5
+e9 ec 86 99 ff	0	+0x1ef  jmp 0x7fffe7a256e0
+f4	0	+0x1f4  hlt
+f4	0	+0x1f5  hlt
+f4	0	+0x1f6  hlt
+f4	0	+0x1f7  hlt

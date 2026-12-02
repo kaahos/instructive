@@ -1,0 +1,73 @@
+# staticCall([I)J: for (int i = 0; i < data.length; i++) sum += area(data[i]), static area kept out of line
+# C2 on JDK 25, Linux x86-64 (SSE4.2, Rosetta on an Apple M2; staticCall([I)J L4), one second of samples, dispatch stub samples attributed to the call. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 30	0	+0x008  sub rsp, 0x30
+41 81 7f 20 01 00 00 00	0	+0x00c  cmp dword ptr [r15 + 0x20], 0x1
+0f 85 c0 00 00 00	0	+0x014  jne 0x7fffe808ef5a
+4c 8b de	0	+0x01a  mov r11, rsi
+44 8b 46 0c	0	+0x01d  mov r8d, dword ptr [rsi + 0xc]
+45 85 c0	0	+0x021  test r8d, r8d
+76 61	0	+0x024  jbe 0x7fffe808ef07
+45 8b d0	0	+0x026  mov r10d, r8d
+41 ff ca	0	+0x029  dec r10d
+45 3b d0	0	+0x02c  cmp r10d, r8d
+73 5a	0	+0x02f  jae 0x7fffe808ef0b
+45 33 d2	0	+0x031  xor r10d, r10d
+33 ed	0	+0x034  xor ebp, ebp
+44 89 44 24 08	0	+0x036  mov dword ptr [rsp + 0x8], r8d
+4c 89 54 24 10	0	+0x03b  mov qword ptr [rsp + 0x10], r10
+eb 09	0	+0x040  jmp 0x7fffe808eecb
+4c 8b 1c 24	0	+0x042  mov r11, qword ptr [rsp]
+4c 89 54 24 10	1	+0x046  mov qword ptr [rsp + 0x10], r10
+41 8b 74 ab 10	0	+0x04b  mov esi, dword ptr [r11 + 4*rbp + 0x10]
+4c 89 1c 24	0	+0x050  mov qword ptr [rsp], r11
+66 66 90	0	+0x054  nop
+e8 a4 f9 ff ff	1	+0x057  call 0x7fffe808e880
+0f 1f 84 00 54 01 00 00	0	+0x05c  nop dword ptr [rax + rax + 0x154]
+4c 8b 54 24 10	0	+0x064  mov r10, qword ptr [rsp + 0x10]
+4c 03 d0	0	+0x069  add r10, rax
+ff c5	0	+0x06c  inc ebp
+3b 6c 24 08	0	+0x06e  cmp ebp, dword ptr [rsp + 0x8]
+7c ce	14	+0x072  jl 0x7fffe808eec2
+49 8b c2	0	+0x074  mov rax, r10
+48 83 c4 30	0	+0x077  add rsp, 0x30
+5d	0	+0x07b  pop rbp
+49 3b 67 28	0	+0x07c  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 3e 00 00 00	0	+0x080  ja 0x7fffe808ef44
+c3	0	+0x086  ret
+33 c0	0	+0x087  xor eax, eax
+eb ec	0	+0x089  jmp 0x7fffe808eef7
+be 6e ff ff ff	0	+0x08b  mov esi, 0xffffff6e
+49 8b eb	0	+0x090  mov rbp, r11
+44 89 04 24	0	+0x093  mov dword ptr [rsp], r8d
+e8 c4 9a a6 ff	0	+0x097  call 0x7fffe7af89e0
+0f 1f 84 00 94 01 00 01	0	+0x09c  nop dword ptr [rax + rax + 0x1000194]
+48 8b f0	0	+0x0a4  mov rsi, rax
+48 83 c4 30	0	+0x0a7  add rsp, 0x30
+5d	0	+0x0ab  pop rbp
+e9 2f 19 a8 ff	0	+0x0ac  jmp 0x7fffe7b10860
+be f6 ff ff ff	0	+0x0b1  mov esi, 0xfffffff6
+90	0	+0x0b6  nop
+e8 a4 9a a6 ff	0	+0x0b7  call 0x7fffe7af89e0
+0f 1f 84 00 b4 01 00 02	0	+0x0bc  nop dword ptr [rax + rax + 0x20001b4]
+49 ba fc ee 08 e8 ff 7f 00 00	0	+0x0c4  movabs r10, 0x7fffe808eefc
+4d 89 97 38 05 00 00	0	+0x0ce  mov qword ptr [r15 + 0x538], r10
+e9 86 64 99 ff	0	+0x0d5  jmp 0x7fffe7a253e0
+e8 a1 be 97 ff	0	+0x0da  call 0x7fffe7a0ae00
+e9 36 ff ff ff	0	+0x0df  jmp 0x7fffe808ee9a
+f4	0	+0x0e4  hlt
+f4	0	+0x0e5  hlt
+f4	0	+0x0e6  hlt
+f4	0	+0x0e7  hlt
+48 bb 00 00 00 00 00 00 00 00	0	+0x0e8  movabs rbx, 0x0
+e9 fb ff ff ff	0	+0x0f2  jmp 0x7fffe808ef72
+e9 64 9d a6 ff	0	+0x0f7  jmp 0x7fffe7af8ce0
+e8 00 00 00 00	0	+0x0fc  call 0x7fffe808ef81
+48 83 2c 24 05	0	+0x101  sub qword ptr [rsp], 0x5
+e9 55 67 99 ff	0	+0x106  jmp 0x7fffe7a256e0
+f4	0	+0x10b  hlt
+f4	0	+0x10c  hlt
+f4	0	+0x10d  hlt
+f4	0	+0x10e  hlt
+f4	0	+0x10f  hlt

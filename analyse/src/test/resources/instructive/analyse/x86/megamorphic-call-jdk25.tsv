@@ -1,0 +1,76 @@
+# MegamorphicCallTest.sumMixed([LMegamorphicCallTest$Shape;)J: for (int i = 0; i < shapes.length; i++) sum += shapes[i].area(i), over 4 implementations of Shape at random
+# C2 on JDK 25, Linux x86-64 (SSE4.2, Rosetta on an Apple M2; instructive.agenttest.MegamorphicCallTest.sumMixed([Linstructive/agenttest/MegamorphicCallTest$Shape;)J L4), one second of samples, dispatch stub samples attributed to the call. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 30	0	+0x008  sub rsp, 0x30
+41 81 7f 20 01 00 00 00	0	+0x00c  cmp dword ptr [r15 + 0x20], 0x1
+0f 85 e0 00 00 00	0	+0x014  jne 0x7fffe803f5fa
+4c 8b c6	0	+0x01a  mov r8, rsi
+8b 4e 0c	0	+0x01d  mov ecx, dword ptr [rsi + 0xc]
+85 c9	0	+0x020  test ecx, ecx
+0f 86 80 00 00 00	0	+0x022  jbe 0x7fffe803f5a8
+44 8b d1	0	+0x028  mov r10d, ecx
+41 ff ca	0	+0x02b  dec r10d
+44 3b d1	0	+0x02e  cmp r10d, ecx
+0f 83 75 00 00 00	0	+0x031  jae 0x7fffe803f5ac
+45 33 d2	0	+0x037  xor r10d, r10d
+45 33 db	0	+0x03a  xor r11d, r11d
+48 89 34 24	0	+0x03d  mov qword ptr [rsp], rsi
+89 4c 24 08	0	+0x041  mov dword ptr [rsp + 0x8], ecx
+4c 89 54 24 10	0	+0x045  mov qword ptr [rsp + 0x10], r10
+eb 09	0	+0x04a  jmp 0x7fffe803f555
+0f 1f 40 00	0	+0x04c  nop dword ptr [rax]
+4c 89 54 24 10	0	+0x050  mov qword ptr [rsp + 0x10], r10
+41 8b eb	0	+0x055  mov ebp, r11d
+49 63 d3	0	+0x058  movsxd rdx, r11d
+4c 8b 14 24	0	+0x05b  mov r10, qword ptr [rsp]
+45 8b 5c 92 10	0	+0x05f  mov r11d, dword ptr [r10 + 4*rdx + 0x10]
+49 8b f3	0	+0x064  mov rsi, r11
+66 90	0	+0x067  nop
+48 b8 30 17 02 9c ff 7f 00 00	0	+0x069  movabs rax, 0x7fff9c021730
+e8 30 be ac ff	43	+0x073  call 0x7fffe7b0b3a8
+0f 1f 84 00 70 01 00 00	0	+0x078  nop dword ptr [rax + rax + 0x170]
+4c 8b 54 24 10	0	+0x080  mov r10, qword ptr [rsp + 0x10]
+4c 03 d0	0	+0x085  add r10, rax
+44 8b dd	0	+0x088  mov r11d, ebp
+41 ff c3	0	+0x08b  inc r11d
+44 3b 5c 24 08	0	+0x08e  cmp r11d, dword ptr [rsp + 0x8]
+7c bb	1	+0x093  jl 0x7fffe803f550
+49 8b c2	0	+0x095  mov rax, r10
+48 83 c4 30	0	+0x098  add rsp, 0x30
+5d	0	+0x09c  pop rbp
+49 3b 67 28	0	+0x09d  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 3d 00 00 00	0	+0x0a1  ja 0x7fffe803f5e4
+c3	0	+0x0a7  ret
+33 c0	0	+0x0a8  xor eax, eax
+eb ec	0	+0x0aa  jmp 0x7fffe803f598
+be 6e ff ff ff	0	+0x0ac  mov esi, 0xffffff6e
+49 8b e8	0	+0x0b1  mov rbp, r8
+89 0c 24	0	+0x0b4  mov dword ptr [rsp], ecx
+e8 24 94 ab ff	0	+0x0b7  call 0x7fffe7af89e0
+0f 1f 84 00 b4 01 00 01	0	+0x0bc  nop dword ptr [rax + rax + 0x10001b4]
+48 8b f0	0	+0x0c4  mov rsi, rax
+48 83 c4 30	0	+0x0c7  add rsp, 0x30
+5d	0	+0x0cb  pop rbp
+e9 8f 12 ad ff	0	+0x0cc  jmp 0x7fffe7b10860
+be f6 ff ff ff	0	+0x0d1  mov esi, 0xfffffff6
+90	0	+0x0d6  nop
+e8 04 94 ab ff	0	+0x0d7  call 0x7fffe7af89e0
+0f 1f 84 00 d4 01 00 02	0	+0x0dc  nop dword ptr [rax + rax + 0x20001d4]
+49 ba 9d f5 03 e8 ff 7f 00 00	0	+0x0e4  movabs r10, 0x7fffe803f59d
+4d 89 97 38 05 00 00	0	+0x0ee  mov qword ptr [r15 + 0x538], r10
+e9 e6 5d 9e ff	0	+0x0f5  jmp 0x7fffe7a253e0
+e8 01 b8 9c ff	0	+0x0fa  call 0x7fffe7a0ae00
+e9 16 ff ff ff	0	+0x0ff  jmp 0x7fffe803f51a
+f4	0	+0x104  hlt
+f4	0	+0x105  hlt
+f4	0	+0x106  hlt
+f4	0	+0x107  hlt
+e9 d3 96 ab ff	0	+0x108  jmp 0x7fffe7af8ce0
+e8 00 00 00 00	0	+0x10d  call 0x7fffe803f612
+48 83 2c 24 05	0	+0x112  sub qword ptr [rsp], 0x5
+e9 c4 60 9e ff	0	+0x117  jmp 0x7fffe7a256e0
+f4	0	+0x11c  hlt
+f4	0	+0x11d  hlt
+f4	0	+0x11e  hlt
+f4	0	+0x11f  hlt

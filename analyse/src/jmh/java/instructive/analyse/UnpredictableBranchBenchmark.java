@@ -29,7 +29,10 @@ public class UnpredictableBranchBenchmark {
         "switch-random.tsv",
         "if-else-random.tsv",
         "switch-sorted.tsv",
-        "ternary.tsv"
+        "ternary.tsv",
+        "x86/switch-random.tsv",
+        "x86/if-else-random.tsv",
+        "x86/ternary.tsv"
     })
     public String listing;
 
@@ -39,7 +42,7 @@ public class UnpredictableBranchBenchmark {
     @Setup
     public void setup() {
         method = RecordedListing.load(listing);
-        rule = new UnpredictableBranchRule();
+        rule = new UnpredictableBranchRule(method.architecture().branches);
     }
 
     @Benchmark

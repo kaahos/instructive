@@ -1,6 +1,7 @@
 package instructive.agenttest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -9,11 +10,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import instructive.agent.InstructionProfile;
 import instructive.agent.InstructionProfileFormatter;
 import instructive.agent.Sampler;
+import instructive.analyse.CheckModel;
 import instructive.analyse.FailedCheck;
 import instructive.analyse.FailedCheckRule;
 import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.aarch64.Aarch64RegisterModel;
+import instructive.parse.RegisterModel;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -29,11 +30,12 @@ import org.junit.jupiter.api.Test;
  * made to fail after it has been compiled: a range check once, a null check five times.
  */
 class FailedCheckTest {
+    private static final String ARCHITECTURE = System.getProperty("os.arch");
     private static final int LENGTH = 1 << 12;
 
     @BeforeAll
-    static void onlyOnAarch64() {
-        assumeTrue(System.getProperty("os.arch").equals("aarch64"), "the register model is for aarch64");
+    static void onlyOnASupportedArchitecture() {
+        assumeTrue(CheckModel.forArchitecture(ARCHITECTURE).isPresent(), "no model for " + ARCHITECTURE);
     }
 
     @AfterEach
@@ -91,9 +93,16 @@ class FailedCheckTest {
                 () -> assertThrows(ArrayIndexOutOfBoundsException.class, () -> sumRangeAfterOverflow(values, LENGTH + 1)));
         List<FailedCheck> checks = apply(profile);
         String report = describe(profile, checks);
-        assertEquals(1, checks.size(), report);
-        assertEquals(FailedCheck.Kind.RANGE_CHECK, checks.get(0).kind(), report);
-        assertEquals(FailedCheck.Failure.THROW, checks.get(0).failure(), report);
+        assertFalse(checks.isEmpty(), report);
+        assertTrue(checks.stream().allMatch(check -> check.kind() == FailedCheck.Kind.RANGE_CHECK), report);
+        if (checks.get(0).failure() == FailedCheck.Failure.THROW) {
+            assertEquals(1, checks.size(), report);
+        } else {
+            // If the overflow trapped in compiled code, C2 can recompile the checks as
+            // range_check traps rather than a throw (seen on x86-64 under Rosetta, JDK 17
+            // and 25), one finding per loop, until they have trapped often enough.
+            assertTrue(checks.stream().allMatch(check -> check.trapReason().orElse(-1) == 3), report); // range_check
+        }
     }
 
     @Test
@@ -153,9 +162,11 @@ class FailedCheckTest {
     }
 
     private static List<FailedCheck> apply(InstructionProfile profile) {
-        List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
-        return new FailedCheckRule().apply(code, new Aarch64RegisterModel(),
-                instruction -> profile.count((int) (instruction.address() - profile.address())));
+        List<Instruction> code = InstructionProfileFormatter.forArchitecture(ARCHITECTURE).orElseThrow()
+                .decodeAll(profile.machineCode().orElseThrow(), profile.address());
+        return new FailedCheckRule(CheckModel.forArchitecture(ARCHITECTURE).orElseThrow())
+                .apply(code, RegisterModel.forArchitecture(ARCHITECTURE).orElseThrow(),
+                        instruction -> profile.count((int) (instruction.address() - profile.address())));
     }
 
     // Compiles `kernel`, makes it fail with `failure`, runs it for a second while it

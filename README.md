@@ -448,8 +448,11 @@ chain.samples();          // 72
 The analysis tracks registers only. Condition flags are left out, so a compare followed
 by a branch isn't counted as a data dependency, and so are memory dependencies through
 stores and loads. Register usage is modelled for AArch64 (`Aarch64RegisterModel`) and
-x86-64 (`X86RegisterModel`). `MissedVectorisationRule` works on both; the other rules
-match AArch64 instructions and are tested on AArch64 only.
+x86-64 (`X86RegisterModel`). Every rule works on both: what a rule needs to recognise in
+one architecture's instructions (a null check, an inline cache call, an induction
+variable's step...) is in a model per rule and architecture, such as
+`Aarch64CheckModel`/`X86CheckModel` for `FailedCheckRule`, each with a
+`forArchitecture(os.arch)`.
 
 ## Finding loops that aren't unrolled
 
@@ -618,7 +621,7 @@ start and finish the remainder: they step by one, but have few samples.
 
 ```java
 List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
-List<NotUnrolledLoop> loops = new NotUnrolledLoopRule().apply(
+List<NotUnrolledLoop> loops = new NotUnrolledLoopRule(new Aarch64InductionModel()).apply(
         code, new Aarch64RegisterModel(), i -> profile.count((int) (i.address() - profile.address())));
 NotUnrolledLoop loop = loops.get(0);
 loop.header();             // the address of +0x080
@@ -630,6 +633,13 @@ loop.samples();            // 43, all of the method's
 
 The finding lists the loop's calls, since a call that isn't inlined is the usual reason,
 and whether the induction variable is 64-bit.
+
+On x86-64 (`X86InductionModel`) the step is `inc ebp` or `add ecx, 0x10`, and the index is
+used in a memory operand, often a load folded into an arithmetic instruction
+(`add eax, dword ptr [rsi + 4*rbp + 0x10]`), or sign-extended first (`movsxd`). The same
+two loops on JDK 25 (Linux, under Rosetta) are found, stepping `ebp` by one around the
+call to `limit`, and `sum` (unrolled 16 times, `add ecx, 0x10`) and `add` (vectorised,
+`paddd`) aren't.
 
 ## Finding pointer chasing
 
@@ -911,13 +921,16 @@ finding is the evidence that nulls reach this code.
 pops the frame and jumps out of the method without returning) or an uncommon trap
 (`mov w1, #request` with a negative request, then a call). A `cbz` or `cbnz` is a null
 check if the register it tests is then used as an address, directly or once decoded.
+On x86-64 (`X86CheckModel`) the same check is `test edx, edx` then `je`, the throw path
+ends `pop rbp` then a `jmp` out of the method, and the trap's request is passed in `esi`
+(`mov esi, 0xffffffe4`).
 Branches inside the failure paths, like the GC barrier's `cbnz` on the throw path, are
 ignored. Checks that share a throw are one bytecode's check, copied by unrolling, so
 they are one finding:
 
 ```java
 List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
-List<FailedCheck> checks = new FailedCheckRule().apply(
+List<FailedCheck> checks = new FailedCheckRule(new Aarch64CheckModel()).apply(
         code, new Aarch64RegisterModel(), i -> profile.count((int) (i.address() - profile.address())));
 FailedCheck check = checks.get(0);
 check.kind();         // NULL_CHECK
@@ -1064,7 +1077,8 @@ check.checks();       // the 3 b.hs
 ```
 
 A range check is a compare followed by an unsigned branch (`b.hs`, `b.hi`, `b.ls` or
-`b.lo`), or a `cbz` of a length such a compare uses. Range checks that trap are only
+`b.lo`; `jae`, `ja`, `jbe` or `jb` on x86), or a test for zero of a length such a compare
+uses (`cbz`; `test r8d, r8d` then `jbe`). Range checks that trap are only
 reported in loops: one outside a loop is a single access that nothing could eliminate.
 Traps for other reasons, such as the predicates that stand in for eliminated checks,
 aren't reported, and neither are the reasons' numbers above 3, which change between JDK
@@ -1173,7 +1187,7 @@ branches mispredict or not. It reports the loop if that's at least 25% of its sa
 
 ```java
 List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
-List<UnpredictableBranches> loops = new UnpredictableBranchRule().apply(
+List<UnpredictableBranches> loops = new UnpredictableBranchRule(new Aarch64BranchModel()).apply(
         code, new Aarch64RegisterModel(), i -> profile.count((int) (i.address() - profile.address())));
 UnpredictableBranches loop = loops.get(0);
 loop.branches();       // b.ne, b.ge, cbnz, b.eq: each with its condition (cmp w5, #0x1...) and load
@@ -1184,6 +1198,12 @@ loop.landingShare();   // 0.51
 
 The sorted loop has the same branches, but only 6% of its samples land on the cases, so
 it isn't reported.
+
+On x86-64 (`X86BranchModel`) every `jcc` takes its condition from the nearest instruction
+before it that sets the flags (`cmp r9d, 0x1`, `test r9d, r9d`), and a load can be folded
+into the compare itself. The same switch on JDK 25 (Linux, under Rosetta on an M2) lands
+48% of its samples on the cases over random data and 11% over sorted data, so the
+threshold separates them there too.
 
 ### If/else chains
 
@@ -1213,6 +1233,9 @@ The ternary shows what a conditional select is worth when the data is unpredicta
 runs as fast as the sorted chain. C2 keeps the branch for the equivalent `if`/`else`,
 which costs it 0.76 ns per element here. On JDK 17 and 21 C2 keeps the ternary's branch
 too (2.6 ns per element), and the rule reports it; `Math.min` is a `csel` on all three.
+x86 is the same with `cmovl` for `csel`: on x86-64 under Rosetta the random chain lands
+65% of its samples after its branches, the sorted chain 0%, the two-way `if`/`else` 73%,
+and the ternary on JDK 21 77%.
 
 ### Where the threshold comes from
 
@@ -1323,7 +1346,8 @@ none on the `add` that does its work): that is where the CPU resumes after the m
 ### The rule
 
 `MegamorphicCallRule` finds inline cache calls: a call straight after moves of immediates
-into `x9`, the register HotSpot passes the cache's data in on AArch64. With one receiver
+into `x9`, the register HotSpot passes the cache's data in on AArch64 (on x86-64,
+`movabs rax, ...` then `call`, as `X86InlineCacheModel` describes it). With one receiver
 type (and the callee kept out of line) C2 checks the class and calls the method directly,
 with no `x9` setup, and a static call has none either. An inline cache call can still go
 straight to one callee, which checks the receiver's class at its entry; then the call
@@ -1334,8 +1358,8 @@ reported). For the profile above:
 
 ```java
 List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
-List<MegamorphicCall> calls = new MegamorphicCallRule().apply(
-        code, new Aarch64RegisterModel(), i -> profile.count((int) (i.address() - profile.address())));
+List<MegamorphicCall> calls = new MegamorphicCallRule(new Aarch64InlineCacheModel()).apply(
+        code, i -> profile.count((int) (i.address() - profile.address())));
 MegamorphicCall call = calls.get(0);
 call.call();         // bl at +0x84
 call.setup();        // mov x9, #0x4fa0; movk x9, #0x2400, lsl #16; movk x9, #0xffff, lsl #32
@@ -1345,7 +1369,8 @@ call.loopSamples();  // 12
 ```
 
 On JDK 17, 21 and 25 the call had 70-85% of its loop's samples (11 of 13, 7 of 10, 15 of
-18 in the recorded listings). The loops over one and two types have no finding. The rule
+18 in the recorded listings), and 93-98% on x86-64 under Rosetta (63 of 66, 40 of 43, 43
+of 44). The loops over one and two types have no finding. The rule
 reports calls outside loops too, with `loopHeader` -1: a hot megamorphic call matters
 wherever the loop driving it is.
 
@@ -2194,6 +2219,7 @@ published: build it locally.
   differences between these versions. On macOS, JDKs before 25 don't export the
   VMStructs symbols at all.
 - **Interpreted code** is counted, but not attributed to methods.
-- **Analysis rules** (`LongDependencyChainRule`, `NotUnrolledLoopRule`, `PointerChasingRule`, `FailedCheckRule`, `UnpredictableBranchRule`) work on AArch64
-  only so far: they need a register model, and only `Aarch64RegisterModel` exists. They
-  track registers, not memory.
+- **Analysis rules** work on AArch64 and x86-64. They track registers, not memory or
+  condition flags. Their x86-64 listings were recorded under Rosetta on an Apple M2
+  (SSE4.2, no AVX), so the sample shares the thresholds were calibrated with are from
+  emulated x86 there.

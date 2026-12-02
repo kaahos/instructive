@@ -19,7 +19,7 @@ class UnpredictableBranchRuleTest {
         // switch (x & 3) over random values, after a hash of x: C2's decision tree
         // mispredicts, and the samples land on the cases' first instructions.
         Listing method = Listing.load("switch-random.tsv");
-        List<UnpredictableBranches> loops = new UnpredictableBranchRule().apply(method.code(), registers, method::count);
+        List<UnpredictableBranches> loops = new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers, method::count);
         assertEquals(1, loops.size(), () -> describe(loops));
         UnpredictableBranches loop = loops.get(0);
         assertEquals(BASE + 0x84, loop.loopHeader());
@@ -39,13 +39,13 @@ class UnpredictableBranchRuleTest {
         // The same values grouped by case: the branches predict well, and the samples are
         // on the hash instead (6% landing on the cases, under the 25% threshold).
         Listing method = Listing.load("switch-sorted.tsv");
-        assertTrue(new UnpredictableBranchRule().apply(method.code(), registers, method::count).isEmpty());
-        List<UnpredictableBranches> anyShare = new UnpredictableBranchRule(0.1, 0).apply(method.code(), registers, method::count);
+        assertTrue(new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers, method::count).isEmpty());
+        List<UnpredictableBranches> anyShare = new UnpredictableBranchRule(Architecture.AARCH64.branches, 0.1, 0).apply(method.code(), registers, method::count);
         assertEquals(1, anyShare.size());
         assertEquals(6, anyShare.get(0).landingSamples());
         assertEquals(95, anyShare.get(0).samples());
         // Without samples, the structure alone: the unrolled loop and the loop after it.
-        assertEquals(2, new UnpredictableBranchRule().apply(method.code(), registers).size());
+        assertEquals(2, new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers).size());
     }
 
     @Test
@@ -53,7 +53,7 @@ class UnpredictableBranchRuleTest {
         // if (x < 1 << 18) ... else if (x < 2 << 18) ... else if (x < 3 << 18) ... else ...,
         // unrolled twice: three compares and branches per element, on data[i] and data[i + 1].
         Listing method = Listing.load("if-else-random.tsv");
-        List<UnpredictableBranches> loops = new UnpredictableBranchRule().apply(method.code(), registers, method::count);
+        List<UnpredictableBranches> loops = new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers, method::count);
         assertEquals(1, loops.size(), () -> describe(loops));
         UnpredictableBranches loop = loops.get(0);
         assertEquals(83, loop.samples());
@@ -68,8 +68,8 @@ class UnpredictableBranchRuleTest {
     @Test
     void leavesTheSameChainOverSortedDataAlone() {
         Listing method = Listing.load("if-else-sorted.tsv");
-        assertTrue(new UnpredictableBranchRule().apply(method.code(), registers, method::count).isEmpty());
-        UnpredictableBranches loop = new UnpredictableBranchRule(0.1, 0).apply(method.code(), registers, method::count).get(0);
+        assertTrue(new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers, method::count).isEmpty());
+        UnpredictableBranches loop = new UnpredictableBranchRule(Architecture.AARCH64.branches, 0.1, 0).apply(method.code(), registers, method::count).get(0);
         assertEquals(3, loop.landingSamples());
         assertEquals(90, loop.samples());
     }
@@ -80,8 +80,8 @@ class UnpredictableBranchRuleTest {
         // compares, which are its branches' targets: 40% of the samples, but 14% on the
         // cases' code.
         Listing method = Listing.load("if-else-sorted-jdk17.tsv");
-        assertTrue(new UnpredictableBranchRule().apply(method.code(), registers, method::count).isEmpty());
-        UnpredictableBranches loop = new UnpredictableBranchRule(0.1, 0).apply(method.code(), registers, method::count).get(0);
+        assertTrue(new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers, method::count).isEmpty());
+        UnpredictableBranches loop = new UnpredictableBranchRule(Architecture.AARCH64.branches, 0.1, 0).apply(method.code(), registers, method::count).get(0);
         assertEquals(14, loop.landingSamples());
         assertEquals(100, loop.samples());
     }
@@ -90,7 +90,7 @@ class UnpredictableBranchRuleTest {
     void flagsTheSwitchOnJdk17() {
         // The lowest share measured over random data: 36 of 98.
         Listing method = Listing.load("switch-random-jdk17.tsv");
-        List<UnpredictableBranches> loops = new UnpredictableBranchRule().apply(method.code(), registers, method::count);
+        List<UnpredictableBranches> loops = new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers, method::count);
         assertEquals(1, loops.size(), () -> describe(loops));
         assertEquals(36, loops.get(0).landingSamples());
         assertEquals(98, loops.get(0).samples());
@@ -103,8 +103,8 @@ class UnpredictableBranchRuleTest {
         // land on them and the loop isn't reported. The threshold is calibrated on M2
         // cores; this records that it doesn't carry over to every CPU.
         Listing method = Listing.load("switch-random-ci.tsv");
-        assertTrue(new UnpredictableBranchRule().apply(method.code(), registers, method::count).isEmpty());
-        UnpredictableBranches loop = new UnpredictableBranchRule(0.1, 0).apply(method.code(), registers, method::count).get(0);
+        assertTrue(new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers, method::count).isEmpty());
+        UnpredictableBranches loop = new UnpredictableBranchRule(Architecture.AARCH64.branches, 0.1, 0).apply(method.code(), registers, method::count).get(0);
         assertEquals(19, loop.landingSamples());
         assertEquals(99, loop.samples());
         // The structure is found all the same: the decision tree, all on data[i].
@@ -116,7 +116,7 @@ class UnpredictableBranchRuleTest {
     void flagsATwoWayIfElse() {
         // if (x < 1 << 19) a += x; else a -= x: C2 keeps the branch, 50/50 on random data.
         Listing method = Listing.load("if-else-two-way.tsv");
-        List<UnpredictableBranches> loops = new UnpredictableBranchRule().apply(method.code(), registers, method::count);
+        List<UnpredictableBranches> loops = new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers, method::count);
         assertEquals(1, loops.size(), () -> describe(loops));
         assertEquals(48, loops.get(0).landingSamples());
         assertEquals(88, loops.get(0).samples());
@@ -128,7 +128,7 @@ class UnpredictableBranchRuleTest {
         // a += x < 1 << 19 ? x : -x compiles to csel: nothing to mispredict.
         Listing method = Listing.load("ternary.tsv");
         assertTrue(method.code().stream().anyMatch(i -> i.mnemonic().equals("csel")));
-        assertTrue(new UnpredictableBranchRule().apply(method.code(), registers).isEmpty());
+        assertTrue(new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(method.code(), registers).isEmpty());
     }
 
     @Test
@@ -136,9 +136,90 @@ class UnpredictableBranchRuleTest {
         // Range and null checks branching to traps and throws, loop exits, counters.
         for (String listing : List.of("linked-list-sum.tsv", "array-list-sum.tsv", "add.tsv", "add-sve.tsv", "sum.tsv",
                 "sum-boxes-after-null.tsv", "sum-range-after-overflow.tsv", "sum-with-call-in-condition.tsv")) {
-            assertTrue(new UnpredictableBranchRule().apply(Listing.load(listing).code(), registers).isEmpty(), listing);
+            assertTrue(new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(Listing.load(listing).code(), registers).isEmpty(), listing);
         }
-        assertTrue(new UnpredictableBranchRule().apply(Listing.decode(LongDependencyChainRuleTest.HASH_LOOP), registers).isEmpty());
+        assertTrue(new UnpredictableBranchRule(Architecture.AARCH64.branches).apply(Listing.decode(LongDependencyChainRuleTest.HASH_LOOP), registers).isEmpty());
+    }
+
+    // x86-64, under Rosetta on an Apple M2: the same kernels, with the same thresholds.
+
+    @Test
+    void flagsASwitchOverRandomDataOnX86() {
+        Listing method = Architecture.X86.load("switch-random.tsv");
+        List<UnpredictableBranches> loops = x86().apply(method.code(), Architecture.X86.registers, method::count);
+        assertEquals(1, loops.size(), () -> describe(loops));
+        UnpredictableBranches loop = loops.get(0);
+        assertEquals(BASE + 0x86, loop.loopHeader());
+        assertEquals(99, loop.samples());
+        assertEquals(48, loop.landingSamples());
+        // The decision tree, cmp or test of x & 3, then jcc.
+        assertEquals(List.of("jne", "jge", "jne", "je"), loop.branches().stream().map(b -> b.branch().mnemonic()).toList());
+        assertEquals(List.of("cmp r9d, 0x1", "cmp r9d, 0x1", "test r9d, r9d", "cmp r9d, 0x2"),
+                loop.branches().stream().map(b -> b.condition().text()).toList());
+        assertTrue(loop.branches().stream().allMatch(b -> b.load().text().equals("mov ecx, dword ptr [rsi + 4*r10 + 0x10]")),
+                () -> describe(loops));
+    }
+
+    @Test
+    void leavesTheSameSwitchOverSortedDataAloneOnX86() {
+        Listing method = Architecture.X86.load("switch-sorted.tsv");
+        assertTrue(x86().apply(method.code(), Architecture.X86.registers, method::count).isEmpty());
+        UnpredictableBranches loop = new UnpredictableBranchRule(Architecture.X86.branches, 0.1, 0)
+                .apply(method.code(), Architecture.X86.registers, method::count).get(0);
+        assertEquals(11, loop.landingSamples());
+        assertEquals(99, loop.samples());
+    }
+
+    @Test
+    void flagsAnIfElseChainOverRandomDataOnX86() {
+        // Unrolled twice: three compares with immediates and branches per element.
+        Listing method = Architecture.X86.load("if-else-random.tsv");
+        List<UnpredictableBranches> loops = x86().apply(method.code(), Architecture.X86.registers, method::count);
+        assertEquals(1, loops.size(), () -> describe(loops));
+        assertEquals(65, loops.get(0).landingSamples());
+        assertEquals(100, loops.get(0).samples());
+        assertEquals(6, loops.get(0).branches().size(), () -> describe(loops));
+        assertEquals(List.of("mov ecx, dword ptr [rsi + 4*r9 + 0x10]", "mov ecx, dword ptr [rsi + 4*r9 + 0x14]"),
+                loops.get(0).branches().stream().map(b -> b.load().text()).distinct().toList());
+        Listing sorted = Architecture.X86.load("if-else-sorted.tsv");
+        assertTrue(x86().apply(sorted.code(), Architecture.X86.registers, sorted::count).isEmpty());
+        assertEquals(0, new UnpredictableBranchRule(Architecture.X86.branches, 0.1, 0)
+                .apply(sorted.code(), Architecture.X86.registers, sorted::count).get(0).landingSamples());
+    }
+
+    @Test
+    void flagsATwoWayIfElseOnX86() {
+        Listing method = Architecture.X86.load("if-else-two-way.tsv");
+        List<UnpredictableBranches> loops = x86().apply(method.code(), Architecture.X86.registers, method::count);
+        assertEquals(1, loops.size(), () -> describe(loops));
+        assertEquals(73, loops.get(0).landingSamples());
+        assertEquals(99, loops.get(0).samples());
+        assertEquals(List.of("jl", "jl"), loops.get(0).branches().stream().map(b -> b.branch().mnemonic()).toList());
+    }
+
+    @Test
+    void flagsATernaryOnlyWhereItIsABranchOnX86() {
+        // cmovl on JDK 25; on JDK 21 a branch, which mispredicts, as on AArch64.
+        Listing select = Architecture.X86.load("ternary.tsv");
+        assertTrue(select.code().stream().anyMatch(i -> i.mnemonic().equals("cmovl")));
+        assertTrue(x86().apply(select.code(), Architecture.X86.registers).isEmpty());
+        Listing branch = Architecture.X86.load("ternary-jdk21.tsv");
+        List<UnpredictableBranches> loops = x86().apply(branch.code(), Architecture.X86.registers, branch::count);
+        assertEquals(1, loops.size(), () -> describe(loops));
+        assertEquals(77, loops.get(0).landingSamples());
+        assertEquals(98, loops.get(0).samples());
+    }
+
+    @Test
+    void ignoresBranchesThatLeaveTheLoopOrDontDependOnDataOnX86() {
+        for (String listing : List.of("linked-list-sum.tsv", "array-list-sum.tsv", "add.tsv", "sum.tsv", "sum-boxes-after-null.tsv",
+                "sum-range-after-overflow.tsv", "sum-with-call-in-condition.tsv")) {
+            assertTrue(x86().apply(Architecture.X86.load(listing).code(), Architecture.X86.registers).isEmpty(), listing);
+        }
+    }
+
+    private static UnpredictableBranchRule x86() {
+        return new UnpredictableBranchRule(Architecture.X86.branches);
     }
 
     private static String describe(List<UnpredictableBranches> loops) {

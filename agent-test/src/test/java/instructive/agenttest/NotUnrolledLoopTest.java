@@ -9,12 +9,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import instructive.agent.InstructionProfile;
 import instructive.agent.InstructionProfileFormatter;
 import instructive.agent.Sampler;
+import instructive.analyse.InductionModel;
 import instructive.analyse.NotUnrolledLoop;
 import instructive.analyse.NotUnrolledLoopRule;
 import instructive.parse.Instruction;
 import instructive.parse.InstructionKind;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.aarch64.Aarch64RegisterModel;
+import instructive.parse.RegisterModel;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -26,10 +26,11 @@ import org.junit.jupiter.api.Test;
 
 /** Finds loops C2 didn't unroll, and leaves alone the ones it did. */
 class NotUnrolledLoopTest {
+    private static final String ARCHITECTURE = System.getProperty("os.arch");
 
     @BeforeAll
-    static void onlyOnAarch64() {
-        assumeTrue(System.getProperty("os.arch").equals("aarch64"), "the register model is for aarch64");
+    static void onlyOnASupportedArchitecture() {
+        assumeTrue(InductionModel.forArchitecture(ARCHITECTURE).isPresent(), "no model for " + ARCHITECTURE);
     }
 
     @AfterEach
@@ -163,13 +164,15 @@ class NotUnrolledLoopTest {
     }
 
     private static List<Instruction> instructions(InstructionProfile profile) {
-        return new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
+        return InstructionProfileFormatter.forArchitecture(ARCHITECTURE).orElseThrow()
+                .decodeAll(profile.machineCode().orElseThrow(), profile.address());
     }
 
     private static List<NotUnrolledLoop> apply(InstructionProfile profile) {
         List<Instruction> code = instructions(profile);
-        return new NotUnrolledLoopRule().apply(code, new Aarch64RegisterModel(),
-                instruction -> profile.count((int) (instruction.address() - profile.address())));
+        return new NotUnrolledLoopRule(InductionModel.forArchitecture(ARCHITECTURE).orElseThrow())
+                .apply(code, RegisterModel.forArchitecture(ARCHITECTURE).orElseThrow(),
+                        instruction -> profile.count((int) (instruction.address() - profile.address())));
     }
 
     // Profiles `kernel` for a second and returns the profile of the method named `name`.

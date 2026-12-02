@@ -2,12 +2,10 @@ package instructive.analyse;
 
 import instructive.parse.Instruction;
 import instructive.parse.InstructionKind;
-import instructive.parse.RegisterModel;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Set;
 import java.util.function.ToLongFunction;
 
 /**
@@ -16,9 +14,9 @@ import java.util.function.ToLongFunction;
  * that is often mispredicted.
  *
  * <p>The compiler makes a virtual call it can't bind or inline through an inline cache:
- * it loads the cache's data into a register ({@link #INLINE_CACHE_REGISTER}, with
- * {@code mov}/{@code movk} just before the call) and calls a stub. Once the call site has
- * seen too many receiver types, that is a dispatch stub. Calls with one or two receiver
+ * it moves the cache's data into a register just before the call ({@code x9} on
+ * AArch64, {@code rax} on x86-64, as the {@link InlineCacheModel} describes) and calls a
+ * stub. Once the call site has seen too many receiver types, that is a dispatch stub. Calls with one or two receiver
  * types are inlined, or bound directly behind a class check, and have no such setup.
  *
  * <p>An inline cache call isn't megamorphic by itself: one the profile didn't see before
@@ -28,41 +26,34 @@ import java.util.function.ToLongFunction;
  * its target directly hardly ever has samples of its own. So a call is reported when it
  * has at least {@code minimumShare} of the method's samples (without samples, every
  * inline cache call is). Findings come hottest first.
- *
- * <p>The inline cache register is HotSpot's on AArch64 ({@code rscratch2}), and the
- * matching is on AArch64 code.
  */
 public final class MegamorphicCallRule {
 
     /** The default share of the method's samples a call needs before it is reported. */
     public static final double DEFAULT_MINIMUM_SHARE = 0.1;
 
-    /** The register HotSpot loads an inline cache's data into on AArch64. */
-    public static final String INLINE_CACHE_REGISTER = "x9";
-
-    private static final Set<String> MOVES = Set.of("mov", "movz", "movk", "movn");
-
+    private final InlineCacheModel model;
     private final double minimumShare;
 
-    public MegamorphicCallRule() {
-        this(DEFAULT_MINIMUM_SHARE);
+    public MegamorphicCallRule(InlineCacheModel model) {
+        this(model, DEFAULT_MINIMUM_SHARE);
     }
 
-    public MegamorphicCallRule(double minimumShare) {
+    public MegamorphicCallRule(InlineCacheModel model, double minimumShare) {
         if (!(minimumShare >= 0 && minimumShare <= 1)) {
             throw new IllegalArgumentException("minimum share not in [0, 1]: " + minimumShare);
         }
+        this.model = model;
         this.minimumShare = minimumShare;
     }
 
     /** Every inline cache call in {@code instructions}, ignoring samples. */
-    public List<MegamorphicCall> apply(List<Instruction> instructions, RegisterModel registers) {
-        return apply(instructions, registers, instruction -> 0);
+    public List<MegamorphicCall> apply(List<Instruction> instructions) {
+        return apply(instructions, instruction -> 0);
     }
 
     /** The megamorphic calls in {@code instructions}, which must be in address order. */
-    public List<MegamorphicCall> apply(
-            List<Instruction> instructions, RegisterModel registers, ToLongFunction<Instruction> sampleCount) {
+    public List<MegamorphicCall> apply(List<Instruction> instructions, ToLongFunction<Instruction> sampleCount) {
         ControlFlowGraph controlFlow = ControlFlowGraph.of(instructions);
         List<Instruction> code = controlFlow.instructions();
         long total = 0;
@@ -78,7 +69,7 @@ public final class MegamorphicCallRule {
                 }
                 // The inline cache's data, loaded just before the call in its block.
                 int first = i;
-                while (first > block.start() && loadsInlineCache(code.get(first - 1), registers)) {
+                while (first > block.start() && model.loadsInlineCache(code.get(first - 1))) {
                     first--;
                 }
                 if (first == i) {
@@ -109,15 +100,5 @@ public final class MegamorphicCallRule {
         findings.sort(Comparator.comparingLong(MegamorphicCall::samples).reversed()
                 .thenComparingLong(finding -> finding.call().address()));
         return findings;
-    }
-
-    // A move of an immediate into the inline cache register, and nothing else.
-    private static boolean loadsInlineCache(Instruction instruction, RegisterModel registers) {
-        if (!MOVES.contains(instruction.mnemonic())) {
-            return false;
-        }
-        var usage = registers.usage(instruction);
-        return usage.known() && usage.writes().equals(Set.of(INLINE_CACHE_REGISTER))
-                && usage.reads().stream().allMatch(INLINE_CACHE_REGISTER::equals);
     }
 }

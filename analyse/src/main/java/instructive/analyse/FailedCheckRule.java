@@ -15,8 +15,6 @@ import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.ToLongFunction;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Flags explicit null and range checks that branch to a throw or an uncommon trap: signs
@@ -25,19 +23,21 @@ import java.util.regex.Pattern;
  *
  * <p>A check is a conditional branch whose target is a failure path:
  * <ul>
- *   <li>a throw: code that pops the frame ({@code ldp x29, x30, ...}) and jumps out of the
- *       method without returning. The check has failed here;</li>
+ *   <li>a throw: code that pops the frame ({@code ldp x29, x30, ...}, {@code pop rbp})
+ *       and jumps out of the method without returning. The check has failed here;</li>
  *   <li>for a range check in a loop, an uncommon trap with reason {@code range_check}:
- *       {@code mov w1, #request} with a negative request, then a call. The loop kept the
+ *       {@code mov w1, #request} ({@code mov esi, request}) with a negative request,
+ *       then a call. The loop kept the
  *       check. Other reasons, such as the loop predicates that stand in for eliminated
  *       range checks, aren't checks that remain; null checks that trap are C2 speculating
  *       a reference is never null where the check can't be folded into a load, and a
  *       range check outside a loop is a single access.</li>
  * </ul>
- * It is a null check if it tests a register for zero ({@code cbz}/{@code cbnz}) that the
- * guarded code uses as an address, directly or once decoded; a range check if it is an
- * unsigned branch after a compare, or a test for zero of a length that a range check
- * compares against. Branches inside failure paths, such as a GC barrier's, are ignored.
+ * It is a null check if it tests a register for zero ({@code cbz}/{@code cbnz},
+ * {@code test}/{@code je}) that the guarded code uses as an address, directly or once
+ * decoded; a range check if it is an unsigned branch after a compare, or a test for zero
+ * of a length that a range check compares against. The {@link CheckModel} describes each
+ * of these instructions. Branches inside failure paths, such as a GC barrier's, are ignored.
  * Checks sharing a throw are one bytecode's, so they are one finding; so are the range
  * checks of one loop trapping with the same request, one per unrolled copy.
  *
@@ -47,15 +47,17 @@ public final class FailedCheckRule {
 
     static final int REASON_RANGE_CHECK = 3;
 
-    private static final Pattern TRAP_REQUEST = Pattern.compile("w1, #(-0x[0-9a-f]+|-\\d+)");
-    private static final Pattern COMPARE = Pattern.compile("[wx](\\d+), [wx](\\d+)");
-    private static final Pattern BASE = Pattern.compile("\\[([wx]\\d+)\\b");
-    private static final Set<String> UNSIGNED = Set.of("b.hs", "b.hi", "b.ls", "b.lo");
     // How far a failure path is followed before giving up on it.
     private static final int FAILURE_PATH_LIMIT = 48;
 
     /** The failure path at an address: a throw, or a trap with its request. */
     private record FailurePath(FailedCheck.Failure failure, OptionalInt trapRequest, BitSet instructions) {}
+
+    private final CheckModel model;
+
+    public FailedCheckRule(CheckModel model) {
+        this.model = model;
+    }
 
     public List<FailedCheck> apply(List<Instruction> instructions, RegisterModel registers) {
         return apply(instructions, registers, instruction -> 0);
@@ -95,7 +97,7 @@ public final class FailedCheckRule {
         // Lengths compared by range checks, so that a test of one for zero is one too.
         BitSet rangeChecks = new BitSet();
         for (int i : branches) {
-            if (!onFailurePaths.get(i) && isRangeCheck(code, i)) {
+            if (!onFailurePaths.get(i) && model.unsignedCompare(code, i).isPresent()) {
                 rangeChecks.set(i);
             }
         }
@@ -168,22 +170,21 @@ public final class FailedCheckRule {
     // Follows the code from `start`, through unconditional branches within the method and
     // past conditional ones, until it returns, traps or leaves the method: a failure path
     // if it traps, or leaves after popping the frame.
-    private static FailurePath failurePath(List<Instruction> code, Map<Long, Integer> indexOf, int start) {
+    private FailurePath failurePath(List<Instruction> code, Map<Long, Integer> indexOf, int start) {
         BitSet visited = new BitSet();
         boolean teardown = false;
         int i = start;
         for (int steps = 0; steps < FAILURE_PATH_LIMIT && i < code.size() && !visited.get(i); steps++) {
             visited.set(i);
             Instruction instruction = code.get(i);
-            Matcher request = TRAP_REQUEST.matcher(instruction.operands());
-            if (instruction.mnemonic().equals("mov") && request.matches()) {
-                int trap = (int) Long.parseLong(request.group(1).replace("0x", ""), request.group(1).contains("0x") ? 16 : 10);
+            OptionalInt request = model.trapRequest(instruction);
+            if (request.isPresent()) {
                 // The call follows, after any spills.
                 for (int j = i + 1; j < Math.min(code.size(), i + 12); j++) {
                     InstructionKind kind = code.get(j).kind();
                     if (kind == InstructionKind.CALL) {
                         visited.set(i, j + 1);
-                        return new FailurePath(FailedCheck.Failure.TRAP, OptionalInt.of(trap), visited);
+                        return new FailurePath(FailedCheck.Failure.TRAP, request, visited);
                     }
                     if (kind.isControlFlow()) {
                         break;
@@ -203,69 +204,47 @@ public final class FailedCheckRule {
                     i = target;
                     continue;
                 }
-                default -> {
-                    if (instruction.mnemonic().equals("ldp") && instruction.operands().startsWith("x29, x30, [sp")) {
-                        teardown = true;
-                    }
-                }
+                default -> teardown |= model.popsFrame(instruction);
             }
             i++;
         }
         return null;
     }
 
-    // cmp a, b then an unsigned branch: index against length, or length against index.
-    private static boolean isRangeCheck(List<Instruction> code, int branch) {
-        if (!UNSIGNED.contains(code.get(branch).mnemonic()) || branch == 0) {
+    // A test for zero of a length that a range check compares with: the array is empty.
+    private boolean isLengthTest(List<Instruction> code, DependencyGraph graph, int branch, BitSet rangeChecks) {
+        OptionalInt test = model.zeroTest(code, branch);
+        if (test.isEmpty()) {
             return false;
         }
-        Instruction compare = code.get(branch - 1);
-        return compare.mnemonic().equals("cmp") && COMPARE.matcher(compare.operands()).matches();
-    }
-
-    // cbz of a length that a range check compares with: the array is empty.
-    private static boolean isLengthTest(
-            List<Instruction> code, DependencyGraph graph, int branch, BitSet rangeChecks) {
-        Instruction test = code.get(branch);
-        if (!test.mnemonic().equals("cbz") && !test.mnemonic().equals("cbnz")) {
-            return false;
-        }
-        BitSet writers = writersOf(graph, branch, tested(graph, branch));
+        BitSet writers = writersOf(graph, test.getAsInt(), tested(graph, test.getAsInt()));
         for (int check = rangeChecks.nextSetBit(0); check >= 0; check = rangeChecks.nextSetBit(check + 1)) {
             int compare = check - 1;
-            Matcher operands = COMPARE.matcher(code.get(compare).operands());
-            if (operands.matches()) {
-                for (String register : List.of("x" + operands.group(1), "x" + operands.group(2))) {
-                    if (writers.intersects(writersOf(graph, compare, register))) {
-                        return true;
-                    }
+            for (String register : model.unsignedCompare(code, check).orElseThrow()) {
+                if (writers.intersects(writersOf(graph, compare, register))) {
+                    return true;
                 }
             }
         }
         return false;
     }
 
-    // cbz/cbnz of a register the code it guards uses as an address, directly or decoded.
-    private static boolean isNullCheck(List<Instruction> code, DependencyGraph graph, int branch) {
-        Instruction test = code.get(branch);
-        if (!test.mnemonic().equals("cbz") && !test.mnemonic().equals("cbnz")) {
+    // A test for zero of a register the code it guards uses as an address, directly or
+    // decoded.
+    private boolean isNullCheck(List<Instruction> code, DependencyGraph graph, int branch) {
+        OptionalInt test = model.zeroTest(code, branch);
+        if (test.isEmpty()) {
             return false;
         }
-        String register = tested(graph, branch);
         // The value the test reads, and what is decoded from it.
-        Set<String> addresses = new HashSet<>(Set.of(register));
+        Set<String> addresses = new HashSet<>(Set.of(tested(graph, test.getAsInt())));
         for (int i = branch + 1; i < code.size() && i <= branch + 16; i++) {
             Instruction instruction = code.get(i);
-            Set<String> reads = graph.usage(i).reads();
-            if (instruction.kind() == InstructionKind.LOAD || instruction.kind() == InstructionKind.STORE) {
-                Matcher base = BASE.matcher(instruction.operands());
-                if (base.find() && addresses.contains("x" + base.group(1).substring(1))) {
-                    return true;
-                }
+            if (model.dereferences(instruction).stream().anyMatch(addresses::contains)) {
+                return true;
             }
             RegisterUsage usage = graph.usage(i);
-            if ((instruction.mnemonic().equals("lsl") || instruction.mnemonic().equals("add")
-                    || instruction.mnemonic().equals("mov")) && reads.stream().anyMatch(addresses::contains)) {
+            if (model.derivesAddress(instruction) && usage.reads().stream().anyMatch(addresses::contains)) {
                 addresses.addAll(usage.writes());
             } else {
                 addresses.removeAll(usage.writes());

@@ -8,12 +8,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import instructive.agent.InstructionProfile;
 import instructive.agent.InstructionProfileFormatter;
 import instructive.agent.Sampler;
+import instructive.analyse.BranchModel;
 import instructive.analyse.UnpredictableBranchRule;
 import instructive.analyse.UnpredictableBranches;
 import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.aarch64.Aarch64RegisterModel;
+import instructive.parse.RegisterModel;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -34,11 +33,12 @@ import org.junit.jupiter.api.Test;
  * everywhere, and leaves the threshold out.
  */
 class UnpredictableBranchTest {
+    private static final String ARCHITECTURE = System.getProperty("os.arch");
     private static final int LENGTH = 1 << 16;
 
     @BeforeAll
-    static void onlyOnAarch64() {
-        assumeTrue(System.getProperty("os.arch").equals("aarch64"), "the register model is for aarch64");
+    static void onlyOnASupportedArchitecture() {
+        assumeTrue(BranchModel.forArchitecture(ARCHITECTURE).isPresent(), "no model for " + ARCHITECTURE);
     }
 
     @AfterEach
@@ -54,7 +54,7 @@ class UnpredictableBranchTest {
         assertEquals(1, loops.size(), report);
         // The switch's decision tree, every branch on the element loaded from the array.
         assertTrue(loops.get(0).branches().size() >= 2, report);
-        assertTrue(loops.get(0).branches().stream().allMatch(b -> b.load().kind() == InstructionKind.LOAD), report);
+        assertTrue(loops.get(0).branches().stream().allMatch(b -> model().loads(b.load())), report);
         assertTrue(loops.get(0).samples() * 10 >= profile.sampled() * 9, report);
     }
 
@@ -66,7 +66,7 @@ class UnpredictableBranchTest {
         assertEquals(1, loops.size(), report);
         // At least the chain's three conditions.
         assertTrue(loops.get(0).branches().size() >= 3, report);
-        assertTrue(loops.get(0).branches().stream().allMatch(b -> b.load().kind() == InstructionKind.LOAD), report);
+        assertTrue(loops.get(0).branches().stream().allMatch(b -> model().loads(b.load())), report);
     }
 
     @Test
@@ -136,9 +136,15 @@ class UnpredictableBranchTest {
     // The hot loops with branches on loaded data, whatever share of their samples lands
     // after those branches.
     private static List<UnpredictableBranches> candidates(InstructionProfile profile) {
-        List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
-        return new UnpredictableBranchRule(UnpredictableBranchRule.DEFAULT_MINIMUM_SHARE, 0).apply(code,
-                new Aarch64RegisterModel(), instruction -> profile.count((int) (instruction.address() - profile.address())));
+        List<Instruction> code = InstructionProfileFormatter.forArchitecture(ARCHITECTURE).orElseThrow()
+                .decodeAll(profile.machineCode().orElseThrow(), profile.address());
+        return new UnpredictableBranchRule(model(), UnpredictableBranchRule.DEFAULT_MINIMUM_SHARE, 0).apply(code,
+                RegisterModel.forArchitecture(ARCHITECTURE).orElseThrow(),
+                instruction -> profile.count((int) (instruction.address() - profile.address())));
+    }
+
+    private static BranchModel model() {
+        return BranchModel.forArchitecture(ARCHITECTURE).orElseThrow();
     }
 
     // Compiles `kernel` on `data`, profiles it for a second and returns the profile of

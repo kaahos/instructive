@@ -1,0 +1,196 @@
+# UnpredictableBranchTest.chainRandom([I)J: for (x : data) { h = ...; if (x < 1 << 18) ... else if (x < 2 << 18) ... else if (x < 3 << 18) ... else ... } over random values
+# C2 on JDK 25, Linux x86-64 (SSE4.2, Rosetta on an Apple M2; instructive.agenttest.UnpredictableBranchTest.chainRandom([I)J L4), one second of samples. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 20	0	+0x008  sub rsp, 0x20
+41 81 7f 20 01 00 00 00	0	+0x00c  cmp dword ptr [r15 + 0x20], 0x1
+0f 85 88 02 00 00	0	+0x014  jne 0x7fffe8090822
+44 8b 76 0c	0	+0x01a  mov r14d, dword ptr [rsi + 0xc]
+45 85 f6	0	+0x01e  test r14d, r14d
+0f 86 30 02 00 00	0	+0x021  jbe 0x7fffe80907d7
+41 8b d6	0	+0x027  mov edx, r14d
+ff ca	0	+0x02a  dec edx
+41 3b d6	0	+0x02c  cmp edx, r14d
+0f 83 29 02 00 00	0	+0x02f  jae 0x7fffe80907de
+8b 4e 10	0	+0x035  mov ecx, dword ptr [rsi + 0x10]
+4c 63 d1	0	+0x038  movsxd r10, ecx
+41 bb 01 00 00 00	0	+0x03b  mov r11d, 0x1
+41 b8 03 00 00 00	0	+0x041  mov r8d, 0x3
+bb 02 00 00 00	0	+0x047  mov ebx, 0x2
+81 f9 00 00 04 00	0	+0x04c  cmp ecx, 0x40000
+7d 0b	0	+0x052  jge 0x7fffe80905df
+49 8b fa	0	+0x054  mov rdi, r10
+48 d1 e7	0	+0x057  shl rdi
+49 03 fa	0	+0x05a  add rdi, r10
+eb 27	0	+0x05d  jmp 0x7fffe8090606
+33 ff	0	+0x05f  xor edi, edi
+81 f9 00 00 08 00	0	+0x061  cmp ecx, 0x80000
+7d 0d	0	+0x067  jge 0x7fffe80905f6
+4d 8b da	0	+0x069  mov r11, r10
+49 c1 e3 07	0	+0x06c  shl r11, 0x7
+49 83 f3 01	0	+0x070  xor r11, 0x1
+eb 10	0	+0x074  jmp 0x7fffe8090606
+81 f9 00 00 0c 00	0	+0x076  cmp ecx, 0xc0000
+7c 05	0	+0x07c  jl 0x7fffe8090603
+49 d3 c0	0	+0x07e  rol r8, cl
+eb 03	0	+0x081  jmp 0x7fffe8090606
+49 2b da	0	+0x083  sub rbx, r10
+41 b9 01 00 00 00	0	+0x086  mov r9d, 0x1
+49 bd 15 7c 4a 7f b9 79 37 9e	0	+0x08c  movabs r13, -0x61c8864680b583eb
+4d 0f af d5	0	+0x096  imul r10, r13
+49 8b ea	0	+0x09a  mov rbp, r10
+48 c1 ed 1d	0	+0x09d  shr rbp, 0x1d
+49 33 ea	0	+0x0a1  xor rbp, r10
+83 fa 01	0	+0x0a4  cmp edx, 0x1
+0f 8e 1a 01 00 00	0	+0x0a7  jle 0x7fffe8090747
+e9 e7 00 00 00	0	+0x0ad  jmp 0x7fffe8090719
+49 d3 c0	6	+0x0b2  rol r8, cl
+49 33 ea	1	+0x0b5  xor rbp, r10
+49 0f af ed	0	+0x0b8  imul rbp, r13
+4c 8b d5	0	+0x0bc  mov r10, rbp
+49 c1 ea 1d	0	+0x0bf  shr r10, 0x1d
+4c 33 d5	1	+0x0c3  xor r10, rbp
+4c 33 d6	0	+0x0c6  xor r10, rsi
+4d 0f af d5	0	+0x0c9  imul r10, r13
+49 8b ea	8	+0x0cd  mov rbp, r10
+48 c1 ed 1d	0	+0x0d0  shr rbp, 0x1d
+49 33 ea	0	+0x0d4  xor rbp, r10
+41 83 c1 02	0	+0x0d7  add r9d, 0x2
+44 3b c8	3	+0x0db  cmp r9d, eax
+0f 8d a4 00 00 00	0	+0x0de  jge 0x7fffe8090708
+66 48 0f 7e c6	1	+0x0e4  movq rsi, xmm0
+66 48 0f 6e c6	0	+0x0e9  movq xmm0, rsi
+42 8b 4c 8e 10	3	+0x0ee  mov ecx, dword ptr [rsi + 4*r9 + 0x10]
+4c 63 d1	0	+0x0f3  movsxd r10, ecx
+81 f9 00 00 04 00	0	+0x0f6  cmp ecx, 0x40000
+7d 11	0	+0x0fc  jge 0x7fffe809068f
+49 8b ca	18	+0x0fe  mov rcx, r10
+48 d1 e1	0	+0x101  shl rcx
+49 03 ca	0	+0x104  add rcx, r10
+48 03 cf	0	+0x107  add rcx, rdi
+48 8b f9	0	+0x10a  mov rdi, rcx
+eb 27	0	+0x10d  jmp 0x7fffe80906b6
+81 f9 00 00 08 00	2	+0x10f  cmp ecx, 0x80000
+7d 0f	0	+0x115  jge 0x7fffe80906a6
+49 8b ca	13	+0x117  mov rcx, r10
+48 c1 e1 07	0	+0x11a  shl rcx, 0x7
+49 33 cb	0	+0x11e  xor rcx, r11
+4c 8b d9	0	+0x121  mov r11, rcx
+eb 10	0	+0x124  jmp 0x7fffe80906b6
+81 f9 00 00 0c 00	5	+0x126  cmp ecx, 0xc0000
+7c 05	0	+0x12c  jl 0x7fffe80906b3
+49 d3 c0	4	+0x12e  rol r8, cl
+eb 03	0	+0x131  jmp 0x7fffe80906b6
+49 2b da	8	+0x133  sub rbx, r10
+42 8b 4c 8e 14	6	+0x136  mov ecx, dword ptr [rsi + 4*r9 + 0x14]
+48 63 f1	0	+0x13b  movsxd rsi, ecx
+81 f9 00 00 04 00	0	+0x13e  cmp ecx, 0x40000
+7d 14	0	+0x144  jge 0x7fffe80906da
+48 8b ce	8	+0x146  mov rcx, rsi
+48 d1 e1	0	+0x149  shl rcx
+48 03 ce	0	+0x14c  add rcx, rsi
+48 03 cf	0	+0x14f  add rcx, rdi
+48 8b f9	0	+0x152  mov rdi, rcx
+e9 5b ff ff ff	0	+0x155  jmp 0x7fffe8090635
+81 f9 00 00 08 00	4	+0x15a  cmp ecx, 0x80000
+7d 12	0	+0x160  jge 0x7fffe80906f4
+48 8b ce	7	+0x162  mov rcx, rsi
+48 c1 e1 07	0	+0x165  shl rcx, 0x7
+49 33 cb	0	+0x169  xor rcx, r11
+4c 8b d9	0	+0x16c  mov r11, rcx
+e9 41 ff ff ff	0	+0x16f  jmp 0x7fffe8090635
+81 f9 00 00 0c 00	1	+0x174  cmp ecx, 0xc0000
+0f 8d 32 ff ff ff	0	+0x17a  jge 0x7fffe8090632
+48 2b de	1	+0x180  sub rbx, rsi
+e9 2d ff ff ff	0	+0x183  jmp 0x7fffe8090635
+4d 8b 57 30	0	+0x188  mov r10, qword ptr [r15 + 0x30]
+41 85 02	0	+0x18c  test dword ptr [r10], eax
+44 3b ca	0	+0x18f  cmp r9d, edx
+7d 2e	0	+0x192  jge 0x7fffe8090742
+66 48 0f 7e c6	0	+0x194  movq rsi, xmm0
+41 8b c6	0	+0x199  mov eax, r14d
+41 2b c1	0	+0x19c  sub eax, r9d
+ff c8	0	+0x19f  dec eax
+45 33 d2	0	+0x1a1  xor r10d, r10d
+41 3b d1	0	+0x1a4  cmp edx, r9d
+41 0f 4c c2	0	+0x1a7  cmovl eax, r10d
+3d d0 07 00 00	0	+0x1ab  cmp eax, 0x7d0
+41 ba d0 07 00 00	0	+0x1b0  mov r10d, 0x7d0
+41 0f 47 c2	0	+0x1b6  cmova eax, r10d
+41 03 c1	0	+0x1ba  add eax, r9d
+e9 27 ff ff ff	0	+0x1bd  jmp 0x7fffe8090669
+66 48 0f 7e c6	0	+0x1c2  movq rsi, xmm0
+45 3b ce	0	+0x1c7  cmp r9d, r14d
+0f 8d 82 00 00 00	0	+0x1ca  jge 0x7fffe80907d2
+42 8b 4c 8e 10	0	+0x1d0  mov ecx, dword ptr [rsi + 4*r9 + 0x10]
+4c 63 d1	0	+0x1d5  movsxd r10, ecx
+81 f9 00 00 04 00	0	+0x1d8  cmp ecx, 0x40000
+7d 11	0	+0x1de  jge 0x7fffe8090771
+49 8b ca	0	+0x1e0  mov rcx, r10
+48 d1 e1	0	+0x1e3  shl rcx
+49 03 ca	0	+0x1e6  add rcx, r10
+48 03 cf	0	+0x1e9  add rcx, rdi
+48 8b f9	0	+0x1ec  mov rdi, rcx
+eb 27	0	+0x1ef  jmp 0x7fffe8090798
+81 f9 00 00 08 00	0	+0x1f1  cmp ecx, 0x80000
+7d 0f	0	+0x1f7  jge 0x7fffe8090788
+49 8b ca	0	+0x1f9  mov rcx, r10
+48 c1 e1 07	0	+0x1fc  shl rcx, 0x7
+49 33 cb	0	+0x200  xor rcx, r11
+4c 8b d9	0	+0x203  mov r11, rcx
+eb 10	0	+0x206  jmp 0x7fffe8090798
+81 f9 00 00 0c 00	0	+0x208  cmp ecx, 0xc0000
+7c 05	0	+0x20e  jl 0x7fffe8090795
+49 d3 c0	0	+0x210  rol r8, cl
+eb 03	0	+0x213  jmp 0x7fffe8090798
+49 2b da	0	+0x215  sub rbx, r10
+49 33 ea	0	+0x218  xor rbp, r10
+49 0f af ed	0	+0x21b  imul rbp, r13
+48 8b c5	0	+0x21f  mov rax, rbp
+48 c1 e8 1d	0	+0x222  shr rax, 0x1d
+48 33 c5	0	+0x226  xor rax, rbp
+41 ff c1	0	+0x229  inc r9d
+45 3b ce	0	+0x22c  cmp r9d, r14d
+7d 05	0	+0x22f  jge 0x7fffe80907b6
+48 8b e8	0	+0x231  mov rbp, rax
+eb 9a	0	+0x234  jmp 0x7fffe8090750
+4c 03 df	0	+0x236  add r11, rdi
+4c 03 db	0	+0x239  add r11, rbx
+4d 03 d8	0	+0x23c  add r11, r8
+49 03 c3	0	+0x23f  add rax, r11
+48 83 c4 20	0	+0x242  add rsp, 0x20
+5d	0	+0x246  pop rbp
+49 3b 67 28	0	+0x247  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 3b 00 00 00	0	+0x24b  ja 0x7fffe809080c
+c3	0	+0x251  ret
+48 8b c5	0	+0x252  mov rax, rbp
+eb df	0	+0x255  jmp 0x7fffe80907b6
+b8 06 00 00 00	0	+0x257  mov eax, 0x6
+eb e4	0	+0x25c  jmp 0x7fffe80907c2
+48 8b ee	0	+0x25e  mov rbp, rsi
+44 89 34 24	0	+0x261  mov dword ptr [rsp], r14d
+be 6e ff ff ff	0	+0x265  mov esi, 0xffffff6e
+90	0	+0x26a  nop
+e8 f0 81 a6 ff	0	+0x26b  call 0x7fffe7af89e0
+0f 1f 84 00 68 03 00 01	0	+0x270  nop dword ptr [rax + rax + 0x1000368]
+be f6 ff ff ff	0	+0x278  mov esi, 0xfffffff6
+66 90	0	+0x27d  nop
+e8 dc 81 a6 ff	0	+0x27f  call 0x7fffe7af89e0
+0f 1f 84 00 7c 03 00 02	0	+0x284  nop dword ptr [rax + rax + 0x200037c]
+49 ba c7 07 09 e8 ff 7f 00 00	0	+0x28c  movabs r10, 0x7fffe80907c7
+4d 89 97 38 05 00 00	0	+0x296  mov qword ptr [r15 + 0x538], r10
+e9 be 4b 99 ff	0	+0x29d  jmp 0x7fffe7a253e0
+e8 d9 a5 97 ff	0	+0x2a2  call 0x7fffe7a0ae00
+e9 6e fd ff ff	0	+0x2a7  jmp 0x7fffe809059a
+f4	0	+0x2ac  hlt
+f4	0	+0x2ad  hlt
+f4	0	+0x2ae  hlt
+f4	0	+0x2af  hlt
+e9 ab 84 a6 ff	0	+0x2b0  jmp 0x7fffe7af8ce0
+e8 00 00 00 00	0	+0x2b5  call 0x7fffe809083a
+48 83 2c 24 05	0	+0x2ba  sub qword ptr [rsp], 0x5
+e9 9c 4e 99 ff	0	+0x2bf  jmp 0x7fffe7a256e0
+f4	0	+0x2c4  hlt
+f4	0	+0x2c5  hlt
+f4	0	+0x2c6  hlt
+f4	0	+0x2c7  hlt

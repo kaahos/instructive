@@ -1,0 +1,87 @@
+# MegamorphicCallTest.sumSquares([LMegamorphicCallTest$Shape;)J: for (int i = 0; i < shapes.length; i++) sum += shapes[i].area(i), over one implementation of Shape, kept out of line
+# C2 on JDK 25, Linux x86-64 (SSE4.2, Rosetta on an Apple M2; instructive.agenttest.MegamorphicCallTest.sumSquares([Linstructive/agenttest/MegamorphicCallTest$Shape;)J L4), one second of samples, dispatch stub samples attributed to the call. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 30	0	+0x008  sub rsp, 0x30
+41 81 7f 20 01 00 00 00	0	+0x00c  cmp dword ptr [r15 + 0x20], 0x1
+0f 85 14 01 00 00	0	+0x014  jne 0x7fffe80492ae
+48 8b ee	0	+0x01a  mov rbp, rsi
+44 8b 56 0c	0	+0x01d  mov r10d, dword ptr [rsi + 0xc]
+45 85 d2	0	+0x021  test r10d, r10d
+0f 86 9a 00 00 00	0	+0x024  jbe 0x7fffe8049244
+45 8b c2	0	+0x02a  mov r8d, r10d
+41 ff c8	0	+0x02d  dec r8d
+45 3b c2	0	+0x030  cmp r8d, r10d
+0f 83 8f 00 00 00	0	+0x033  jae 0x7fffe8049248
+45 33 c9	0	+0x039  xor r9d, r9d
+33 c9	0	+0x03c  xor ecx, ecx
+eb 04	0	+0x03e  jmp 0x7fffe80491c4
+44 8b 14 24	0	+0x040  mov r10d, dword ptr [rsp]
+48 63 d1	0	+0x044  movsxd rdx, ecx
+44 8b 5c 95 10	0	+0x047  mov r11d, dword ptr [rbp + 4*rdx + 0x10]
+45 8b 43 08	0	+0x04c  mov r8d, dword ptr [r11 + 0x8]
+41 81 f8 60 9e 0b 01	0	+0x050  cmp r8d, 0x10b9e60
+75 45	23	+0x057  jne 0x7fffe804921e
+89 4c 24 04	0	+0x059  mov dword ptr [rsp + 0x4], ecx
+4c 89 4c 24 08	0	+0x05d  mov qword ptr [rsp + 0x8], r9
+44 89 14 24	0	+0x062  mov dword ptr [rsp], r10d
+49 8b f3	0	+0x066  mov rsi, r11
+66 90	0	+0x069  nop
+e8 20 5a ff ff	0	+0x06b  call 0x7fffe803ec10
+0f 1f 84 00 68 01 00 00	0	+0x070  nop dword ptr [rax + rax + 0x168]
+4c 8b 4c 24 08	0	+0x078  mov r9, qword ptr [rsp + 0x8]
+4c 03 c8	0	+0x07d  add r9, rax
+8b 4c 24 04	0	+0x080  mov ecx, dword ptr [rsp + 0x4]
+ff c1	0	+0x084  inc ecx
+3b 0c 24	6	+0x086  cmp ecx, dword ptr [rsp]
+7c b5	1	+0x089  jl 0x7fffe80491c0
+49 8b c1	0	+0x08b  mov rax, r9
+48 83 c4 30	0	+0x08e  add rsp, 0x30
+5d	0	+0x092  pop rbp
+49 3b 67 28	0	+0x093  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 7b 00 00 00	0	+0x097  ja 0x7fffe8049298
+c3	0	+0x09d  ret
+be de ff ff ff	0	+0x09e  mov esi, 0xffffffde
+89 0c 24	0	+0x0a3  mov dword ptr [rsp], ecx
+4c 89 4c 24 08	0	+0x0a6  mov qword ptr [rsp + 0x8], r9
+44 89 5c 24 04	0	+0x0ab  mov dword ptr [rsp + 0x4], r11d
+48 89 54 24 10	0	+0x0b0  mov qword ptr [rsp + 0x10], rdx
+66 90	0	+0x0b5  nop
+e8 a4 f7 aa ff	0	+0x0b7  call 0x7fffe7af89e0
+0f 1f 84 00 b4 01 00 01	0	+0x0bc  nop dword ptr [rax + rax + 0x10001b4]
+33 c0	0	+0x0c4  xor eax, eax
+eb c6	0	+0x0c6  jmp 0x7fffe804920e
+be 6e ff ff ff	0	+0x0c8  mov esi, 0xffffff6e
+44 89 14 24	0	+0x0cd  mov dword ptr [rsp], r10d
+66 90	0	+0x0d1  nop
+e8 88 f7 aa ff	0	+0x0d3  call 0x7fffe7af89e0
+0f 1f 84 00 d0 01 00 02	0	+0x0d8  nop dword ptr [rax + rax + 0x20001d0]
+48 8b f0	0	+0x0e0  mov rsi, rax
+48 83 c4 30	0	+0x0e3  add rsp, 0x30
+5d	0	+0x0e7  pop rbp
+e9 f3 75 ac ff	0	+0x0e8  jmp 0x7fffe7b10860
+be f6 ff ff ff	0	+0x0ed  mov esi, 0xfffffff6
+48 8b ea	0	+0x0f2  mov rbp, rdx
+66 90	0	+0x0f5  nop
+e8 64 f7 aa ff	0	+0x0f7  call 0x7fffe7af89e0
+0f 1f 84 00 f4 01 00 03	0	+0x0fc  nop dword ptr [rax + rax + 0x30001f4]
+be f6 ff ff ff	0	+0x104  mov esi, 0xfffffff6
+66 90	0	+0x109  nop
+e8 50 f7 aa ff	0	+0x10b  call 0x7fffe7af89e0
+0f 1f 84 00 08 02 00 04	0	+0x110  nop dword ptr [rax + rax + 0x4000208]
+49 ba 13 92 04 e8 ff 7f 00 00	0	+0x118  movabs r10, 0x7fffe8049213
+4d 89 97 38 05 00 00	0	+0x122  mov qword ptr [r15 + 0x538], r10
+e9 32 c1 9d ff	0	+0x129  jmp 0x7fffe7a253e0
+e8 4d 1b 9c ff	0	+0x12e  call 0x7fffe7a0ae00
+e9 e2 fe ff ff	0	+0x133  jmp 0x7fffe804919a
+48 bb 00 00 00 00 00 00 00 00	0	+0x138  movabs rbx, 0x0
+e9 fb ff ff ff	0	+0x142  jmp 0x7fffe80492c2
+e9 14 fa aa ff	0	+0x147  jmp 0x7fffe7af8ce0
+e8 00 00 00 00	0	+0x14c  call 0x7fffe80492d1
+48 83 2c 24 05	0	+0x151  sub qword ptr [rsp], 0x5
+e9 05 c4 9d ff	0	+0x156  jmp 0x7fffe7a256e0
+f4	0	+0x15b  hlt
+f4	0	+0x15c  hlt
+f4	0	+0x15d  hlt
+f4	0	+0x15e  hlt
+f4	0	+0x15f  hlt
