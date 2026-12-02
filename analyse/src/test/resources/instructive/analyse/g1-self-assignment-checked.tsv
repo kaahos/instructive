@@ -1,0 +1,104 @@
+# Self.checked(LSelf$Appender;I)J: Container c = appender.container.add(i); if (c != appender.container) appender.container = c; (RoaringBitmap #294), add out of line: the store is never taken, and C2 makes it an uncommon trap
+# C2 on JDK 25, Linux aarch64 (Apple M2 cores), G1 with -Xmx128m (1 MiB regions), one second of samples. Columns: bytes, samples, offset and disassembly.
+1f 20 03 d5	0	+0x000  nop
+e9 53 40 d1	0	+0x004  sub x9, sp, #0x14, lsl #12
+3f 01 00 f9	0	+0x008  str xzr, [x9]
+ff 03 01 d1	0	+0x00c  sub sp, sp, #0x40
+fd 7b 03 a9	0	+0x010  stp x29, x30, [sp, #0x30]
+08 0a 00 18	0	+0x014  ldr w8, 0xffff9bfac294
+89 23 40 b9	0	+0x018  ldr w9, [x28, #0x20]
+1f 01 09 eb	0	+0x01c  cmp x8, x9
+01 09 00 54	0	+0x020  b.ne 0xffff9bfac280
+ec 03 01 aa	0	+0x024  mov x12, x1
+ed 03 02 2a	0	+0x028  mov w13, w2
+5f 00 00 71	0	+0x02c  cmp w2, #0x0
+ed 02 00 54	0	+0x030  b.le 0xffff9bfac1cc
+2b 0c 40 b9	0	+0x034  ldr w11, [x1, #0xc]
+ea 03 1f 2a	0	+0x038  mov w10, wzr
+1f 20 03 d5	0	+0x03c  nop
+6b 03 00 34	4	+0x040  cbz w11, 0xffff9bfac1ec
+fd 03 0c aa	0	+0x044  mov x29, x12
+ed 2b 00 29	0	+0x048  stp w13, w10, [sp]
+e1 03 0b aa	0	+0x04c  mov x1, x11
+e2 03 0a 2a	0	+0x050  mov w2, w10
+13 52 00 94	0	+0x054  bl 0xffff9bfc09e0
+1f 20 03 d5	0	+0x058  nop
+1f 2a 80 f2	0	+0x05c  movk xzr, #0x150
+1f 00 80 f2	0	+0x060  movk xzr, #0x0
+ec 03 1d aa	0	+0x064  mov x12, x29
+8b 0d 40 b9	3	+0x068  ldr w11, [x12, #0xc]
+ea 03 0b aa	0	+0x06c  mov x10, x11
+1f 00 0a eb	0	+0x070  cmp x0, x10
+81 02 00 54	0	+0x074  b.ne 0xffff9bfac204
+ea 07 40 b9	0	+0x078  ldr w10, [sp, #0x4]
+4a 05 00 11	0	+0x07c  add w10, w10, #0x1
+ed 03 40 b9	13	+0x080  ldr w13, [sp]
+5f 01 0d 6b	0	+0x084  cmp w10, w13
+cb fd ff 54	0	+0x088  b.lt 0xffff9bfac180
+8a 0d 40 b9	0	+0x08c  ldr w10, [x12, #0xc]
+40 0d 80 b9	0	+0x090  ldrsw x0, [x10, #0xc]
+fd 7b 43 a9	0	+0x094  ldp x29, x30, [sp, #0x30]
+ff 03 01 91	0	+0x098  add sp, sp, #0x40
+88 17 40 f9	0	+0x09c  ldr x8, [x28, #0x28]
+ff 63 28 eb	0	+0x0a0  cmp sp, x8
+88 04 00 54	0	+0x0a4  b.hi 0xffff9bfac274
+c0 03 5f d6	0	+0x0a8  ret
+21 01 80 12	0	+0x0ac  mov w1, #-0xa
+fd 03 0a 2a	0	+0x0b0  mov w29, w10
+d3 90 ec 97	0	+0x0b4  bl 0xffff9bad0540
+1f 20 03 d5	0	+0x0b8  nop
+1f 36 80 f2	0	+0x0bc  movk xzr, #0x1b0
+1f 20 80 f2	0	+0x0c0  movk xzr, #0x100
+41 17 80 12	0	+0x0c4  mov w1, #-0xbb
+e0 0b 00 f9	0	+0x0c8  str x0, [sp, #0x10]
+eb 1b 00 b9	0	+0x0cc  str w11, [sp, #0x18]
+cc 90 ec 97	0	+0x0d0  bl 0xffff9bad0540
+1f 20 03 d5	0	+0x0d4  nop
+9f 39 80 f2	0	+0x0d8  movk xzr, #0x1cc
+1f 40 80 f2	0	+0x0dc  movk xzr, #0x200
+e1 03 00 aa	0	+0x0e0  mov x1, x0
+fd 7b 43 a9	0	+0x0e4  ldp x29, x30, [sp, #0x30]
+ff 03 01 91	0	+0x0e8  add sp, sp, #0x40
+75 9b ec 17	0	+0x0ec  b 0xffff9bad3000
+21 12 80 12	0	+0x0f0  mov w1, #-0x92
+fd 03 0c aa	0	+0x0f4  mov x29, x12
+e2 07 00 b9	0	+0x0f8  str w2, [sp, #0x4]
+c1 90 ec 97	0	+0x0fc  bl 0xffff9bad0540
+1f 20 03 d5	0	+0x100  nop
+1f 3f 80 f2	0	+0x104  movk xzr, #0x1f8
+1f 60 80 f2	0	+0x108  movk xzr, #0x300
+21 01 80 12	0	+0x10c  mov w1, #-0xa
+bc 90 ec 97	0	+0x110  bl 0xffff9bad0540
+1f 20 03 d5	0	+0x114  nop
+9f 41 80 f2	0	+0x118  movk xzr, #0x20c
+1f 80 80 f2	0	+0x11c  movk xzr, #0x400
+21 01 80 12	0	+0x120  mov w1, #-0xa
+b7 90 ec 97	0	+0x124  bl 0xffff9bad0540
+1f 20 03 d5	0	+0x128  nop
+1f 44 80 f2	0	+0x12c  movk xzr, #0x220
+1f a0 80 f2	0	+0x130  movk xzr, #0x500
+48 fb ff 10	0	+0x134  adr x8, 0xffff9bfac1dc
+88 a3 02 f9	0	+0x138  str x8, [x28, #0x540]
+81 42 e9 17	0	+0x13c  b 0xffff9b9fcc80
+08 30 88 d2	0	+0x140  mov x8, #0x4180
+08 74 b3 f2	0	+0x144  movk x8, #0x9ba0, lsl #16
+e8 ff df f2	0	+0x148  movk x8, #0xffff, lsl #32
+00 01 3f d6	0	+0x14c  blr x8
+b5 ff ff 17	0	+0x150  b 0xffff9bfac164
+03 00 00 00	0	+0x154  udf #0x3
+48 00 00 58	0	+0x158  ldr x8, 0xffff9bfac2a0
+00 01 1f d6	0	+0x15c  br x8
+e0 09 fc 9b	0	+0x160  .word 0x9bfc09e0
+ff ff 00 00	0	+0x164  udf #0xffff
+df 3f 03 d5	0	+0x168  isb
+0c 00 80 d2	0	+0x16c  mov x12, #0x0
+0c 00 a0 f2	0	+0x170  movk x12, #0x0, lsl #16
+0c 00 c0 f2	0	+0x174  movk x12, #0x0, lsl #32
+08 00 80 d2	0	+0x178  mov x8, #0x0
+08 00 a0 f2	0	+0x17c  movk x8, #0x0, lsl #16
+08 00 c0 f2	0	+0x180  movk x8, #0x0, lsl #32
+00 01 1f d6	0	+0x184  br x8
+fe 90 ec 17	0	+0x188  b 0xffff9bad06c0
+1e 00 00 10	0	+0x18c  adr x30, 0xffff9bfac2cc
+ec 42 e9 17	0	+0x190  b 0xffff9b9fce80
+00 00 00 00	0	+0x194  udf #0x0

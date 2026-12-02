@@ -1,0 +1,85 @@
+# Self.checked(LSelf$Appender;I)J: Container c = appender.container.add(i); if (c != appender.container) appender.container = c; (RoaringBitmap #294), add out of line: the store is never taken, and C2 makes it an uncommon trap
+# C2 on JDK 25, Linux x86-64 (SSE4.2, Rosetta on an Apple M2), G1 with -Xmx128m (1 MiB regions), one second of samples. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 30	0	+0x008  sub rsp, 0x30
+41 81 7f 20 03 00 00 00	0	+0x00c  cmp dword ptr [r15 + 0x20], 0x3
+0f 85 00 01 00 00	0	+0x014  jne 0x7fffe7f7fc9a
+89 54 24 08	0	+0x01a  mov dword ptr [rsp + 0x8], edx
+85 d2	0	+0x01e  test edx, edx
+0f 8e 86 00 00 00	0	+0x020  jle 0x7fffe7f7fc2c
+48 89 34 24	0	+0x026  mov qword ptr [rsp], rsi
+44 8b 56 0c	0	+0x02a  mov r10d, dword ptr [rsi + 0xc]
+33 ed	0	+0x02e  xor ebp, ebp
+45 85 d2	0	+0x030  test r10d, r10d
+74 47	12	+0x033  je 0x7fffe7f7fbfc
+49 8b f2	0	+0x035  mov rsi, r10
+8b d5	0	+0x038  mov edx, ebp
+90	0	+0x03a  nop
+e8 d0 7e 07 00	0	+0x03b  call 0x7fffe7ff7a90
+0f 1f 84 00 38 01 00 00	0	+0x040  nop dword ptr [rax + rax + 0x138]
+4c 8b 14 24	0	+0x048  mov r10, qword ptr [rsp]
+45 8b 52 0c	0	+0x04c  mov r10d, dword ptr [r10 + 0xc]
+4d 8b da	0	+0x050  mov r11, r10
+49 3b c3	0	+0x053  cmp rax, r11
+75 38	6	+0x056  jne 0x7fffe7f7fc10
+ff c5	0	+0x058  inc ebp
+3b 6c 24 08	2	+0x05a  cmp ebp, dword ptr [rsp + 0x8]
+7c d0	0	+0x05e  jl 0x7fffe7f7fbb0
+4c 8b 14 24	0	+0x060  mov r10, qword ptr [rsp]
+45 8b 5a 0c	0	+0x064  mov r11d, dword ptr [r10 + 0xc]
+49 63 43 0c	0	+0x068  movsxd rax, dword ptr [r11 + 0xc]
+48 83 c4 30	0	+0x06c  add rsp, 0x30
+5d	0	+0x070  pop rbp
+49 3b 67 28	0	+0x071  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 89 00 00 00	0	+0x075  ja 0x7fffe7f7fc84
+c3	0	+0x07b  ret
+be f6 ff ff ff	0	+0x07c  mov esi, 0xfffffff6
+66 90	0	+0x081  nop
+e8 d8 8d b7 ff	0	+0x083  call 0x7fffe7af89e0
+0f 1f 84 00 80 01 00 01	0	+0x088  nop dword ptr [rax + rax + 0x1000180]
+be 45 ff ff ff	0	+0x090  mov esi, 0xffffff45
+48 89 44 24 18	0	+0x095  mov qword ptr [rsp + 0x18], rax
+44 89 54 24 0c	0	+0x09a  mov dword ptr [rsp + 0xc], r10d
+e8 bc 8d b7 ff	0	+0x09f  call 0x7fffe7af89e0
+0f 1f 84 00 9c 01 00 02	0	+0x0a4  nop dword ptr [rax + rax + 0x200019c]
+48 89 34 24	0	+0x0ac  mov qword ptr [rsp], rsi
+eb ae	0	+0x0b0  jmp 0x7fffe7f7fbe0
+48 8b f0	0	+0x0b2  mov rsi, rax
+48 83 c4 30	0	+0x0b5  add rsp, 0x30
+5d	0	+0x0b9  pop rbp
+e9 21 0c b9 ff	0	+0x0ba  jmp 0x7fffe7b10860
+be 6e ff ff ff	0	+0x0bf  mov esi, 0xffffff6e
+48 8b 2c 24	0	+0x0c4  mov rbp, qword ptr [rsp]
+89 54 24 04	0	+0x0c8  mov dword ptr [rsp + 0x4], edx
+66 66 90	0	+0x0cc  nop
+e8 8c 8d b7 ff	0	+0x0cf  call 0x7fffe7af89e0
+0f 1f 84 00 cc 01 00 03	0	+0x0d4  nop dword ptr [rax + rax + 0x30001cc]
+be f6 ff ff ff	0	+0x0dc  mov esi, 0xfffffff6
+66 90	0	+0x0e1  nop
+e8 78 8d b7 ff	0	+0x0e3  call 0x7fffe7af89e0
+0f 1f 84 00 e0 01 00 04	0	+0x0e8  nop dword ptr [rax + rax + 0x40001e0]
+be f6 ff ff ff	0	+0x0f0  mov esi, 0xfffffff6
+66 90	0	+0x0f5  nop
+e8 64 8d b7 ff	0	+0x0f7  call 0x7fffe7af89e0
+0f 1f 84 00 f4 01 00 05	0	+0x0fc  nop dword ptr [rax + rax + 0x50001f4]
+49 ba f1 fb f7 e7 ff 7f 00 00	0	+0x104  movabs r10, 0x7fffe7f7fbf1
+4d 89 97 38 05 00 00	0	+0x10e  mov qword ptr [r15 + 0x538], r10
+e9 46 57 aa ff	0	+0x115  jmp 0x7fffe7a253e0
+e8 61 b1 a8 ff	0	+0x11a  call 0x7fffe7a0ae00
+e9 f6 fe ff ff	0	+0x11f  jmp 0x7fffe7f7fb9a
+f4	0	+0x124  hlt
+f4	0	+0x125  hlt
+f4	0	+0x126  hlt
+f4	0	+0x127  hlt
+48 bb 00 00 00 00 00 00 00 00	0	+0x128  movabs rbx, 0x0
+e9 fb ff ff ff	0	+0x132  jmp 0x7fffe7f7fcb2
+e9 24 90 b7 ff	0	+0x137  jmp 0x7fffe7af8ce0
+e8 00 00 00 00	0	+0x13c  call 0x7fffe7f7fcc1
+48 83 2c 24 05	0	+0x141  sub qword ptr [rsp], 0x5
+e9 15 5a aa ff	0	+0x146  jmp 0x7fffe7a256e0
+f4	0	+0x14b  hlt
+f4	0	+0x14c  hlt
+f4	0	+0x14d  hlt
+f4	0	+0x14e  hlt
+f4	0	+0x14f  hlt
