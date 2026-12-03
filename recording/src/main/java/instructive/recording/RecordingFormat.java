@@ -1,0 +1,27 @@
+package instructive.recording;
+
+import java.nio.charset.StandardCharsets;
+
+/** Constants of the recording format, specified in {@code REPORT_FORMAT.md}. */
+public final class RecordingFormat {
+    /** The 8 bytes every recording starts with. */
+    static final byte[] MAGIC = "INSTRUCT".getBytes(StandardCharsets.US_ASCII);
+
+    /** The major version written; readers reject any other. */
+    public static final int MAJOR_VERSION = 1;
+
+    /** The minor version written; readers read this one and earlier. */
+    public static final int MINOR_VERSION = 0;
+
+    static final int HEADER = 0x01;
+    static final int DICTIONARY = 0x02;
+    static final int CHUNK = 0x03;
+
+    /** Method record flag: some samples aren't in the counters. */
+    static final int MISSING_COUNTS = 1;
+
+    /** Method record flag: {@code code_size} bytes of code follow the counters. */
+    static final int CODE_FOLLOWS = 1 << 1;
+
+    private RecordingFormat() {}
+}

@@ -1,3 +1,3 @@
 rootProject.name = "instructive"
 
-include("agent", "parse", "analyse", "agent-test")
+include("agent", "parse", "recording", "analyse", "agent-test")

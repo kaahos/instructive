@@ -170,6 +170,16 @@ public final class Sampler {
         resetCounts0();
     }
 
+    /**
+     * The C library the JVM runs on, where it can be asked: {@code glibc 2.35}, {@code musl},
+     * or empty (macOS, and anything else).
+     */
+    static String libc() {
+        return libc0();
+    }
+
+    private static native String libc0();
+
     private static native boolean start0();
 
     private static native boolean stop0();

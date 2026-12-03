@@ -2143,6 +2143,40 @@ Sampler.resetCounts();                 // start a new window, e.g. once a minute
 Per-instruction counts are 16 bits and saturate after about 11 minutes of samples on
 a single instruction, so continuous profiling should reset regularly.
 
+### Recording to a file
+
+The tools don't need a live JVM: the agent can record what it sampled to a file, in the
+format specified in [FORMAT.md](recording/FORMAT.md). It holds the JVM and OS it came
+from, then for each window the sampled methods, their non-zero per-instruction counts and
+their machine code. Nothing is disassembled or analysed in the profiled JVM, and each
+window goes straight into the memory-mapped file rather than staying on the heap.
+
+```java
+ContinuousProfiler.start(Duration.ofMinutes(1), Path.of("profile.rec"));
+// ... run the workload; each reset ends an epoch, written to profile-0.rec,
+// profile-1.rec, ...
+ContinuousProfiler.stop();             // writes the last epoch's file
+
+Recording recording = RecordingReader.read(Path.of("profile-0.rec"));
+for (Window window : recording.windows()) {
+    for (MethodRecord method : window.methods()) {
+        // name(), count(), compLevel(), compileId(), codeBegin(), code(),
+        // pcOffsets() and counts(): the non-zero counters, by byte offset
+    }
+}
+```
+
+Each epoch, the window between two resets, gets a file of its own, numbered before the
+extension, which is a complete recording: its own dictionary, and the code of every
+method in it. Files are only ever created: one that exists already is skipped, never
+overwritten or appended to. A file is only readable once finished, when its epoch ends:
+the header and dictionary go first, and are written last. An attached agent records to
+`recording=<file>` from its options, or by default to `instructive-<pid>.rec` in the
+working directory (so `instructive-<pid>-0.rec`, ...), and finishes the last epoch's file
+when the JVM shuts down. `Recorder` captures windows on whatever
+schedule the caller chooses. `RecordingReader` and `RecordingWriter` are in the
+`recording` module, which has no dependencies.
+
 ## How it works
 
 - **Sampling:** a CPU-time timer delivers `SIGPROF` every 10 ms of CPU time: one POSIX

@@ -67,7 +67,7 @@ import java.util.Optional;
  *  16 long  total          samples anywhere in the method's nmethod
  *  24 long  methodId       native only: the jmethodID
  *  32 int   compileId      -1 if unknown
- *  36 int   headerOffset   native only: how far before address the method's nmethod starts
+ *  36 int   headerOffset   how far before address the method's nmethod starts
  *  40 int   state          FREE (0), LIVE (1) or RETIRED (2, being unlinked)
  *  44 char  methodSize     bytes of instructions, saturated at 65535
  *  46 byte  compLevel      -1 if unknown
@@ -97,6 +97,7 @@ public final class InstructionProfile {
     static final int ADDRESS = 8;
     static final int TOTAL = 16;
     static final int COMPILE_ID = 32;
+    static final int HEADER_OFFSET = 36;
     static final int STATE = 40;
     static final int METHOD_SIZE = 44;
     static final int COMP_LEVEL = 46;
@@ -303,7 +304,8 @@ public final class InstructionProfile {
         return 1 << pcShift();
     }
 
-    private int pcShift() {
+    // log2 of bytesPerCount().
+    int pcShift() {
         return buffer.get(position + PC_SHIFT);
     }
 
@@ -395,6 +397,33 @@ public final class InstructionProfile {
 
     // The JNI side of name(): formats the strings with these codes.
     private static native String name0(int classSignatureCode, int methodNameCode, int methodSignatureCode);
+
+    /**
+     * How far before {@link #address()} the method's nmethod starts, in bytes. Recorded
+     * so the tools can place the code in the nmethod; not otherwise needed in Java.
+     */
+    int headerOffset() {
+        return buffer.getInt(position + HEADER_OFFSET);
+    }
+
+    /** The declaring class's signature, {@code Ljava/lang/String;}; null if unknown. */
+    String classSignature() {
+        return string0(0, classSignatureCode());
+    }
+
+    /** The method's name, {@code hashCode}; null if unknown. */
+    String methodName() {
+        return string0(1, methodNameCode());
+    }
+
+    /** The method's signature, {@code ()I}; null if unknown. */
+    String methodSignature() {
+        return string0(2, methodSignatureCode());
+    }
+
+    // The string with this code in one of the sampler's dictionaries: 0 for class
+    // signatures, 1 for method names, 2 for method signatures. Null if unknown.
+    private static native String string0(int dictionary, int code);
 
     /**
      * The dictionary code of the declaring class's signature ({@code Ljava/lang/String;}):

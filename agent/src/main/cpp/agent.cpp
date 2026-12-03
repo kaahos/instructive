@@ -11,6 +11,10 @@
 
 #include "sampler.h"
 
+#if defined(__GLIBC__)
+#include <gnu/libc-version.h>
+#endif
+
 // The library is loaded with System.load (via instructive.agent.NativeLibraryLoader),
 // not as a JVMTI agent: Agent_OnLoad/Agent_OnAttach are deliberately not defined. The
 // sampler exists for as long as the library is loaded; sampling is started and stopped
@@ -186,6 +190,34 @@ JNIEXPORT jstring JNICALL Java_instructive_agent_InstructionProfile_name0(JNIEnv
     std::string name = sampler->method_name(static_cast<uint32_t>(class_code), static_cast<uint32_t>(name_code),
                                             static_cast<uint32_t>(signature_code));
     return env->NewStringUTF(name.c_str());
+}
+
+// One dictionary's string, for instructive.agent.InstructionProfile's classSignature(),
+// methodName() and methodSignature(): dictionary 0 holds class signatures, 1 method names
+// and 2 method signatures. Null if the code is unknown. The dictionaries hold JVMTI's
+// modified UTF-8, which is what NewStringUTF takes.
+JNIEXPORT jstring JNICALL Java_instructive_agent_InstructionProfile_string0(JNIEnv* env, jclass cls, jint dictionary,
+                                                                           jint code) {
+    const instructive::StringDictionary* strings = dictionary == 0   ? &sampler->class_signatures()
+                                                   : dictionary == 1 ? &sampler->method_names()
+                                                   : dictionary == 2 ? &sampler->method_signatures()
+                                                                     : nullptr;
+    size_t length;
+    const char* string = strings == nullptr ? nullptr : strings->lookup(static_cast<uint32_t>(code), &length);
+    return string == nullptr ? nullptr : env->NewStringUTF(string);
+}
+
+// The C library and its version where it can be asked, for instructive.agent.Recorder:
+// "glibc 2.35", "musl" (which has no version API) on other Linux, empty elsewhere.
+JNIEXPORT jstring JNICALL Java_instructive_agent_Sampler_libc0(JNIEnv* env, jclass cls) {
+#if defined(__GLIBC__)
+    std::string libc = std::string("glibc ") + gnu_get_libc_version();
+#elif defined(__linux__)
+    std::string libc = "musl";
+#else
+    std::string libc;
+#endif
+    return env->NewStringUTF(libc.c_str());
 }
 
 JNIEXPORT void JNICALL Java_instructive_agent_Sampler_resetCounts0(JNIEnv* env, jclass cls) {
