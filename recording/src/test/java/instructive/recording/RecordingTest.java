@@ -1,0 +1,303 @@
+package instructive.recording;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class RecordingTest {
+    private static Environment environment(int shift) {
+        return new Environment(1_764_720_000_123_456_789L, "Linux", "6.8.0", shift == 2 ? "aarch64" : "amd64",
+                "glibc 2.35", 8, "OpenJDK 64-Bit Server VM", "Eclipse Adoptium", "21.0.5+11-LTS", 21, "G1",
+                4L << 30, shift, List.of(new Environment.VmFlag("UseCompressedOops", "true"),
+                        new Environment.VmFlag("G1HeapRegionSize", "1048576")));
+    }
+
+    private static MethodRecord method(String name, long address, int compileId, int[] offsets, int[] counts,
+            byte[] code) {
+        long count = Arrays.stream(counts).asLongStream().sum() + 1;
+        return new MethodRecord(0x200, address, count, compileId, 0x80, 0x1c0, 4, "Lcom/example/Vec;", name, "([II)V",
+                false, offsets, counts, code);
+    }
+
+    private static byte[] write(Recording recording) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        RecordingWriter.write(recording, out);
+        return out.toByteArray();
+    }
+
+    private static Recording read(byte[] bytes) throws IOException {
+        return RecordingReader.read(new ByteArrayInputStream(bytes));
+    }
+
+    private static byte[] code(int size, int seed) {
+        byte[] code = new byte[size];
+        for (int i = 0; i < size; i++) {
+            code[i] = (byte) (i * 31 + seed);
+        }
+        return code;
+    }
+
+    @Test
+    void roundTrips() throws IOException {
+        byte[] code = code(0x1c0, 1);
+        MethodRecord add = method("add", 0xffff_8000_1234_5000L, 1234, new int[] {0x40, 0x44, 0x4c, 0x1a0},
+                new int[] {3, 70_000, 1, 9}, code);
+        MethodRecord sum = new MethodRecord(0x100, 0xffff_8000_1234_9000L, 5, -1, 0x80, 0xf0, -1, "Lcom/example/Vec;",
+                "sum", "", true, new int[0], new int[0], null);
+        Window first = new Window(10, 20, 100, 5, 4, 3, 0, List.of(add, sum));
+        Window second = new Window(20, 30, 0, 0, 0, 0, 7, List.of());
+        Recording recording = new Recording(environment(2), List.of(first, second));
+        assertEquals(recording, read(write(recording)));
+    }
+
+    // The worked example in REPORT_FORMAT.md: PCs at +0x40, +0x44, +0x4c and +0x1a0.
+    @Test
+    void writesCounterOffsetsAsInstructionDeltas() throws IOException {
+        int[] offsets = {0x40, 0x44, 0x4c, 0x1a0};
+        int[] counts = {1, 2, 3, 4};
+        byte[] aarch64 = write(new Recording(environment(2),
+                List.of(new Window(0, 0, 0, 0, 0, 0, 0, List.of(method("m", 0x1000, 1, offsets, counts, null))))));
+        assertTrue(contains(aarch64, new byte[] {0, 4, 0x10, 1, 0x01, 2, 0x02, 3, 0x55, 4}), "AArch64 pairs");
+        byte[] x86 = write(new Recording(environment(0),
+                List.of(new Window(0, 0, 0, 0, 0, 0, 0, List.of(method("m", 0x1000, 1, offsets, counts, null))))));
+        // 0x154 is a two-byte varint, 0xd4 0x02.
+        assertTrue(contains(x86, new byte[] {0, 4, 0x40, 1, 0x04, 2, 0x08, 3, (byte) 0xd4, 0x02, 4}), "x86-64 pairs");
+    }
+
+    @Test
+    void rejectsMisalignedOffsets() {
+        Recording recording = new Recording(environment(2), List.of(new Window(0, 0, 0, 0, 0, 0, 0,
+                List.of(method("m", 0x1000, 1, new int[] {0x41}, new int[] {1}, null)))));
+        assertThrows(IllegalArgumentException.class, () -> write(recording));
+    }
+
+    @Test
+    void writesFileLayout() throws IOException {
+        Recording recording = new Recording(environment(2), List.of(new Window(5, 6, 1, 0, 0, 0, 0,
+                List.of(method("m", 0x1000, 1, new int[] {0}, new int[] {1}, null)))));
+        byte[] bytes = write(recording);
+        assertArrayEquals("INSTRUCT".getBytes(StandardCharsets.US_ASCII), Arrays.copyOf(bytes, 8));
+        assertEquals(RecordingFormat.MAJOR_VERSION, bytes[8]);
+        assertEquals(RecordingFormat.MINOR_VERSION, bytes[9]);
+        assertEquals(RecordingFormat.HEADER, bytes[10]);
+        // The dictionary: 3 strings, the class signature first.
+        byte[] dictionary = {RecordingFormat.DICTIONARY, 28, 3};
+        int at = indexOf(bytes, dictionary);
+        assertTrue(at > 10, "dictionary after the header");
+        assertEquals("Lcom/example/Vec;", new String(bytes, at + 3, 17, StandardCharsets.UTF_8));
+        assertEquals(RecordingFormat.CHUNK, bytes[at + 2 + 28]);
+    }
+
+    @Test
+    void writesEachStringOnce() throws IOException {
+        MethodRecord a = method("same", 0x1000, 1, new int[0], new int[0], null);
+        MethodRecord b = method("same", 0x2000, 2, new int[0], new int[0], null);
+        byte[] bytes = write(new Recording(environment(0), List.of(new Window(0, 0, 0, 0, 0, 0, 0, List.of(a, b)))));
+        assertEquals(1, occurrences(bytes, "Lcom/example/Vec;\0".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(1, occurrences(bytes, "same\0".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void writesCodeOncePerCompilation() throws IOException {
+        byte[] code = code(0x1c0, 7);
+        MethodRecord first = method("m", 0x1000, 9, new int[] {4}, new int[] {1}, code);
+        MethodRecord again = method("m", 0x1000, 9, new int[] {8}, new int[] {2}, code);
+        MethodRecord recompiled = method("m", 0x1000, 10, new int[] {8}, new int[] {2}, code(0x1c0, 8));
+        MethodRecord uncaptured = method("m", 0x1000, 9, new int[] {12}, new int[] {3}, null);
+        Recording recording = new Recording(environment(2), List.of(
+                new Window(0, 1, 0, 0, 0, 0, 0, List.of(first)),
+                new Window(1, 2, 0, 0, 0, 0, 0, List.of(again, recompiled, uncaptured))));
+        byte[] bytes = write(recording);
+        assertEquals(1, occurrences(bytes, code), "the same compilation's code is written once");
+        Recording read = read(bytes);
+        assertArrayEquals(code, read.windows().get(1).methods().get(0).code());
+        assertArrayEquals(code(0x1c0, 8), read.windows().get(1).methods().get(1).code());
+        // Restored from the earlier record.
+        assertArrayEquals(code, read.windows().get(1).methods().get(2).code());
+    }
+
+    @Test
+    void keepsMissingCode() throws IOException {
+        MethodRecord method = method("m", 0x1000, 9, new int[] {4}, new int[] {1}, null);
+        Recording read = read(write(new Recording(environment(2),
+                List.of(new Window(0, 1, 0, 0, 0, 0, 0, List.of(method))))));
+        assertNull(read.windows().get(0).methods().get(0).code());
+    }
+
+    @Test
+    void skipsUnknownSections() throws IOException {
+        Recording recording = new Recording(environment(2), List.of(new Window(0, 1, 2, 0, 0, 0, 0,
+                List.of(method("m", 0x1000, 9, new int[] {4}, new int[] {1}, null)))));
+        byte[] bytes = write(recording);
+        // An experimental section, 0x80, with 3 bytes of payload, before the chunk.
+        int chunk = indexOf(bytes, new byte[] {RecordingFormat.CHUNK});
+        int at = lastSectionStart(bytes);
+        byte[] extended = new byte[bytes.length + 5];
+        System.arraycopy(bytes, 0, extended, 0, at);
+        System.arraycopy(new byte[] {(byte) 0x80, 3, 1, 2, 3}, 0, extended, at, 5);
+        System.arraycopy(bytes, at, extended, at + 5, bytes.length - at);
+        assertTrue(chunk > 0);
+        assertEquals(recording, read(extended));
+    }
+
+    @Test
+    void rejectsTruncatedFiles() throws IOException {
+        byte[] bytes = write(new Recording(environment(2), List.of(new Window(0, 1, 2, 0, 0, 0, 0,
+                List.of(method("m", 0x1000, 9, new int[] {4}, new int[] {1}, code(0x1c0, 1)))))));
+        for (int length : new int[] {0, 7, 9, 12, bytes.length / 2, bytes.length - 1}) {
+            byte[] truncated = Arrays.copyOf(bytes, length);
+            assertThrows(RecordingFormatException.class, () -> read(truncated), "truncated to " + length);
+        }
+    }
+
+    @Test
+    void rejectsOtherVersions() throws IOException {
+        byte[] bytes = write(new Recording(environment(2), List.of()));
+        byte[] major = bytes.clone();
+        major[8] = 2;
+        assertThrows(RecordingFormatException.class, () -> read(major));
+        byte[] minor = bytes.clone();
+        minor[9] = 1;
+        assertThrows(RecordingFormatException.class, () -> read(minor));
+        byte[] magic = bytes.clone();
+        magic[0] = 'X';
+        assertThrows(RecordingFormatException.class, () -> read(magic));
+    }
+
+    @Test
+    void encodesUtf8() throws IOException {
+        // A supplementary character is 4 bytes of UTF-8, not a pair of 3-byte surrogates.
+        MethodRecord method = new MethodRecord(4, 0x1000, 1, 1, 0, 4, 1, "Lcom/example/été;", "😀", "()V",
+                false, new int[0], new int[0], null);
+        byte[] bytes = write(new Recording(environment(2), List.of(new Window(0, 1, 0, 0, 0, 0, 0, List.of(method)))));
+        assertEquals(1, occurrences(bytes, new byte[] {(byte) 0xf0, (byte) 0x9f, (byte) 0x98, (byte) 0x80, 0}));
+        assertEquals(method, read(bytes).windows().get(0).methods().get(0));
+    }
+
+    @Test
+    void mappedFileHasTheStreamsBytes(@TempDir Path directory) throws IOException {
+        // Enough windows, with code, to grow a 1 KiB mapping several times.
+        List<Window> windows = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            windows.add(new Window(i, i + 1, i, 0, 0, 0, 0, List.of(
+                    method("m" + i, 0x1000L * (i % 5), i % 5, new int[] {4, 8 * i + 8}, new int[] {1, i + 1},
+                            code(0x1c0, i % 5)),
+                    method("shared", 0x9000, 77, new int[] {0}, new int[] {i + 1}, null))));
+        }
+        Recording recording = new Recording(environment(2), windows);
+        Path file = directory.resolve("mapped.rec");
+        try (RecordingWriter writer = RecordingWriter.open(file, recording.environment(), 1024)) {
+            for (Window window : windows) {
+                writer.write(window);
+            }
+        }
+        assertArrayEquals(write(recording), Files.readAllBytes(file), "truncated to the recording's length");
+        assertEquals(recording.windows().size(), RecordingReader.read(file).windows().size());
+
+        RecordingWriter.write(recording, file);
+        assertArrayEquals(write(recording), Files.readAllBytes(file));
+    }
+
+    @Test
+    void mappedFileWithNoWindows(@TempDir Path directory) throws IOException {
+        Path file = directory.resolve("empty.rec");
+        RecordingWriter.open(file, environment(0)).close();
+        assertEquals(new Recording(environment(0), List.of()), RecordingReader.read(file));
+    }
+
+    @Test
+    void refusedWindowLeavesNoTrace(@TempDir Path directory) throws IOException {
+        Path file = directory.resolve("refused.rec");
+        Window good = new Window(0, 1, 0, 0, 0, 0, 0, List.of(method("good", 0x1000, 1, new int[] {4}, new int[] {1},
+                null)));
+        Window bad = new Window(1, 2, 0, 0, 0, 0, 0, List.of(method("bad", 0x2000, 2, new int[] {0}, new int[] {1},
+                code(0x1c0, 3)), method("misaligned", 0x3000, 3, new int[] {2}, new int[] {1}, null)));
+        try (RecordingWriter writer = RecordingWriter.open(file, environment(2))) {
+            writer.write(good);
+            assertThrows(IllegalArgumentException.class, () -> writer.write(bad));
+            writer.write(good);
+        }
+        Recording read = RecordingReader.read(file);
+        assertEquals(new Recording(environment(2), List.of(good, good)), read);
+        assertEquals(0, occurrences(Files.readAllBytes(file), "bad\0".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void createRefusesAnExistingFile(@TempDir Path directory) throws IOException {
+        Path file = directory.resolve("taken.rec");
+        Files.writeString(file, "taken");
+        assertThrows(FileAlreadyExistsException.class, () -> RecordingWriter.create(file, environment(0)));
+        assertEquals("taken", Files.readString(file));
+        Path fresh = directory.resolve("fresh.rec");
+        RecordingWriter.create(fresh, environment(0)).close();
+        assertEquals(new Recording(environment(0), List.of()), RecordingReader.read(fresh));
+    }
+
+    @Test
+    void zigzagsSignedFields() {
+        Encoder encoder = new Encoder();
+        encoder.writeZigzag(-1);
+        encoder.writeZigzag(1);
+        encoder.writeZigzag(Integer.MIN_VALUE);
+        assertArrayEquals(new byte[] {1, 2, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x0f},
+                Arrays.copyOf(encoder.bytes(), encoder.size()));
+    }
+
+    // The start of the last section, the chunk, found by walking the sections.
+    private static int lastSectionStart(byte[] bytes) {
+        int position = 10;
+        int last = position;
+        while (position < bytes.length) {
+            last = position;
+            position++;
+            long length = 0;
+            for (int shift = 0; ; shift += 7) {
+                int b = bytes[position++] & 0xFF;
+                length |= (long) (b & 0x7F) << shift;
+                if ((b & 0x80) == 0) {
+                    break;
+                }
+            }
+            position += (int) length;
+        }
+        return last;
+    }
+
+    private static boolean contains(byte[] bytes, byte[] pattern) {
+        return indexOf(bytes, pattern) >= 0;
+    }
+
+    private static int indexOf(byte[] bytes, byte[] pattern) {
+        for (int i = 0; i + pattern.length <= bytes.length; i++) {
+            if (Arrays.equals(bytes, i, i + pattern.length, pattern, 0, pattern.length)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int occurrences(byte[] bytes, byte[] pattern) {
+        int count = 0;
+        for (int i = 0; i + pattern.length <= bytes.length; i++) {
+            if (Arrays.equals(bytes, i, i + pattern.length, pattern, 0, pattern.length)) {
+                count++;
+            }
+        }
+        return count;
+    }
+}

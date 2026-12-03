@@ -3,12 +3,15 @@ package instructive.agent;
 /**
  * Run in a JVM of its own without the agent, by {@code instructive.agenttest.AgentClassLoaderTest}:
  * bootstraps the sampler as {@link InstructiveAgent#agentmain} does when the agent is
- * attached, checks it, and exits 0 on success. In this package to reach the agent's
+ * attached, checks it, and exits 0 on success. Stopping the profiler finishes the
+ * recording, which the test reads. In this package to reach the agent's
  * class loader.
  */
 public final class AttachedAgentMain {
+    // args[0], if given, is the agent's options.
     public static void main(String[] args) throws Exception {
-        InstructiveAgent.agentmain("", null);
+        String options = args.length > 0 ? args[0] : "";
+        InstructiveAgent.agentmain(options, null);
         ClassLoader loader = InstructiveAgent.classLoader();
         check(loader instanceof AgentClassLoader, "agentmain created no AgentClassLoader: " + loader);
 
@@ -28,7 +31,7 @@ public final class AttachedAgentMain {
         check(ticks > 0, "no CPU timer ticks while the agent's sampler ran");
 
         // Attaching again changes nothing.
-        InstructiveAgent.agentmain("", null);
+        InstructiveAgent.agentmain(options, null);
         check(InstructiveAgent.classLoader() == loader, "a second agentmain replaced the loader");
 
         // A second copy of the library, in the system class loader, is refused.

@@ -1,0 +1,131 @@
+package instructive.recording;
+
+import java.util.Arrays;
+import java.util.Objects;
+
+/**
+ * A compiled method sampled in one window: its compilation, as the agent's
+ * {@code CompiledMethod} record holds it, its name, its non-zero per-PC counters and,
+ * where captured, its machine code.
+ *
+ * <p>The counters are parallel arrays: {@code counts[i]} samples were taken with the PC
+ * at {@code codeBegin + pcOffsets[i]}. Offsets are in bytes, strictly ascending, and every
+ * count is positive.
+ *
+ * @param profileLength bytes of code, from {@code codeBegin}, the counters cover
+ * @param codeBegin the address of the method's first instruction
+ * @param count samples anywhere in the method in this window; at least 1
+ * @param compileId the JIT compilation id, -1 if unknown
+ * @param headerOffset how far before {@code codeBegin} the nmethod starts
+ * @param codeSize bytes of instructions and stubs, saturated at 65535
+ * @param compLevel the tiered compilation level, -1 if unknown
+ * @param classSignature the declaring class's signature, {@code Ljava/lang/String;}
+ * @param methodName the method's name, {@code hashCode}
+ * @param methodSignature the method's signature, {@code ()I}
+ * @param missingCounts whether some samples aren't in the counters, because the agent's
+ *     counter storage was full
+ * @param pcOffsets the byte offsets from {@code codeBegin} of the sampled PCs
+ * @param counts the samples at each of {@code pcOffsets}
+ * @param code {@code codeSize} bytes of machine code from {@code codeBegin}, or null if
+ *     it wasn't captured
+ */
+public record MethodRecord(
+        int profileLength,
+        long codeBegin,
+        long count,
+        int compileId,
+        int headerOffset,
+        int codeSize,
+        int compLevel,
+        String classSignature,
+        String methodName,
+        String methodSignature,
+        boolean missingCounts,
+        int[] pcOffsets,
+        int[] counts,
+        byte[] code) {
+
+    public MethodRecord {
+        Objects.requireNonNull(classSignature, "classSignature");
+        Objects.requireNonNull(methodName, "methodName");
+        Objects.requireNonNull(methodSignature, "methodSignature");
+        Objects.requireNonNull(pcOffsets, "pcOffsets");
+        Objects.requireNonNull(counts, "counts");
+        if (pcOffsets.length != counts.length) {
+            throw new IllegalArgumentException(pcOffsets.length + " offsets but " + counts.length + " counts");
+        }
+        if (profileLength < 0 || headerOffset < 0 || codeSize < 0) {
+            throw new IllegalArgumentException("negative length in " + classSignature + methodName + methodSignature);
+        }
+        if (count < 1) {
+            throw new IllegalArgumentException("only sampled methods are recorded: " + classSignature + methodName);
+        }
+        for (int i = 0; i < pcOffsets.length; i++) {
+            if (pcOffsets[i] < 0 || (i > 0 && pcOffsets[i] <= pcOffsets[i - 1])) {
+                throw new IllegalArgumentException("PC offsets must be ascending and non-negative: " + Arrays.toString(pcOffsets));
+            }
+            if (counts[i] <= 0) {
+                throw new IllegalArgumentException("only non-zero counters are recorded, at offset " + pcOffsets[i]);
+            }
+        }
+        if (code != null && code.length != codeSize) {
+            throw new IllegalArgumentException(code.length + " bytes of code but code size " + codeSize);
+        }
+    }
+
+    /** The samples at {@code pcOffset} bytes from {@link #codeBegin()}, 0 if none. */
+    public int countAt(int pcOffset) {
+        int i = Arrays.binarySearch(pcOffsets, pcOffset);
+        return i < 0 ? 0 : counts[i];
+    }
+
+    /** The sum of the counters. */
+    public long sampled() {
+        long sum = 0;
+        for (int count : counts) {
+            sum += count;
+        }
+        return sum;
+    }
+
+    /** {@code package.Class.name(signature)}, as the agent formats names. */
+    public String name() {
+        String type = classSignature;
+        if (type.length() >= 2 && type.startsWith("L") && type.endsWith(";")) {
+            type = type.substring(1, type.length() - 1);
+        }
+        return type.replace('/', '.') + '.' + methodName + methodSignature;
+    }
+
+    // Arrays compare by content, so records read back equal the ones written.
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof MethodRecord that
+                && profileLength == that.profileLength
+                && codeBegin == that.codeBegin
+                && count == that.count
+                && compileId == that.compileId
+                && headerOffset == that.headerOffset
+                && codeSize == that.codeSize
+                && compLevel == that.compLevel
+                && missingCounts == that.missingCounts
+                && classSignature.equals(that.classSignature)
+                && methodName.equals(that.methodName)
+                && methodSignature.equals(that.methodSignature)
+                && Arrays.equals(pcOffsets, that.pcOffsets)
+                && Arrays.equals(counts, that.counts)
+                && Arrays.equals(code, that.code);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(codeBegin, compileId, count, methodName) * 31 + Arrays.hashCode(counts);
+    }
+
+    @Override
+    public String toString() {
+        return "MethodRecord[" + name() + " L" + compLevel + " #" + compileId + " @" + Long.toHexString(codeBegin)
+                + " size=" + codeSize + " count=" + count + " pcs=" + pcOffsets.length
+                + (code == null ? " no code" : "") + (missingCounts ? " missing counts" : "") + "]";
+    }
+}

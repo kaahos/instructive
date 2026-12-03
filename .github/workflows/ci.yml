@@ -26,7 +26,7 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v6
-      - run: ./gradlew :parse:test :analyse:test
+      - run: ./gradlew :parse:test :recording:test :analyse:test
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
@@ -34,6 +34,7 @@ jobs:
           name: reports-parse-and-analyse
           path: |
             parse/build/reports/tests
+            recording/build/reports/tests
             analyse/build/reports/tests
 
   # The agent on each libc, JDK and architecture, natively on runners of that
