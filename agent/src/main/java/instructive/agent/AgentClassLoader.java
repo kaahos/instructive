@@ -1,0 +1,100 @@
+package instructive.agent;
+
+import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.util.Enumeration;
+
+/**
+ * Loads the agent's classes from the agent jar in isolation from the application, and
+ * the agent's native library on their behalf.
+ *
+ * <p>The agent jar is also on the system class path when the JVM starts or attaches the
+ * agent, so a parent-first loader would hand every class straight back to the system
+ * class loader. This one is child-first: a class or resource in the agent jar is
+ * defined from the jar, and anything else (the JDK, {@code parse}) comes from the
+ * parent. This class itself, and {@link InstructiveAgent}, which creates it, are always
+ * the parent's, so {@code instanceof AgentClassLoader} means the same thing on both
+ * sides.
+ *
+ * <p>A JNI library belongs to the class loader of the class that loads it, and is only
+ * unloaded (calling {@code JNI_OnUnload}, which destroys the native sampler) when that
+ * loader is garbage collected. Loading it through this loader, rather than the system
+ * class loader, is what makes that possible. Classes defined here load it with
+ * {@code System.loadLibrary}, which asks {@link #findLibrary} where it is.
+ */
+public final class AgentClassLoader extends URLClassLoader {
+    static {
+        registerAsParallelCapable();
+    }
+
+    /**
+     * A loader for the agent classes in {@code agentJar}, a jar or class directory,
+     * delegating everything else to {@code parent}.
+     */
+    public AgentClassLoader(URL agentJar, ClassLoader parent) {
+        super("instructive-agent", new URL[] {agentJar}, parent);
+    }
+
+    /** A loader for the agent classes in the jar (or directory) this class came from. */
+    public static AgentClassLoader forAgentJar() {
+        URL location = AgentClassLoader.class.getProtectionDomain().getCodeSource().getLocation();
+        return new AgentClassLoader(location, AgentClassLoader.class.getClassLoader());
+    }
+
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        if (isShared(name)) {
+            return super.loadClass(name, resolve);
+        }
+        synchronized (getClassLoadingLock(name)) {
+            Class<?> loaded = findLoadedClass(name);
+            if (loaded == null) {
+                try {
+                    loaded = findClass(name);
+                } catch (ClassNotFoundException notInAgentJar) {
+                    loaded = getParent().loadClass(name);
+                }
+            }
+            if (resolve) {
+                resolveClass(loaded);
+            }
+            return loaded;
+        }
+    }
+
+    // Classes the parent always defines: the entry point, and this loader.
+    private static boolean isShared(String name) {
+        return name.equals(AgentClassLoader.class.getName()) || name.equals(InstructiveAgent.class.getName());
+    }
+
+    @Override
+    public URL getResource(String name) {
+        URL resource = findResource(name);
+        return resource != null ? resource : super.getResource(name);
+    }
+
+    @Override
+    public Enumeration<URL> getResources(String name) throws IOException {
+        // Ours first, then the parent's: super.getResources is parent-first.
+        Enumeration<URL> ours = findResources(name);
+        Enumeration<URL> parents = getParent().getResources(name);
+        return new Enumeration<>() {
+            @Override
+            public boolean hasMoreElements() {
+                return ours.hasMoreElements() || parents.hasMoreElements();
+            }
+
+            @Override
+            public URL nextElement() {
+                return ours.hasMoreElements() ? ours.nextElement() : parents.nextElement();
+            }
+        };
+    }
+
+    /** Extracts the agent's native library for this platform from the jar. */
+    @Override
+    protected String findLibrary(String name) {
+        return NativeLibraryLoader.LIBRARY_NAME.equals(name) ? NativeLibraryLoader.extract(this) : null;
+    }
+}
