@@ -46,7 +46,7 @@ method  | 7 varint fields | 3 name codes | flags | counters: (offset, count)... 
 
 **File:** `INSTRUCT` (8 bytes), `varint major`, `varint minor`, then sections until end of file.
 
-**Section:** `u8 type`, `varint length`, then `length` bytes of payload. A reader skips any type it doesn't know using `length`. Types 0x01-0x7F are reserved for this spec, 0x80-0xFF for experiments.
+**Section:** `u8 type`, `varint length`, then `length` bytes of payload. The writer always writes `length` in 5 bytes, padded with continuation bits (`0x80` on all but the last byte), because it encodes the payload straight into the file and only knows its length afterwards; 5 bytes describe up to 32 GiB. Readers decode it like any other varint. A reader skips any type it doesn't know using `length`. Types 0x01-0x7F are reserved for this spec, 0x80-0xFF for experiments.
 
 | Type | Section | Written |
 | --- | --- | --- |

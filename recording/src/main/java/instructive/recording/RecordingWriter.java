@@ -3,28 +3,35 @@ package instructive.recording;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * Writes a recording in the format specified in {@code REPORT_FORMAT.md}: the magic and
+ * Writes a recording in the format specified in {@code recording/FORMAT.md}: the magic and
  * version, a HEADER, a DICTIONARY of every string the methods use, then one CHUNK per
  * window. Each method's machine code is written only in its first record that has it;
  * later records of the same compilation (compile id and address) leave it out, and
  * {@link RecordingReader} restores it.
  *
- * <p>An open writer ({@link #open}) writes each window into a memory-mapped file as it is
- * given, so only the dictionary and the compilations whose code has been written stay on
- * the heap. The dictionary comes first in the file but grows with every window, so the
- * chunks are written from the start of the file, and {@link #close()} moves them up to
- * make room for the header and dictionary, writes those, and truncates the file to its
- * length. Until then the file isn't a readable recording.
+ * <p>An open writer ({@link #open}, {@link #create}) encodes each window straight into a
+ * memory-mapped file as it is given, nothing staged on the heap: the file is remapped
+ * larger when full, and each section's length, known only once its payload is written,
+ * goes in 5 bytes reserved before it. Only the dictionary and the compilations whose code
+ * has been written stay on the heap. The dictionary comes first in the file but grows with
+ * every window, so the chunks are written from the start of the file, and {@link #close()}
+ * encodes the header and dictionary after them to learn their length, moves the chunks up
+ * by that much, encodes them again at the start, and truncates the file to its length.
+ * Until then the file isn't a readable recording.
  */
 public final class RecordingWriter implements Closeable {
     /** How much of the file is mapped at first; the mapping doubles when full. */
@@ -39,16 +46,23 @@ public final class RecordingWriter implements Closeable {
     private final Environment environment;
     private final FileChannel channel;
     private final Chunks chunks;
-    private final Encoder encoded = new Encoder();
-    private MappedByteBuffer mapped;
-    private int position;
+    private final Encoder encoder;
     private boolean closed;
 
     private RecordingWriter(Environment environment, FileChannel channel, int capacity) throws IOException {
         this.environment = environment;
         this.channel = channel;
         this.chunks = new Chunks(environment.instructionSizeShift());
-        this.mapped = channel.map(FileChannel.MapMode.READ_WRITE, 0, capacity);
+        this.encoder = new Encoder(channel.map(FileChannel.MapMode.READ_WRITE, 0, capacity), this::remap);
+        // A trial run, overwritten by the chunks, so a header that can't be written (a
+        // negative field, U+0000 in a string) is refused now, not when closing.
+        try {
+            chunks.prefix(environment, encoder);
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        } finally {
+            encoder.position(0);
+        }
     }
 
     /**
@@ -89,20 +103,33 @@ public final class RecordingWriter implements Closeable {
         }
     }
 
+    // The encoder's growth: a mapping of the same file, at least `needed` bytes and
+    // double the last. The old mapping is unmapped when collected.
+    private ByteBuffer remap(ByteBuffer current, long needed) throws IOException {
+        if (needed > MAX_CAPACITY) {
+            throw new IOException("the recording would pass " + MAX_CAPACITY + " bytes");
+        }
+        long capacity = Math.min(MAX_CAPACITY, Math.max(needed, 2L * current.capacity()));
+        return channel.map(FileChannel.MapMode.READ_WRITE, 0, capacity);
+    }
+
     /**
-     * Appends {@code window} as a chunk.
+     * Appends {@code window} as a chunk, encoded straight into the mapped file.
      *
      * @throws IllegalArgumentException if a counter offset isn't a multiple of the
      *     instruction size, or a string contains U+0000; nothing is written
-     * @throws IOException if the file couldn't grow, or the recording would pass 2 GiB
+     * @throws IOException if the file couldn't grow, or the recording would pass 2 GiB;
+     *     nothing is written
      */
     public synchronized void write(Window window) throws IOException {
         if (closed) {
             throw new IOException("the recording is closed");
         }
-        encoded.reset();
-        chunks.encode(window, encoded);
-        put(encoded.bytes(), encoded.size());
+        try {
+            chunks.encode(window, encoder);
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        }
     }
 
     /**
@@ -116,48 +143,31 @@ public final class RecordingWriter implements Closeable {
         }
         closed = true;
         try {
-            Encoder prefix = new Encoder();
-            chunks.prefix(environment, prefix);
-            int length = prefix.size();
-            ensure(length);
+            int end = encoder.position();
+            // Encoded after the chunks first, only to learn its length.
+            chunks.prefix(environment, encoder);
+            int length = encoder.position() - end;
             // Move the chunks up from the end, a block at a time, so nothing is overwritten
-            // before it has been moved.
-            byte[] block = new byte[MOVE_BLOCK];
-            for (int end = position; end > 0; ) {
-                int size = Math.min(MOVE_BLOCK, end);
-                int from = end - size;
+            // before it has been moved; the prefix encoded after them is overwritten.
+            ByteBuffer mapped = encoder.buffer();
+            byte[] block = new byte[Math.min(MOVE_BLOCK, Math.max(end, 1))];
+            for (int to = end; to > 0; ) {
+                int size = Math.min(block.length, to);
+                int from = to - size;
                 mapped.get(from, block, 0, size);
                 mapped.put(from + length, block, 0, size);
-                end = from;
+                to = from;
             }
-            mapped.put(0, prefix.bytes(), 0, length);
-            position += length;
-            mapped.force();
+            encoder.position(0);
+            chunks.prefix(environment, encoder);
+            ((MappedByteBuffer) encoder.buffer()).force();
             // Unmapped when collected; nothing reads past the end once truncated.
-            mapped = null;
-            channel.truncate(position);
+            channel.truncate(end + length);
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
         } finally {
             channel.close();
         }
-    }
-
-    private void put(byte[] bytes, int length) throws IOException {
-        ensure(length);
-        mapped.put(position, bytes, 0, length);
-        position += length;
-    }
-
-    // Grows the mapping to hold `length` more bytes.
-    private void ensure(int length) throws IOException {
-        long needed = (long) position + length;
-        if (needed <= mapped.capacity()) {
-            return;
-        }
-        if (needed > MAX_CAPACITY) {
-            throw new IOException("the recording would pass " + MAX_CAPACITY + " bytes");
-        }
-        long capacity = Math.min(MAX_CAPACITY, Math.max(needed, 2L * mapped.capacity()));
-        mapped = channel.map(FileChannel.MapMode.READ_WRITE, 0, capacity);
     }
 
     /** Writes {@code recording} to {@code file}, replacing it, through a mapping. */
@@ -178,12 +188,16 @@ public final class RecordingWriter implements Closeable {
      */
     public static void write(Recording recording, OutputStream out) throws IOException {
         Chunks chunks = new Chunks(recording.environment().instructionSizeShift());
-        Encoder body = new Encoder();
-        for (Window window : recording.windows()) {
-            chunks.encode(window, body);
+        Encoder body = Encoder.onHeap(1 << 16);
+        Encoder prefix = Encoder.onHeap(1 << 12);
+        try {
+            for (Window window : recording.windows()) {
+                chunks.encode(window, body);
+            }
+            chunks.prefix(recording.environment(), prefix);
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
         }
-        Encoder prefix = new Encoder();
-        chunks.prefix(recording.environment(), prefix);
         prefix.writeTo(out);
         body.writeTo(out);
         out.flush();
@@ -196,63 +210,83 @@ public final class RecordingWriter implements Closeable {
      */
     private static final class Chunks {
         private final int shift;
-        private final Map<String, Integer> dictionary = new LinkedHashMap<>();
+        private final Map<String, Integer> codes = new HashMap<>();
+        // The strings by code, so in code order.
+        private final List<String> strings = new ArrayList<>();
         private final Set<CompilationKey> codeWritten = new HashSet<>();
-        private final Encoder payload = new Encoder();
+        // What the window being encoded added, undone if it fails.
+        private final List<CompilationKey> codeAdded = new ArrayList<>();
+        private final CompilationKey probe = new CompilationKey(0, 0);
 
         Chunks(int shift) {
             this.shift = shift;
         }
 
-        // Appends one CHUNK section to `out`. Codes are assigned only once the whole chunk
-        // has encoded, so a window that fails leaves no trace.
+        // Appends one CHUNK section. A window that fails to encode leaves no trace: the
+        // position goes back to where it began, and its strings and code are forgotten.
         void encode(Window window, Encoder out) {
-            Map<String, Integer> codes = new LinkedHashMap<>(dictionary);
-            Set<CompilationKey> written = new HashSet<>(codeWritten);
-            payload.reset();
-            payload.writeUnsigned(window.startNanos(), "window start");
-            payload.writeUnsigned(window.endNanos(), "window end");
-            payload.writeVarint(window.compiled());
-            payload.writeVarint(window.interpreted());
-            payload.writeVarint(window.stub());
-            payload.writeVarint(window.nativeCode());
-            payload.writeVarint(window.unknown());
-            payload.writeVarint(window.methods().size());
-            for (MethodRecord method : window.methods()) {
-                writeMethod(method, codes, written);
+            int start = out.position();
+            int stringsBefore = strings.size();
+            codeAdded.clear();
+            try {
+                int lengthAt = out.beginSection(RecordingFormat.CHUNK);
+                out.writeUnsigned(window.startNanos(), "window start");
+                out.writeUnsigned(window.endNanos(), "window end");
+                out.writeVarint(window.compiled());
+                out.writeVarint(window.interpreted());
+                out.writeVarint(window.stub());
+                out.writeVarint(window.nativeCode());
+                out.writeVarint(window.unknown());
+                List<MethodRecord> methods = window.methods();
+                out.writeVarint(methods.size());
+                for (int i = 0; i < methods.size(); i++) {
+                    writeMethod(methods.get(i), out);
+                }
+                out.endSection(lengthAt);
+            } catch (RuntimeException e) {
+                out.position(start);
+                while (strings.size() > stringsBefore) {
+                    codes.remove(strings.remove(strings.size() - 1));
+                }
+                for (int i = 0; i < codeAdded.size(); i++) {
+                    codeWritten.remove(codeAdded.get(i));
+                }
+                throw e;
             }
-            dictionary.putAll(codes);
-            codeWritten.addAll(written);
-            section(RecordingFormat.CHUNK, payload, out);
         }
 
         void prefix(Environment environment, Encoder out) {
             out.writeBytes(RecordingFormat.MAGIC);
             out.writeVarint(RecordingFormat.MAJOR_VERSION);
             out.writeVarint(RecordingFormat.MINOR_VERSION);
-            payload.reset();
-            writeHeader(environment, payload);
-            section(RecordingFormat.HEADER, payload, out);
-            payload.reset();
-            payload.writeVarint(dictionary.size());
-            // The map iterates in insertion order, which is code order.
-            for (String string : dictionary.keySet()) {
-                payload.writeString(string);
+            int header = out.beginSection(RecordingFormat.HEADER);
+            writeHeader(environment, out);
+            out.endSection(header);
+            int dictionary = out.beginSection(RecordingFormat.DICTIONARY);
+            out.writeVarint(strings.size());
+            for (int i = 0; i < strings.size(); i++) {
+                out.writeString(strings.get(i));
             }
-            section(RecordingFormat.DICTIONARY, payload, out);
+            out.endSection(dictionary);
         }
 
         // Strings are written when closing, so they are checked here, while the window can
         // still be refused.
-        private static int code(Map<String, Integer> codes, String string) {
+        private int code(String string) {
+            Integer code = codes.get(string);
+            if (code != null) {
+                return code;
+            }
             if (string.indexOf('\0') >= 0) {
                 throw new IllegalArgumentException("strings can't contain U+0000: " + string.replace('\0', '?'));
             }
-            return codes.computeIfAbsent(string, unused -> codes.size());
+            int next = strings.size();
+            codes.put(string, next);
+            strings.add(string);
+            return next;
         }
 
-        private void writeMethod(MethodRecord method, Map<String, Integer> codes, Set<CompilationKey> written) {
-            Encoder out = payload;
+        private void writeMethod(MethodRecord method, Encoder out) {
             out.writeVarint(method.profileLength());
             out.writeVarint(method.codeBegin());
             out.writeVarint(method.count());
@@ -260,12 +294,22 @@ public final class RecordingWriter implements Closeable {
             out.writeVarint(method.headerOffset());
             out.writeVarint(method.codeSize());
             out.writeZigzag(method.compLevel());
-            out.writeVarint(code(codes, method.classSignature()));
-            out.writeVarint(code(codes, method.methodName()));
-            out.writeVarint(code(codes, method.methodSignature()));
+            out.writeVarint(code(method.classSignature()));
+            out.writeVarint(code(method.methodName()));
+            out.writeVarint(code(method.methodSignature()));
 
-            boolean writeCode = method.code() != null
-                    && written.add(new CompilationKey(method.codeBegin(), method.compileId()));
+            boolean writeCode = false;
+            if (method.code() != null) {
+                // Looked up with a reused key, so a key is only allocated for new code.
+                probe.codeBegin = method.codeBegin();
+                probe.compileId = method.compileId();
+                if (!codeWritten.contains(probe)) {
+                    CompilationKey key = new CompilationKey(method.codeBegin(), method.compileId());
+                    codeWritten.add(key);
+                    codeAdded.add(key);
+                    writeCode = true;
+                }
+            }
             int flags = (method.missingCounts() ? RecordingFormat.MISSING_COUNTS : 0)
                     | (writeCode ? RecordingFormat.CODE_FOLLOWS : 0);
             out.writeVarint(flags);
@@ -290,12 +334,6 @@ public final class RecordingWriter implements Closeable {
         }
     }
 
-    private static void section(int type, Encoder payload, Encoder out) {
-        out.writeByte(type);
-        out.writeVarint(payload.size());
-        out.writeBytes(payload.bytes(), 0, payload.size());
-    }
-
     private static void writeHeader(Environment environment, Encoder out) {
         out.writeUnsigned(environment.createdNanos(), "created");
         out.writeString(environment.osName());
@@ -311,11 +349,32 @@ public final class RecordingWriter implements Closeable {
         out.writeUnsigned(environment.maxHeap(), "max heap");
         out.writeVarint(environment.instructionSizeShift());
         out.writeVarint(environment.flags().size());
-        for (Environment.VmFlag flag : environment.flags()) {
-            out.writeString(flag.name());
-            out.writeString(flag.value());
+        List<Environment.VmFlag> flags = environment.flags();
+        for (int i = 0; i < flags.size(); i++) {
+            out.writeString(flags.get(i).name());
+            out.writeString(flags.get(i).value());
         }
     }
 
-    private record CompilationKey(long codeBegin, int compileId) {}
+    // A compilation: its code's address and compile id. Mutable only so a lookup can reuse
+    // one; a key in a set is never changed.
+    private static final class CompilationKey {
+        long codeBegin;
+        int compileId;
+
+        CompilationKey(long codeBegin, int compileId) {
+            this.codeBegin = codeBegin;
+            this.compileId = compileId;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof CompilationKey that && codeBegin == that.codeBegin && compileId == that.compileId;
+        }
+
+        @Override
+        public int hashCode() {
+            return Long.hashCode(codeBegin) * 31 + compileId;
+        }
+    }
 }

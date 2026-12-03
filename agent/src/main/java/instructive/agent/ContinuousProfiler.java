@@ -60,7 +60,7 @@ public final class ContinuousProfiler {
     /**
      * Starts sampling and resets the counts every {@code resetPeriod}, the first time one
      * period from now, and records each epoch (the window between two resets) to a file of
-     * its own, in the format of {@code REPORT_FORMAT.md}: {@link #epochFile} of
+     * its own, in the format of {@code recording/FORMAT.md}: {@link #epochFile} of
      * {@code recording} and the epoch's number, counting from 0, so {@code profile.rec}
      * becomes {@code profile-0.rec}, {@code profile-1.rec}... Before each reset a
      * {@link Recorder} writes the window's sampled methods into the epoch's memory-mapped

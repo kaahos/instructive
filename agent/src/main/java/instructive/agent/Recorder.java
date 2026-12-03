@@ -25,7 +25,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Records the {@link Sampler}'s windows to a file in the format of {@code REPORT_FORMAT.md}:
+ * Records the {@link Sampler}'s windows to a file in the format of {@code recording/FORMAT.md}:
  * call {@link #capture()} at the end of each window, just before
  * {@link Sampler#resetCounts()}, and {@link #close()} when done.
  * {@link ContinuousProfiler#start(java.time.Duration, Path)} does both.

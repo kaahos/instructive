@@ -65,7 +65,7 @@ class RecordingTest {
         assertEquals(recording, read(write(recording)));
     }
 
-    // The worked example in REPORT_FORMAT.md: PCs at +0x40, +0x44, +0x4c and +0x1a0.
+    // The worked example in recording/FORMAT.md: PCs at +0x40, +0x44, +0x4c and +0x1a0.
     @Test
     void writesCounterOffsetsAsInstructionDeltas() throws IOException {
         int[] offsets = {0x40, 0x44, 0x4c, 0x1a0};
@@ -95,12 +95,13 @@ class RecordingTest {
         assertEquals(RecordingFormat.MAJOR_VERSION, bytes[8]);
         assertEquals(RecordingFormat.MINOR_VERSION, bytes[9]);
         assertEquals(RecordingFormat.HEADER, bytes[10]);
-        // The dictionary: 3 strings, the class signature first.
-        byte[] dictionary = {RecordingFormat.DICTIONARY, 28, 3};
+        // The dictionary: its length, 28, as a varint padded to 5 bytes, then 3 strings, the
+        // class signature first.
+        byte[] dictionary = {RecordingFormat.DICTIONARY, (byte) (28 | 0x80), (byte) 0x80, (byte) 0x80, (byte) 0x80, 0, 3};
         int at = indexOf(bytes, dictionary);
         assertTrue(at > 10, "dictionary after the header");
-        assertEquals("Lcom/example/Vec;", new String(bytes, at + 3, 17, StandardCharsets.UTF_8));
-        assertEquals(RecordingFormat.CHUNK, bytes[at + 2 + 28]);
+        assertEquals("Lcom/example/Vec;", new String(bytes, at + 7, 17, StandardCharsets.UTF_8));
+        assertEquals(RecordingFormat.CHUNK, bytes[at + 6 + 28]);
     }
 
     @Test
@@ -250,12 +251,72 @@ class RecordingTest {
 
     @Test
     void zigzagsSignedFields() {
-        Encoder encoder = new Encoder();
+        Encoder encoder = Encoder.onHeap(1);
         encoder.writeZigzag(-1);
         encoder.writeZigzag(1);
         encoder.writeZigzag(Integer.MIN_VALUE);
         assertArrayEquals(new byte[] {1, 2, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x0f},
-                Arrays.copyOf(encoder.bytes(), encoder.size()));
+                encoder.toByteArray());
+    }
+
+    @Test
+    void encodesStringsAsStringGetBytesDoes() {
+        // ASCII, 2- and 3-byte characters, a pair, and lone surrogates (both become '?').
+        for (String string : List.of("", "Ljava/lang/String;", "été", "日本", "😀x", "a\uD800b", "\uDC00", "x\uD83D")) {
+            Encoder encoder = Encoder.onHeap(1);
+            encoder.writeString(string);
+            byte[] expected = Arrays.copyOf(string.getBytes(StandardCharsets.UTF_8), string.getBytes(StandardCharsets.UTF_8).length + 1);
+            assertArrayEquals(expected, encoder.toByteArray(), string);
+        }
+        Encoder encoder = Encoder.onHeap(16);
+        assertThrows(IllegalArgumentException.class, () -> encoder.writeString("a\0b"));
+        assertEquals(0, encoder.position());
+    }
+
+    @Test
+    void padsSectionLengthsToFiveBytes() throws IOException {
+        Encoder encoder = Encoder.onHeap(4);
+        int lengthAt = encoder.beginSection(0x80);
+        encoder.writeBytes(new byte[300]);
+        encoder.endSection(lengthAt);
+        byte[] bytes = encoder.toByteArray();
+        // 300 = 0b10_0101100: 0xac, then 0x02, padded with continuation bits.
+        assertArrayEquals(new byte[] {(byte) 0x80, (byte) 0xac, (byte) 0x82, (byte) 0x80, (byte) 0x80, 0},
+                Arrays.copyOf(bytes, 6));
+        assertEquals(306, bytes.length);
+    }
+
+    @Test
+    void writingWindowsIntoTheMappingAllocatesLittle(@TempDir Path directory) throws IOException {
+        com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        MethodRecord[] methods = new MethodRecord[50];
+        for (int i = 0; i < methods.length; i++) {
+            int[] offsets = new int[40];
+            int[] counts = new int[40];
+            for (int j = 0; j < offsets.length; j++) {
+                offsets[j] = 4 * (3 * j + i);
+                counts[j] = 1000 + j;
+            }
+            methods[i] = method("m" + i, 0x10_0000L * i, i, offsets, counts, code(0x1c0, i));
+        }
+        Window window = new Window(1, 2, 3, 4, 5, 6, 7, List.of(methods));
+        int windows = 2_000;
+        try (RecordingWriter writer = RecordingWriter.open(directory.resolve("allocation.rec"), environment(2))) {
+            // The first writes intern the strings and remember the code; then nothing is new.
+            for (int i = 0; i < 200; i++) {
+                writer.write(window);
+            }
+            long before = threads.getCurrentThreadAllocatedBytes();
+            for (int i = 0; i < windows; i++) {
+                writer.write(window);
+            }
+            long perWindow = (threads.getCurrentThreadAllocatedBytes() - before) / windows;
+            // Each window is about 9 KiB of encoded bytes, all of it written straight into the
+            // mapping: measured 0 bytes allocated per window, the bound leaving room for an
+            // occasional bigger mapping.
+            assertTrue(perWindow < 64, () -> perWindow + " bytes allocated per window");
+        }
     }
 
     // The start of the last section, the chunk, found by walking the sections.

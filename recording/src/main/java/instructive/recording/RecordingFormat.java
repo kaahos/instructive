@@ -2,7 +2,7 @@ package instructive.recording;
 
 import java.nio.charset.StandardCharsets;
 
-/** Constants of the recording format, specified in {@code REPORT_FORMAT.md}. */
+/** Constants of the recording format, specified in {@code recording/FORMAT.md}. */
 public final class RecordingFormat {
     /** The 8 bytes every recording starts with. */
     static final byte[] MAGIC = "INSTRUCT".getBytes(StandardCharsets.US_ASCII);
