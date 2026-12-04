@@ -23,6 +23,10 @@ import java.util.regex.Pattern;
  * element; a RIP-relative one is a constant. A two-operand instruction's destination is
  * also its first source, and an integer operation on memory
  * ({@code add dword ptr [rcx + 4*rdi + 0x10], edx}) is an {@link Update} of the element.
+ * Memory addressed from {@code rsp} is a {@link StackSlot}: a {@code mov} to it spills a
+ * register, a {@code mov} from it, or an operation reading it, reloads one. Reductions
+ * are {@code add}, {@code and}, {@code or}, {@code xor} and two-operand {@code imul} of 32
+ * bits or less, of two general registers or a register and memory.
  *
  * <p>A loop is vectorised if an instruction uses a {@code ymm} or {@code zmm} register,
  * accesses a whole vector in memory ({@code xmmword ptr}...), or is a packed operation on
@@ -50,6 +54,7 @@ public final class X86VectorisationModel implements VectorisationModel {
             "add", "sub", "and", "or", "xor", "neg", "not", "shl", "sal", "shr", "sar", "inc", "dec");
     // Computing instructions that only write their destination.
     private static final Pattern WRITE_ONLY = Pattern.compile("lea|movzx|movsx|movsxd|v.*|andn|v?cvt.*");
+    private static final Set<String> REDUCTIONS = Set.of("add", "and", "or", "xor", "imul");
     private static final Set<String> ZEROING = Set.of(
             "pxor", "xorps", "xorpd", "vpxor", "vpxord", "vpxorq", "vxorps", "vxorpd");
 
@@ -76,6 +81,9 @@ public final class X86VectorisationModel implements VectorisationModel {
             if (X86RegisterModel.isMemory(first) && STORE_MOVES.contains(mnemonic)) {
                 Optional<Operand> to = memory(first, mnemonic);
                 String register = X86RegisterModel.canonical(second);
+                if (to.isPresent() && to.get() instanceof StackSlot slot && register != null) {
+                    return Optional.of(new Spill(register, slot));
+                }
                 return to.isPresent() && to.get() instanceof Memory memory && register != null
                         ? Optional.of(new Store(register, memory)) : Optional.empty();
             }
@@ -83,6 +91,9 @@ public final class X86VectorisationModel implements VectorisationModel {
                 Optional<Operand> from = memory(second, mnemonic);
                 if (from.isPresent() && from.get() instanceof Memory memory) {
                     return Optional.of(new Load(memory));
+                }
+                if (from.isPresent() && from.get() instanceof StackSlot slot) {
+                    return Optional.of(new Reload(slot));
                 }
                 // A constant, loaded each iteration.
                 return from.map(constant -> new Compute(((Constant) constant).shape(), List.of()));
@@ -177,6 +188,29 @@ public final class X86VectorisationModel implements VectorisationModel {
     }
 
     @Override
+    public Optional<String> reduction(Instruction instruction) {
+        String mnemonic = instruction.mnemonic();
+        List<String> operands = X86RegisterModel.split(instruction.operands());
+        if (!REDUCTIONS.contains(mnemonic) || operands.size() != 2 || !instruction.isDecoded()) {
+            return Optional.empty();
+        }
+        String first = operands.get(0);
+        String second = operands.get(1);
+        String register = X86RegisterModel.canonical(first);
+        if (register == null || first.startsWith("xmm") || first.equals(second)) {
+            return Optional.empty();
+        }
+        String width = width(first);
+        if (mnemonic.equals("imul") && width.equals("q")) {
+            return Optional.empty();
+        }
+        boolean source = X86RegisterModel.isMemory(second)
+                ? memory(second, "").filter(operand -> !(operand instanceof Constant)).isPresent()
+                : X86RegisterModel.canonical(second) != null && !second.startsWith("xmm") && width(second).equals(width);
+        return source ? Optional.of(mnemonic + " " + width) : Optional.empty();
+    }
+
+    @Override
     public boolean isVector(Instruction instruction) {
         String operands = instruction.operands();
         if (WIDE.matcher(operands).find()) {
@@ -218,6 +252,7 @@ public final class X86VectorisationModel implements VectorisationModel {
             return Optional.of(new Constant("constant " + shape + " [" + address + "]"));
         }
         // "r11 + 8*r14 + 0x10": the displacement is the term that isn't a register.
+        boolean stack = address.startsWith("rsp");
         long displacement = 0;
         String[] terms = address.split(" ");
         for (int i = 0; i < terms.length; i++) {
@@ -226,7 +261,7 @@ public final class X86VectorisationModel implements VectorisationModel {
                 displacement = i > 0 && terms[i - 1].equals("-") ? -value : value;
             }
         }
-        return Optional.of(new Memory(size, displacement, shape));
+        return Optional.of(stack ? new StackSlot(size, displacement) : new Memory(size, displacement, shape));
     }
 
     // A register's width, as a letter: q, d, w, b for general registers, x for xmm.

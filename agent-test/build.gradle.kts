@@ -22,6 +22,14 @@ dependencies {
 
 // Every test JVM runs with the agent, and the compile commands the tests rely on.
 tasks.withType<Test>().configureEach {
+    // -Pinstructive.listing=true: StringSumTest prints the listing of each method it analyses.
+    providers.gradleProperty("instructive.listing").orNull?.let { systemProperty("instructive.listing", it) }
+    // -Pinstructive.tsv: StringSumTest writes each method it analyses as an analyse test
+    // listing, with the test results (so the container script's report copy includes them).
+    if (providers.gradleProperty("instructive.tsv").isPresent) {
+        val listings = reports.junitXml.outputLocation.dir("listings")
+        jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dinstructive.tsv=${listings.get().asFile.absolutePath}") })
+    }
     // The agent's native unit tests run wherever its integration tests do, CI included.
     dependsOn(":agent:nativeTest")
     inputs.files(agentJar)

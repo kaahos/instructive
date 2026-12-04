@@ -17,9 +17,12 @@ import java.util.regex.Pattern;
  * <p>Operations with an Advanced SIMD equivalent: floating-point arithmetic and
  * conversions, and integer add, subtract, logic, shifts and extensions on any width.
  * Multiplies only on 32-bit registers: Advanced SIMD has no 64-bit multiply. Loads and
- * stores are the single-register forms with an immediate offset, or none. A loop is
- * vectorised if it has an instruction the disassembler classifies as SIMD, or loads or
- * stores a whole vector register.
+ * stores are the single-register forms with an immediate offset, or none; addressed from
+ * {@code sp}, they reload and spill registers. {@code ldp} of two registers with an
+ * immediate offset is a {@link LoadPair}. Reductions are {@code add}, {@code and},
+ * {@code orr}, {@code eor} and 32-bit {@code mul} of two registers of one width, with no
+ * shift or extension. A loop is vectorised if it has an instruction the disassembler
+ * classifies as SIMD, or loads or stores a whole vector register.
  */
 public final class Aarch64VectorisationModel implements VectorisationModel {
 
@@ -34,17 +37,26 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
     private static final Set<String> LOADS = Set.of(
             "ldr", "ldur", "ldrb", "ldurb", "ldrh", "ldurh", "ldrsb", "ldursb", "ldrsh", "ldursh", "ldrsw", "ldursw");
     private static final Set<String> STORES = Set.of("str", "stur", "strb", "sturb", "strh", "sturh");
+    private static final Set<String> REDUCTIONS = Set.of("add", "and", "orr", "eor");
+    // "ldp w12, w11, [x1, #0x10]": two registers of one kind, an immediate offset, no writeback.
+    private static final Pattern LOAD_PAIR = Pattern.compile(
+            "([wxsd])(\\d+), \\1(\\d+), \\[([wx]\\d+)(?:, #(-?0x[0-9a-f]+|-?\\d+))?\\]");
 
     private static final Set<InstructionKind> LOAD_OR_STORE = Set.of(InstructionKind.LOAD, InstructionKind.STORE);
 
     private static final Pattern REGISTER = Pattern.compile("\\b(?:[wxbhsdq]\\d+|[wx]zr|sp)\\b");
-    // A memory operand with an immediate offset, or none: "[x11, #0x28]", "[x11]".
-    private static final Pattern ADDRESS = Pattern.compile("\\[[wx]\\d+(?:, #(-?0x[0-9a-f]+|-?\\d+))?\\]$");
+    // A memory operand with an immediate offset, or none: "[x11, #0x28]", "[x11]", "[sp, #0x8]".
+    private static final Pattern ADDRESS = Pattern.compile("\\[([wx]\\d+|sp)(?:, #(-?0x[0-9a-f]+|-?\\d+))?\\]$");
+    // Two registers combined into a third, all of one width: "add w13, w0, w12".
+    private static final Pattern THREE_REGISTERS = Pattern.compile("([wx])\\d+, \\1\\d+, \\1\\d+");
 
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
         String operands = instruction.operands();
+        if (mnemonic.equals("ldp")) {
+            return loadPair(operands);
+        }
         if (LOADS.contains(mnemonic) || STORES.contains(mnemonic)) {
             Matcher address = ADDRESS.matcher(operands);
             int size = elementSize(instruction);
@@ -52,9 +64,16 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
             if (!address.find() || size == 0 || size == 16 || registers.isEmpty()) {
                 return Optional.empty();
             }
-            long displacement = address.group(1) == null ? 0 : Long.decode(address.group(1));
-            Memory memory = new Memory(size, displacement, mnemonic + " " + operands.charAt(0));
+            long displacement = address.group(2) == null ? 0 : Long.decode(address.group(2));
             String data = registers.get(0);
+            if (address.group(1).equals("sp")) {
+                StackSlot slot = new StackSlot(size, displacement);
+                if (LOADS.contains(mnemonic)) {
+                    return Optional.of(new Reload(slot));
+                }
+                return data.endsWith("zr") ? Optional.empty() : Optional.of(new Spill(canonical(data), slot));
+            }
+            Memory memory = new Memory(size, displacement, mnemonic + " " + operands.charAt(0));
             if (LOADS.contains(mnemonic)) {
                 return Optional.of(new Load(memory));
             }
@@ -92,6 +111,31 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
         }
         matcher.appendTail(shape);
         return Optional.of(new Compute(shape.toString(), sources));
+    }
+
+    // Two adjacent elements loaded by "ldp", each as a single "ldr" of its register would load it.
+    private static Optional<Operation> loadPair(String operands) {
+        Matcher pair = LOAD_PAIR.matcher(operands);
+        if (!pair.matches()) {
+            return Optional.empty();
+        }
+        String kind = pair.group(1);
+        int size = kind.equals("w") || kind.equals("s") ? 4 : 8;
+        long displacement = pair.group(5) == null ? 0 : Long.decode(pair.group(5));
+        String shape = "ldr " + kind;
+        return Optional.of(new LoadPair(canonical(kind + pair.group(2)), new Memory(size, displacement, shape),
+                canonical(kind + pair.group(3)), new Memory(size, displacement + size, shape)));
+    }
+
+    @Override
+    public Optional<String> reduction(Instruction instruction) {
+        String mnemonic = instruction.mnemonic();
+        String operands = instruction.operands();
+        boolean associative = REDUCTIONS.contains(mnemonic) || (mnemonic.equals("mul") && operands.startsWith("w"));
+        if (!associative || !THREE_REGISTERS.matcher(operands).matches() || operands.contains("zr")) {
+            return Optional.empty();
+        }
+        return Optional.of(mnemonic + " " + operands.charAt(0));
     }
 
     @Override

@@ -9,15 +9,17 @@ import java.util.Optional;
 
 /**
  * What one architecture's instructions do to scalar data, as {@link MissedVectorisationRule}
- * needs to know it: which instructions are plain loads and stores of one element, which
- * move a value between registers, and which compute with an operation that has a vector
- * equivalent. Registers are named canonically, as the architecture's
+ * and {@link MissedReductionVectorisationRule} need to know it: which instructions are
+ * plain loads and stores of one element, which spill a register to the stack and reload
+ * it, which move a value between registers, which compute with an operation that has a
+ * vector equivalent, and which of those combine values associatively, as a reduction
+ * does. Registers are named canonically, as the architecture's
  * {@link instructive.parse.RegisterModel} names them.
  */
 public interface VectorisationModel {
 
     /** An operand an operation reads. */
-    sealed interface Operand permits Register, Memory, Constant {}
+    sealed interface Operand permits Register, Memory, Constant, StackSlot {}
 
     /** A register, by canonical name. */
     record Register(String name) implements Operand {}
@@ -35,11 +37,31 @@ public interface VectorisationModel {
     /** A value that doesn't change from one iteration to the next, such as a constant in memory. */
     record Constant(String shape) implements Operand {}
 
+    /**
+     * A slot in the method's stack frame, where the register allocator spills a value it
+     * has no register for and reloads it from: not an element of any array.
+     *
+     * @param size   the value's size in bytes
+     * @param offset its offset from the stack pointer
+     */
+    record StackSlot(int size, long offset) implements Operand {}
+
     /** What an instruction does to scalar data. */
-    sealed interface Operation permits Load, Store, Update, Move, Compute {}
+    sealed interface Operation permits Load, LoadPair, Store, Update, Move, Compute, Spill, Reload {}
 
     /** Loads one element into a register. */
     record Load(Memory from) implements Operation {}
+
+    /**
+     * Loads two adjacent elements into two registers, as AArch64's {@code ldp} does: the
+     * same as two {@link Load}s, so each element's shape is a single load's.
+     *
+     * @param first      the register the first element goes to, by canonical name
+     * @param firstFrom  the first element
+     * @param second     the register the second goes to
+     * @param secondFrom the second element, the one after the first
+     */
+    record LoadPair(String first, Memory firstFrom, String second, Memory secondFrom) implements Operation {}
 
     /**
      * Stores one register's value as one element.
@@ -59,6 +81,16 @@ public interface VectorisationModel {
 
     /** Copies a register's value to another register unchanged. */
     record Move(String source) implements Operation {}
+
+    /**
+     * Stores a register's value to a stack slot, to reload it later.
+     *
+     * @param register the register spilled, by canonical name
+     */
+    record Spill(String register, StackSlot to) implements Operation {}
+
+    /** Loads a value spilled to a stack slot back into a register. */
+    record Reload(StackSlot from) implements Operation {}
 
     /**
      * Computes a value with an operation that has a vector equivalent.
@@ -83,6 +115,16 @@ public interface VectorisationModel {
 
     /** Whether {@code instruction} operates on vectors: the loop it is in has been vectorised. */
     boolean isVector(Instruction instruction);
+
+    /**
+     * The operation, if {@code instruction} combines two integer values with an operation
+     * that is associative and commutative and has a vector equivalent, so a chain of them
+     * can be reordered into vector lanes: integer add, and, or, exclusive or, and 32-bit
+     * multiply. The result names the operation and its width (e.g. {@code add w}), the
+     * same for every instruction applying the same operation; empty for anything else,
+     * including floating-point arithmetic, which reordering would round differently.
+     */
+    Optional<String> reduction(Instruction instruction);
 
     /** The model for an {@code os.arch} value, if there is one. */
     static Optional<VectorisationModel> forArchitecture(String arch) {

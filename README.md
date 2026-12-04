@@ -156,6 +156,7 @@ model and the samples per instruction, and returns its findings hottest first.
 | `UnpredictableBranchRule` | hot loops branching on the data they load, whose samples land where mispredicted branches' would | [Finding unpredictable branches](#finding-unpredictable-branches) |
 | `MegamorphicCallRule` | virtual and interface calls dispatching through a vtable or itable stub, whose cost the agent attributes to the call | [Finding megamorphic calls](#finding-megamorphic-calls) |
 | `MissedVectorisationRule` | unrolled loops whose copies do the same scalar operations on adjacent elements, which C2 didn't vectorise, often because two arrays might overlap | [Finding missed vectorisation](#finding-missed-vectorisation) |
+| `MissedReductionVectorisationRule` | unrolled loops that combine adjacent elements into one accumulator with scalar instructions, a sum or other reduction C2 left scalar | [Finding missed vectorisation in reductions](#finding-missed-vectorisation-in-reductions) |
 | `FetchInLoopRule` | hot loops that execute atomic updates, fences, or acquire loads and release stores on every iteration, as `Atomic*`, `LongAdder` and volatile fields compile to | [Finding atomics in hot loops](#finding-atomics-in-hot-loops) |
 | `AllocationInLoopRule` | hot loops that allocate from the TLAB: autoboxing, and objects and arrays created per element, that escape analysis didn't remove | [Finding allocation in hot loops](#finding-allocation-in-hot-loops) |
 | `CardMarkRule` | hot loops storing references with the Serial and Parallel collectors' card-marking barrier, unconditional or with `-XX:+UseCondCardMark` | [Finding card-marking store barriers](#finding-card-marking-store-barriers) |
@@ -1558,6 +1559,132 @@ On x86 (`new MissedVectorisationRule(new X86VectorisationModel())` with an
 The fix is usually to give C2 code it can compare: index both arrays from zero (copy a
 slice, or pass the arrays without offsets where the offsets are always zero), or write
 the kernel with the Vector API.
+
+## Finding missed vectorisation in reductions
+
+A reduction combines a loop's elements into one value: a sum, a product, a bitwise and,
+or or exclusive or. Each step needs the result of the step before, so a scalar loop runs
+at the latency of its operation, one element per add however wide the core is. Integer
+addition is associative and commutative, so the elements could be added in vector lanes,
+four or more at a time, and the lanes added together once after the loop. C2 unrolls such
+a loop, but often leaves it scalar: the unrolled copies still add into one register, one
+after another. `MissedVectorisationRule` can't see this, because it starts from stores,
+and a reduction stores nothing until the loop ends.
+
+### Summing a string's chars
+
+```java
+public int testString() {
+    String sequence = this.string;
+    int sum = 0;
+    for (int i = 0, j = sequence.length(); i < j; ++i) {
+        sum += sequence.charAt(i);
+    }
+    return sum;
+}
+```
+
+Over 65,536 Latin-1 chars, C2 on JDK 25 (Linux, AArch64) unrolls the loop 16 times: 16
+byte loads (`ldrb`) of adjacent chars, and 16 adds, each into the result of the one
+before:
+
+```
+  bytes          count  offset  instruction
+  22 c2 30 8b           +0x0c0  add x2, x17, w16, sxtw
+  4a 40 40 39           +0x0c4  ldrb w10, [x2, #0x10]
+  4c 44 40 39           +0x0c8  ldrb w12, [x2, #0x11]
+  0a 00 0a 0b           +0x0cc  add w10, w0, w10
+  4d 48 40 39        1  +0x0d0  ldrb w13, [x2, #0x12]
+  4a 01 0c 0b           +0x0d4  add w10, w10, w12
+  4c 4c 40 39           +0x0d8  ldrb w12, [x2, #0x13]
+  4a 01 0d 0b           +0x0dc  add w10, w10, w13
+  ...
+  4c 5c 40 39        6  +0x0f8  ldrb w12, [x2, #0x17]
+  4b 01 0d 0b           +0x0fc  add w11, w10, w13
+  ...
+  4a 78 40 39        1  +0x130  ldrb w10, [x2, #0x1e]
+  ad 01 0b 0b           +0x134  add w13, w13, w11
+  4c 7c 40 39       91  +0x138  ldrb w12, [x2, #0x1f]
+  aa 01 0a 0b           +0x13c  add w10, w13, w10
+  10 42 00 11           +0x140  add w16, w16, #0x10
+  40 01 0c 0b           +0x144  add w0, w10, w12
+  1f 02 03 6b           +0x148  cmp w16, w3
+  ab fb ff 54           +0x14c  b.lt <+0xc0>
+```
+
+The sum is carried in `w0` from one iteration to the next, through 16 dependent adds;
+the loads don't depend on each other. 91 of the method's 99 samples land on the last
+load, where the core waits for the chain (`LongDependencyChainRule` reports it as a
+recurrence). On x86-64 (JDK 25, Linux) the loop is the same, with `movzx` loads and
+`add eax, ...`, but C2 runs out of registers and spills three of the loaded bytes to the
+stack, adding them from there (`add eax, dword ptr [rsp + 0x8]`).
+
+This shape depends on what else the JVM has done. `String.charAt` tests whether the
+string is Latin-1 or UTF-16, and C2 compiles that test from a profile shared by every
+caller. If the UTF-16 branch has been taken, even rarely, C2 keeps it as a call to
+`StringUTF16.charAt` ("low call site frequency"), and a call in the loop stops it being
+unrolled at all: then [`NotUnrolledLoopRule`](#finding-loops-that-arent-unrolled) reports
+it instead. `StringBuilder.charAt` reads a UTF-16 char with an intrinsic from JDK 21, so
+there the loop stays free of calls: C2 tests the coder once before the loop and unrolls
+a copy for each, both reductions.
+
+How much a vector reduction gains, measured on an Apple M2 with JDK 25 (65,536 elements,
+best of 30 rounds): summing an `int[]` the way C2 does, 0.305 ns/element; with the Vector
+API (`IntVector.SPECIES_PREFERRED`, 4 lanes, one vector accumulator reduced after the
+loop), 0.150. Splitting the scalar sum into 4 accumulators by hand gained less, 0.274
+(and 2 accumulators were slower, 0.482, for the string): the gain comes from vector lanes,
+not from shorter chains alone.
+
+### The rule
+
+`MissedReductionVectorisationRule` starts from the values carried round a loop
+(`DependencyGraph.recurrences()`) instead of from stores. In each innermost loop with at
+least 10% of the method's samples and no vector instructions, a recurrence is a reduction
+when its cycle through one iteration is a chain of one associative, commutative integer
+operation (`add`, `and`, `orr`/`or`, `eor`/`xor`, 32-bit `mul`/`imul`), at least two of
+them, with only register moves between them, each combining the accumulator so far with
+one other operand. Each of those operands is an element, and its expression is built as
+`MissedVectorisationRule` builds a stored value's, down to loads, through moves and
+through spills to the stack and the reloads of them. The elements are lanes of one
+vector reduction when:
+
+- their expressions have the same shape, immediates included, and each loads something;
+- they load adjacent elements: sorted by address, each load is the element after the
+  same load of the lane before (an AArch64 `ldp` loads two lanes' elements at once);
+- they share no instructions and don't use each other's values;
+- the chain is the accumulator's only path: each step's accumulator comes only from the
+  step before. A sum on one branch of an `if` or a `switch` may skip steps, and a prefix
+  sum, whose partial sums are stored, is a scan.
+
+So it doesn't report a floating-point sum, which C2 keeps in order because reordering
+changes its rounding; a hash such as `h = 31 * h + a[i]`, whose steps are a multiply and
+an add; a loop that wasn't unrolled, whose chain has one step; or a 64-bit product, which
+has no vector multiply on Advanced SIMD (or on x86 without AVX-512).
+
+It takes the same `VectorisationModel` as `MissedVectorisationRule`. For the profile
+above:
+
+```java
+List<MissedReductionVectorisation> findings = new MissedReductionVectorisationRule(new Aarch64VectorisationModel())
+        .apply(code, new Aarch64RegisterModel(), i -> profile.count((int) (i.address() - profile.address())));
+MissedReductionVectorisation found = findings.get(0);
+found.operation();          // "add w"
+found.carriedRegister();    // "x0"
+found.lanes();              // 16
+found.elementSize();        // 1
+found.reductions();         // the 16 adds, in the order of the chain
+found.elements();           // each lane's ldrb, in the order of the chars
+found.elementOperations();  // empty: the chars are added as loaded
+found.samples();            // 99, all of the method's
+```
+
+On x86 the same loop gives `add d`, carried in `rax`, 16 lanes of 1 byte, three of them
+each a `movzx` and its spill (the `add` reading the stack slot is the chain's). Where the elements are loaded by the adds
+themselves (`add eax, dword ptr [rsi + 4*rcx + 0x10]`, as C2 sums an `int[]` on x86),
+each lane's `elements()` list is empty.
+
+The fix is to vectorise the reduction by hand where it is hot: with the Vector API,
+accumulate a vector of lanes and reduce it once after the loop (`reduceLanes`).
 
 ## Finding atomics in hot loops
 

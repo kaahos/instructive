@@ -1,13 +1,7 @@
 package instructive.analyse;
 
-import instructive.analyse.VectorisationModel.Compute;
-import instructive.analyse.VectorisationModel.Constant;
-import instructive.analyse.VectorisationModel.Load;
 import instructive.analyse.VectorisationModel.Memory;
-import instructive.analyse.VectorisationModel.Move;
-import instructive.analyse.VectorisationModel.Operand;
 import instructive.analyse.VectorisationModel.Operation;
-import instructive.analyse.VectorisationModel.Register;
 import instructive.analyse.VectorisationModel.Store;
 import instructive.analyse.VectorisationModel.Update;
 import instructive.parse.Instruction;
@@ -166,7 +160,7 @@ public final class MissedVectorisationRule {
     // value computed in the loop from loads by vectorisable operations.
     private Expression expression(DependencyGraph graph, BitSet body, int i) {
         Optional<Operation> operation = model.describe(graph.instruction(i));
-        Builder builder = new Builder(graph, body);
+        ExpressionBuilder builder = new ExpressionBuilder(model, graph, body);
         builder.nodes.set(i);
         Memory to;
         String value;
@@ -185,89 +179,6 @@ public final class MissedVectorisationRule {
         }
         String shape = to.shape() + " (" + value + ")";
         return new Expression(i, to, shape, builder.nodes, builder.loads, builder.operations);
-    }
-
-    private final class Builder {
-        final DependencyGraph graph;
-        final BitSet body;
-        final BitSet nodes = new BitSet();
-        final List<Memory> loads = new ArrayList<>();
-        final BitSet operations = new BitSet();
-        boolean failed;
-
-        Builder(DependencyGraph graph, BitSet body) {
-            this.graph = graph;
-            this.body = body;
-        }
-
-        // The shape of the value of `register` as instruction `user` reads it.
-        String shape(int user, String register) {
-            int writer = writer(user, register);
-            if (writer == -1) {
-                return "invariant " + register;
-            }
-            Optional<Operation> described = writer < 0 ? Optional.empty() : model.describe(graph.instruction(writer));
-            if (described.isEmpty()) {
-                failed = true;
-                return "?";
-            }
-            nodes.set(writer);
-            Operation operation = described.get();
-            if (operation instanceof Load load) {
-                loads.add(load.from());
-                return load.from().shape();
-            }
-            if (operation instanceof Move move) {
-                return shape(writer, move.source());
-            }
-            if (operation instanceof Compute compute) {
-                return compute(writer, compute);
-            }
-            failed = true;
-            return "?";
-        }
-
-        // The shape of the value instruction `i` computes with `compute`.
-        String compute(int i, Compute compute) {
-            operations.set(i);
-            StringBuilder shape = new StringBuilder(compute.shape()).append(" (");
-            for (int source = 0; source < compute.sources().size(); source++) {
-                shape.append(source == 0 ? "" : ", ").append(shape(i, compute.sources().get(source)));
-            }
-            return shape.append(')').toString();
-        }
-
-        private String shape(int user, Operand operand) {
-            if (operand instanceof Register source) {
-                return "(" + shape(user, source.name()) + ")";
-            }
-            if (operand instanceof Memory memory) {
-                loads.add(memory);
-                return memory.shape();
-            }
-            return ((Constant) operand).shape();
-        }
-
-        // The one instruction in the loop that `register`'s value at `user` comes from
-        // within the iteration; -1 if it comes from outside the loop, -2 if from more than
-        // one instruction or from the previous iteration.
-        int writer(int user, String register) {
-            int found = -1;
-            for (int writer : graph.dependencies(user)) {
-                if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
-                    if (found != -1) {
-                        return -2;
-                    }
-                    found = writer;
-                }
-            }
-            for (int writer : graph.loopCarriedDependencies(user)) {
-                if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
-                    return -2;
-                }
-            }
-            return found;
-        }
     }
 
     // The largest set of `candidates`, all of one shape, that are copies of each other,

@@ -1,0 +1,141 @@
+# StringSum.testString()I: for (int i = 0, j = sequence.length(); i < j; ++i) sum += sequence.charAt(i), over 65536 Latin-1 chars in a String, charAt having seen only Latin-1
+# C2 on JDK 25, Linux amd64, one second of samples. Columns: bytes, samples, offset and disassembly.
+66 90	0	+0x000  nop
+44 8b 56 08	0	+0x002  mov r10d, dword ptr [rsi + 0x8]
+44 3b 50 08	0	+0x006  cmp r10d, dword ptr [rax + 0x8]
+0f 85 50 cf a1 ff	0	+0x00a  jne 0x7fffe7a233e0
+89 84 24 00 c0 fe ff	0	+0x010  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x017  push rbp
+48 83 ec 30	0	+0x018  sub rsp, 0x30
+41 81 7f 20 01 00 00 00	0	+0x01c  cmp dword ptr [r15 + 0x20], 0x1
+0f 85 fc 01 00 00	0	+0x024  jne 0x7fffe80066a6
+8b 6e 0c	0	+0x02a  mov ebp, dword ptr [rsi + 0xc]
+44 8b 6d 14	0	+0x02d  mov r13d, dword ptr [rbp + 0x14]
+45 8b 55 0c	0	+0x031  mov r10d, dword ptr [r13 + 0xc]
+0f be 4d 10	0	+0x035  movsx ecx, byte ptr [rbp + 0x10]
+45 8b ca	0	+0x039  mov r9d, r10d
+41 d3 f9	0	+0x03c  sar r9d, cl
+45 85 c9	0	+0x03f  test r9d, r9d
+0f 8e 7c 01 00 00	0	+0x042  jle 0x7fffe8006644
+85 c9	0	+0x048  test ecx, ecx
+0f 85 78 01 00 00	0	+0x04a  jne 0x7fffe8006648
+45 85 d2	0	+0x050  test r10d, r10d
+0f 86 6f 01 00 00	0	+0x053  jbe 0x7fffe8006648
+45 8b c1	0	+0x059  mov r8d, r9d
+41 ff c8	0	+0x05c  dec r8d
+45 3b c2	0	+0x05f  cmp r8d, r10d
+0f 83 60 01 00 00	0	+0x062  jae 0x7fffe8006648
+41 0f b6 45 10	0	+0x068  movzx eax, byte ptr [r13 + 0x10]
+45 8b d1	0	+0x06d  mov r10d, r9d
+41 83 c2 f1	0	+0x070  add r10d, -0xf
+41 83 fa 01	0	+0x074  cmp r10d, 0x1
+0f 8e 62 01 00 00	0	+0x078  jle 0x7fffe8006660
+48 8b dd	0	+0x07e  mov rbx, rbp
+b9 01 00 00 00	0	+0x081  mov ecx, 0x1
+eb 0f	0	+0x086  jmp 0x7fffe8006517
+66 41 0f 7e c9	0	+0x088  movd r9d, xmm1
+44 8b 54 24 0c	0	+0x08d  mov r10d, dword ptr [rsp + 0xc]
+66 48 0f 7e d3	0	+0x092  movq rbx, xmm2
+45 8b d9	0	+0x097  mov r11d, r9d
+44 2b d9	0	+0x09a  sub r11d, ecx
+41 83 c3 f1	0	+0x09d  add r11d, -0xf
+45 33 c0	0	+0x0a1  xor r8d, r8d
+44 3b d1	0	+0x0a4  cmp r10d, ecx
+45 0f 4c d8	0	+0x0a7  cmovl r11d, r8d
+41 81 fb 80 3e 00 00	0	+0x0ab  cmp r11d, 0x3e80
+41 b8 80 3e 00 00	0	+0x0b2  mov r8d, 0x3e80
+45 0f 47 d8	0	+0x0b8  cmova r11d, r8d
+44 03 d9	0	+0x0bc  add r11d, ecx
+66 41 0f 6e c9	0	+0x0bf  movd xmm1, r9d
+44 89 54 24 0c	0	+0x0c4  mov dword ptr [rsp + 0xc], r10d
+66 48 0f 6e d3	0	+0x0c9  movq xmm2, rbx
+44 89 5c 24 10	0	+0x0ce  mov dword ptr [rsp + 0x10], r11d
+66 0f 6e c1	0	+0x0d3  movd xmm0, ecx
+48 63 f1	0	+0x0d7  movsxd rsi, ecx
+45 0f b6 54 35 10	0	+0x0da  movzx r10d, byte ptr [r13 + rsi + 0x10]
+45 0f b6 44 35 1f	0	+0x0e0  movzx r8d, byte ptr [r13 + rsi + 0x1f]
+44 89 04 24	0	+0x0e6  mov dword ptr [rsp], r8d
+45 0f b6 44 35 11	1	+0x0ea  movzx r8d, byte ptr [r13 + rsi + 0x11]
+45 0f b6 5c 35 1e	0	+0x0f0  movzx r11d, byte ptr [r13 + rsi + 0x1e]
+44 89 5c 24 04	4	+0x0f6  mov dword ptr [rsp + 0x4], r11d
+41 03 c2	0	+0x0fb  add eax, r10d
+41 03 c0	0	+0x0fe  add eax, r8d
+45 0f b6 54 35 1c	3	+0x101  movzx r10d, byte ptr [r13 + rsi + 0x1c]
+44 89 54 24 08	5	+0x107  mov dword ptr [rsp + 0x8], r10d
+45 0f b6 54 35 1b	4	+0x10c  movzx r10d, byte ptr [r13 + rsi + 0x1b]
+45 0f b6 5c 35 1a	2	+0x112  movzx r11d, byte ptr [r13 + rsi + 0x1a]
+45 0f b6 4c 35 19	10	+0x118  movzx r9d, byte ptr [r13 + rsi + 0x19]
+45 0f b6 44 35 18	7	+0x11e  movzx r8d, byte ptr [r13 + rsi + 0x18]
+41 0f b6 5c 35 17	11	+0x124  movzx ebx, byte ptr [r13 + rsi + 0x17]
+41 0f b6 4c 35 16	7	+0x12a  movzx ecx, byte ptr [r13 + rsi + 0x16]
+41 0f b6 54 35 15	3	+0x130  movzx edx, byte ptr [r13 + rsi + 0x15]
+41 0f b6 7c 35 14	2	+0x136  movzx edi, byte ptr [r13 + rsi + 0x14]
+41 0f b6 6c 35 13	1	+0x13c  movzx ebp, byte ptr [r13 + rsi + 0x13]
+45 0f b6 74 35 12	6	+0x142  movzx r14d, byte ptr [r13 + rsi + 0x12]
+41 03 c6	1	+0x148  add eax, r14d
+03 c5	1	+0x14b  add eax, ebp
+03 c7	0	+0x14d  add eax, edi
+03 c2	0	+0x14f  add eax, edx
+03 c1	0	+0x151  add eax, ecx
+03 c3	0	+0x153  add eax, ebx
+41 03 c0	2	+0x155  add eax, r8d
+41 03 c1	0	+0x158  add eax, r9d
+41 03 c3	2	+0x15b  add eax, r11d
+41 03 c2	0	+0x15e  add eax, r10d
+03 44 24 08	2	+0x161  add eax, dword ptr [rsp + 0x8]
+45 0f b6 54 35 1d	3	+0x165  movzx r10d, byte ptr [r13 + rsi + 0x1d]
+41 03 c2	0	+0x16b  add eax, r10d
+03 44 24 04	1	+0x16e  add eax, dword ptr [rsp + 0x4]
+03 04 24	0	+0x172  add eax, dword ptr [rsp]
+66 0f 7e c1	3	+0x175  movd ecx, xmm0
+83 c1 10	0	+0x179  add ecx, 0x10
+3b 4c 24 10	16	+0x17c  cmp ecx, dword ptr [rsp + 0x10]
+0f 8c 4d ff ff ff	1	+0x180  jl 0x7fffe8006553
+4d 8b 57 30	0	+0x186  mov r10, qword ptr [r15 + 0x30]
+41 85 02	0	+0x18a  test dword ptr [r10], eax
+3b 4c 24 0c	0	+0x18d  cmp ecx, dword ptr [rsp + 0xc]
+0f 8c f1 fe ff ff	0	+0x191  jl 0x7fffe8006508
+66 41 0f 7e c9	0	+0x197  movd r9d, xmm1
+41 3b c9	0	+0x19c  cmp ecx, r9d
+7d 13	0	+0x19f  jge 0x7fffe8006634
+66 66 90	0	+0x1a1  nop
+45 0f b6 5c 0d 10	0	+0x1a4  movzx r11d, byte ptr [r13 + rcx + 0x10]
+41 03 c3	0	+0x1aa  add eax, r11d
+ff c1	0	+0x1ad  inc ecx
+41 3b c9	0	+0x1af  cmp ecx, r9d
+7c f0	0	+0x1b2  jl 0x7fffe8006624
+48 83 c4 30	0	+0x1b4  add rsp, 0x30
+5d	0	+0x1b8  pop rbp
+49 3b 67 28	0	+0x1b9  cmp rsp, qword ptr [r15 + 0x28]
+0f 87 4d 00 00 00	0	+0x1bd  ja 0x7fffe8006690
+c3	0	+0x1c3  ret
+33 c0	0	+0x1c4  xor eax, eax
+eb ec	0	+0x1c6  jmp 0x7fffe8006634
+be 6e ff ff ff	0	+0x1c8  mov esi, 0xffffff6e
+44 89 4c 24 04	0	+0x1cd  mov dword ptr [rsp + 0x4], r9d
+90	0	+0x1d2  nop
+e8 08 43 af ff	0	+0x1d3  call 0x7fffe7afa960
+0f 1f 84 00 d0 02 00 01	0	+0x1d8  nop dword ptr [rax + rax + 0x10002d0]
+b9 01 00 00 00	0	+0x1e0  mov ecx, 0x1
+eb b5	0	+0x1e5  jmp 0x7fffe800661c
+be f6 ff ff ff	0	+0x1e7  mov esi, 0xfffffff6
+66 66 90	0	+0x1ec  nop
+e8 ec 42 af ff	0	+0x1ef  call 0x7fffe7afa960
+0f 1f 84 00 ec 02 00 02	0	+0x1f4  nop dword ptr [rax + rax + 0x20002ec]
+be f6 ff ff ff	0	+0x1fc  mov esi, 0xfffffff6
+66 90	0	+0x201  nop
+e8 d8 42 af ff	0	+0x203  call 0x7fffe7afa960
+0f 1f 84 00 00 03 00 03	0	+0x208  nop dword ptr [rax + rax + 0x3000300]
+49 ba 39 66 00 e8 ff 7f 00 00	0	+0x210  movabs r10, 0x7fffe8006639
+4d 89 97 38 05 00 00	0	+0x21a  mov qword ptr [r15 + 0x538], r10
+e9 3a ed a1 ff	0	+0x221  jmp 0x7fffe7a253e0
+e8 55 47 a0 ff	0	+0x226  call 0x7fffe7a0ae00
+e9 fa fd ff ff	0	+0x22b  jmp 0x7fffe80064aa
+e9 ab 45 af ff	0	+0x230  jmp 0x7fffe7afac60
+e8 00 00 00 00	0	+0x235  call 0x7fffe80066ba
+48 83 2c 24 05	0	+0x23a  sub qword ptr [rsp], 0x5
+e9 1c f0 a1 ff	0	+0x23f  jmp 0x7fffe7a256e0
+f4	0	+0x244  hlt
+f4	0	+0x245  hlt
+f4	0	+0x246  hlt
+f4	0	+0x247  hlt
