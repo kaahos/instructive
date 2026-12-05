@@ -6,6 +6,8 @@ plugins {
 dependencies {
     // Analysis works on decoded instructions, so parse's types are part of this API.
     api(project(":parse"))
+    // The report (instructive.analyse.report) reads recordings, and exposes them.
+    api(project(":recording"))
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")

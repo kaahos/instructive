@@ -71,6 +71,10 @@ class X86RegisterModelTest {
         assertUsage("31 d8", "xor eax, ebx", Set.of("rax", "rbx"), Set.of("rax"));
         assertUsage("66 0f ef c0", "pxor xmm0, xmm0", Set.of(), Set.of("xmm0"));
         assertUsage("c5 f8 57 c0", "vxorps xmm0, xmm0, xmm0", Set.of(), Set.of("xmm0"));
+        // All ones, as Arrays.fill(long[], -1L) sets a register up.
+        assertUsage("66 0f 76 c0", "pcmpeqd xmm0, xmm0", Set.of(), Set.of("xmm0"));
+        assertUsage("66 0f 76 c1", "pcmpeqd xmm0, xmm1", Set.of("xmm0", "xmm1"), Set.of("xmm0"));
+        assertUsage("c5 f9 76 c0", "vpcmpeqd xmm0, xmm0, xmm0", Set.of(), Set.of("xmm0"));
     }
 
     @Test

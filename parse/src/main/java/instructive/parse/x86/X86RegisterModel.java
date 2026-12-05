@@ -34,7 +34,9 @@ import java.util.regex.Pattern;
  *   <li>a write to an 8- or 16-bit register, a scalar {@code movss}/{@code movsd}
  *       between registers and an SSE scalar conversion only replace part of the
  *       destination, so they read it too;</li>
- *   <li>zeroing idioms ({@code xor eax, eax}, {@code pxor xmm0, xmm0}) only write;</li>
+ *   <li>zeroing idioms ({@code xor eax, eax}, {@code pxor xmm0, xmm0}) and all-ones idioms
+ *       ({@code pcmpeqd xmm0, xmm0}, which {@code Arrays.fill(long[], -1L)} compiles to) only
+ *       write;</li>
  *   <li>compares and tests only read, and {@code nop}s, whatever their operands, use
  *       nothing;</li>
  *   <li>a memory destination writes memory, not registers: the address registers and
@@ -97,7 +99,10 @@ public final class X86RegisterModel implements RegisterModel {
             "vf(n?m(add|sub)|maddsub|msubadd)\\d+[ps][sdh]|vpdp\\w+|vpmadd52\\w+|vpternlog[dq]|vperm[ti]2\\w+"
                     + "|vpshl?dv\\w+");
     private static final Set<String> ZEROING = Set.of(
-            "xor", "sub", "pxor", "xorps", "xorpd", "vpxor", "vpxord", "vpxorq", "vxorps", "vxorpd", "psubd", "psubq");
+            "xor", "sub", "pxor", "xorps", "xorpd", "vpxor", "vpxord", "vpxorq", "vxorps", "vxorpd", "psubd", "psubq",
+            // A register compared equal with itself is all ones, whatever it held. EVEX
+            // forms write a mask register, so their operands are never all the same.
+            "pcmpeqb", "pcmpeqw", "pcmpeqd", "pcmpeqq", "vpcmpeqb", "vpcmpeqw", "vpcmpeqd", "vpcmpeqq");
     private static final Pattern STRING = Pattern.compile("(movs|stos|lods|cmps|scas)[bwdq]");
 
     @Override

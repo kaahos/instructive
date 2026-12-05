@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""instructive: find the hot machine code of a running JVM and what is wrong with it.
+
+Agent commands attach to a running HotSpot JVM through its attach mechanism, spoken
+directly (no JVM is started for them), and need only Python 3 and the agent jar:
+
+  jvms                         list the JVMs this user can attach to
+  record PID -d 30s -o FILE    attach if needed, sample CPU time for 30s, write FILE
+  status PID                   what the agent is doing (doesn't load it)
+  stop PID                     finish a recording early
+  detach PID                   stop and unload everything the agent started
+  attach PID                   load the agent without sampling
+
+Analysis commands read a recording anywhere there is a JVM (17+) and the analyse,
+parse and recording jars:
+
+  hotspots FILE [--top 5]      the hottest compiled methods, and the rules each triggers
+  profile FILE RANK|NAME       one method's sampled instructions (--range, --all, --bytes)
+
+A typical investigation: `record PID -d 30s -o app.rec --detach`, then
+`hotspots app.rec`, then `profile app.rec N --range FROM-TO` only for a method whose
+findings need a closer look at its instructions.
+"""
+
+import argparse
+import os
+import pwd
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+LIB = os.environ.get("INSTRUCTIVE_LIB", os.path.join(os.path.dirname(HERE), "lib"))
+
+PREFIX = "instructive.agent."
+ATTACH_TIMEOUT = 10.0
+# A load runs agentmain to completion: detaching waits for the recording thread.
+REQUEST_TIMEOUT = 120.0
+# How long after its deadline a recording may take to be written.
+FINISH_TIMEOUT = 60.0
+
+
+class CliError(Exception):
+    pass
+
+
+# --- The HotSpot attach mechanism ----------------------------------------------------
+
+
+def temp_dir():
+    """Where HotSpot puts its attach socket: /tmp on Linux, the user's temp dir on macOS."""
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True, check=True)
+            if out.stdout.strip():
+                return out.stdout.strip().rstrip("/")
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        return os.environ.get("TMPDIR", "/tmp").rstrip("/")
+    return "/tmp"
+
+
+def process_uid(pid):
+    try:
+        if sys.platform.startswith("linux"):
+            return os.stat("/proc/%d" % pid).st_uid
+        out = subprocess.run(["ps", "-o", "uid=", "-p", str(pid)], capture_output=True, text=True)
+        if out.returncode == 0 and out.stdout.strip():
+            return int(out.stdout.strip())
+    except (OSError, ValueError):
+        pass
+    raise CliError("no process %d" % pid)
+
+
+def process_command(pid):
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                return f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        out = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True)
+        return out.stdout.strip()
+    except OSError:
+        return ""
+
+
+def is_hotspot(pid):
+    """Whether pid looks like a HotSpot JVM: SIGQUIT would kill anything else."""
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/%d/maps" % pid) as f:
+                return any("/libjvm.so" in line for line in f)
+        except OSError:
+            return False
+    user = pwd.getpwuid(process_uid(pid)).pw_name
+    if os.path.exists(os.path.join(temp_dir(), "hsperfdata_" + user, str(pid))):
+        return True
+    executable = process_command(pid).split(" ")[0]
+    return os.path.basename(executable) == "java"
+
+
+def check_attachable(pid):
+    if pid == os.getpid():
+        raise CliError("can't attach to this process")
+    uid = process_uid(pid)
+    if sys.platform.startswith("linux"):
+        try:
+            if os.stat("/proc/self/ns/mnt").st_ino != os.stat("/proc/%d/ns/mnt" % pid).st_ino:
+                raise CliError("process %d is in another mount namespace (a container): run instructive inside it" % pid)
+        except PermissionError:
+            raise CliError("not allowed to inspect process %d: run as its user" % pid)
+    if uid != os.geteuid():
+        if os.geteuid() == 0 and sys.platform.startswith("linux"):
+            # HotSpot only accepts its own user (or root) on the socket, and only an
+            # attach file its own user owns: act as that user, as jattach does.
+            gid = os.stat("/proc/%d" % pid).st_gid
+            os.setegid(gid)
+            os.seteuid(uid)
+        else:
+            raise CliError("process %d belongs to another user: run as that user" % pid)
+    if not is_hotspot(pid):
+        raise CliError("process %d doesn't look like a HotSpot JVM" % pid)
+
+
+def socket_path(pid):
+    return os.path.join(temp_dir(), ".java_pid%d" % pid)
+
+
+def start_listener(pid):
+    """Starts the JVM's attach listener if it isn't running: an .attach_pid file and SIGQUIT."""
+    path = socket_path(pid)
+    if os.path.exists(path) and stat.S_ISSOCK(os.stat(path).st_mode):
+        return path
+    trigger = os.path.join(temp_dir(), ".attach_pid%d" % pid)
+    try:
+        with open(trigger, "w"):
+            pass
+    except OSError as e:
+        raise CliError("can't create %s: %s" % (trigger, e))
+    try:
+        os.kill(pid, signal.SIGQUIT)
+        deadline = time.monotonic() + ATTACH_TIMEOUT
+        delay = 0.02
+        while time.monotonic() < deadline:
+            time.sleep(delay)
+            delay = min(delay * 2, 0.2)
+            if os.path.exists(path):
+                return path
+        raise CliError("JVM %d didn't start its attach listener (started with -XX:+DisableAttachMechanism?)" % pid)
+    finally:
+        try:
+            os.unlink(trigger)
+        except OSError:
+            pass
+
+
+def request(pid, command, *args):
+    """Sends one attach request (protocol 1) and returns the JVM's status and output."""
+    path = start_listener(pid)
+    args = (list(args) + ["", "", ""])[:3]
+    message = b"1\0" + b"".join(part.encode("utf-8") + b"\0" for part in [command] + args)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(REQUEST_TIMEOUT)
+        try:
+            s.connect(path)
+            s.sendall(message)
+            chunks = []
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        except (OSError, socket.timeout) as e:
+            raise CliError("attach request %r to %d failed: %s" % (command, pid, e))
+    response = b"".join(chunks).decode("latin-1")
+    first, _, rest = response.partition("\n")
+    try:
+        status = int(first.strip())
+    except ValueError:
+        raise CliError("unexpected response to %r: %r" % (command, response[:200]))
+    return status, rest
+
+
+def load_agent(pid, jar, options):
+    status, output = request(pid, "load", "instrument", "false", "%s=%s" % (jar, options))
+    if status != 0:
+        raise CliError("JVM %d refused to load the agent: %s" % (pid, output.strip() or status))
+    # JDK 9+ answers with the agent's return code, "0" or "return code: 0".
+    first = output.strip().split("\n")[0] if output.strip() else "0"
+    code = first.replace("return code:", "").strip()
+    if code not in ("0", ""):
+        raise CliError("JVM %d failed to load the agent (%s)%s" % (pid, first, (": " + output.strip()) if "\n" in output.strip() else ""))
+
+
+def properties(pid):
+    status, output = request(pid, "properties")
+    if status != 0:
+        raise CliError("JVM %d didn't list its properties: %s" % (pid, output.strip()))
+    return parse_properties(output)
+
+
+def parse_properties(text):
+    """Parses java.util.Properties.store output."""
+    result = {}
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i].lstrip(" \t\f")
+        i += 1
+        if not line or line[0] in "#!":
+            continue
+        # A line ending in an odd number of backslashes continues on the next.
+        while (len(line) - len(line.rstrip("\\"))) % 2 == 1 and i < len(lines):
+            line = line[:-1] + lines[i].lstrip(" \t\f")
+            i += 1
+        key, value, j = [], None, 0
+        while j < len(line):
+            c = line[j]
+            if c == "\\" and j + 1 < len(line):
+                j += 1
+                key.append(line[j - 1 : j + 1])
+            elif c in "=: \t\f":
+                rest = line[j + 1 :].lstrip(" \t\f") if c in " \t\f" else line[j + 1 :]
+                if c in " \t\f" and rest[:1] in ("=", ":"):
+                    rest = rest[1:]
+                value = rest.lstrip(" \t\f")
+                break
+            else:
+                key.append(c)
+            j += 1
+        result[unescape("".join(key))] = unescape(value or "")
+    return result
+
+
+def unescape(text):
+    out, i = [], 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and i + 1 < len(text):
+            n = text[i + 1]
+            if n == "u" and i + 6 <= len(text):
+                out.append(chr(int(text[i + 2 : i + 6], 16)))
+                i += 6
+                continue
+            out.append({"t": "\t", "n": "\n", "r": "\r", "f": "\f"}.get(n, n))
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+# --- Agent commands --------------------------------------------------------------------
+
+
+def agent_jar(args):
+    jar = os.path.abspath(args.agent_jar or os.path.join(LIB, "agent.jar"))
+    if not os.path.isfile(jar):
+        raise CliError("no agent jar at %s (set --agent-jar or INSTRUCTIVE_LIB)" % jar)
+    return jar
+
+
+def command(args, name, options=""):
+    """Sends a command to the agent, attaching it if needed; returns its properties."""
+    load_agent(args.pid, agent_jar(args), name + ("," + options if options else ""))
+    props = properties(args.pid)
+    error = props.get(PREFIX + "error")
+    if error:
+        raise CliError("agent: " + error)
+    return props
+
+
+def describe_state(pid, props):
+    state = props.get(PREFIX + "state")
+    if state is None:
+        if "instructive.nativeLibrary.loader" in props:
+            return "JVM %d: the agent was loaded at startup (-javaagent) and can't be controlled by attaching" % pid
+        return "JVM %d: agent not attached" % pid
+    file = props.get(PREFIX + "file")
+    if state == "idle":
+        text = "JVM %d: agent attached, not recording" % pid
+    elif state == "recording":
+        ends = int(props.get(PREFIX + "ends", "0")) / 1000.0
+        text = "JVM %d: recording to %s, %d s left" % (pid, file, max(0, round(ends - time.time())))
+    else:
+        text = "JVM %d: recording %s %s: %s window(s), %s samples (%s in compiled code)" % (
+            pid, file, state, props.get(PREFIX + "windows", "?"), props.get(PREFIX + "samples", "?"),
+            props.get(PREFIX + "compiledSamples", "?"))
+    error = props.get(PREFIX + "error")
+    if error:
+        text += "\n  error: " + error
+    return text
+
+
+def do_attach(args):
+    check_attachable(args.pid)
+    print(describe_state(args.pid, command(args, "attach")))
+
+
+def do_status(args):
+    check_attachable(args.pid)
+    print(describe_state(args.pid, properties(args.pid)))
+
+
+def do_stop(args):
+    check_attachable(args.pid)
+    if PREFIX + "state" not in properties(args.pid):
+        print("JVM %d: agent not attached" % args.pid)
+        return
+    print(describe_state(args.pid, command(args, "stop")))
+
+
+def do_detach(args):
+    check_attachable(args.pid)
+    props = properties(args.pid)
+    if PREFIX + "state" not in props:
+        print(describe_state(args.pid, props))
+        return
+    load_agent(args.pid, agent_jar(args), "detach")
+    props = properties(args.pid)
+    left = sorted(name for name in props if name.startswith(PREFIX) or name == "instructive.nativeLibrary.loader")
+    if props.get(PREFIX + "error"):
+        raise CliError("detach failed: " + props[PREFIX + "error"])
+    if left:
+        raise CliError("detach left properties behind: " + ", ".join(left))
+    print("JVM %d: detached: sampling stopped, signal handler, JVMTI environment and native memory released"
+          % args.pid)
+
+
+def do_record(args):
+    check_attachable(args.pid)
+    duration = parse_duration(args.duration)
+    window = parse_duration(args.window)
+    output = os.path.abspath(args.output)
+    if os.path.exists(output) and not args.force:
+        raise CliError("%s exists (--force to overwrite)" % output)
+    if not os.path.isdir(os.path.dirname(output)):
+        raise CliError("no directory %s" % os.path.dirname(output))
+    # With --detach the agent detaches itself once the file is written: one attach of the
+    # agent rather than two, and each prints a warning in the JVM on JDK 21+.
+    options = "duration=%d,window=%d,overwrite=%s,detach=%s,file=%s" % (
+        duration * 1000, window * 1000, str(args.force).lower(), str(args.detach).lower(), output)
+    props = command(args, "record", options)
+    if props.get(PREFIX + "state") != "recording":
+        raise CliError("the agent didn't start recording: " + describe_state(args.pid, props))
+    if args.no_wait:
+        print("JVM %d: recording to %s for %g s%s; then `%s hotspots %s`"
+              % (args.pid, output, duration, ", then detaching" if args.detach else "",
+                 os.path.basename(sys.argv[0]), output))
+        return
+    print("JVM %d: recording to %s for %g s..." % (args.pid, output, duration), file=sys.stderr)
+    try:
+        props = wait_for_recording(args.pid, props, args.detach)
+    except KeyboardInterrupt:
+        print("interrupted: finishing the recording", file=sys.stderr)
+        props = command(args, "stop")
+        if args.detach:
+            do_detach(args)
+            props = {}
+    state = props.get(PREFIX + "state")
+    if state is None:
+        # Detached itself, taking its properties with it: the file says how it went.
+        if not is_finished_recording(output):
+            raise CliError("JVM %d: the recording %s wasn't finished" % (args.pid, output))
+        print("JVM %d: recorded %s and detached" % (args.pid, output))
+    else:
+        summary = describe_state(args.pid, props)
+        if state != "finished":
+            raise CliError(summary)
+        print(summary)
+    print("Next: %s hotspots %s" % (os.path.basename(sys.argv[0]), output))
+
+
+def is_finished_recording(path):
+    """A finished recording starts with its magic; until then the file starts with chunks."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(8) == b"INSTRUCT"
+    except OSError:
+        return False
+
+
+def wait_for_recording(pid, props, detaching):
+    """Waits for the recording to end; returns the agent's properties, empty once detached."""
+    ends = int(props.get(PREFIX + "ends", "0")) / 1000.0
+    deadline = ends + FINISH_TIMEOUT
+    while True:
+        remaining = ends - time.time()
+        time.sleep(min(max(remaining, 0.2), 5.0))
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            raise CliError("JVM %d exited while recording" % pid)
+        if time.time() >= ends:
+            props = properties(pid)
+            state = props.get(PREFIX + "state")
+            if state is None or (state in ("finished", "failed") and not (detaching and state == "finished")):
+                return props
+            if time.time() > deadline:
+                raise CliError("the recording wasn't %s %d s after its end"
+                               % ("detached" if detaching else "finished", FINISH_TIMEOUT))
+
+
+def parse_duration(text):
+    """Seconds in "30", "30s", "500ms", "2m" or "1h"."""
+    units = [("ms", 0.001), ("s", 1), ("m", 60), ("h", 3600)]
+    for suffix, scale in units:
+        if text.endswith(suffix) and not (suffix == "s" and text.endswith("ms")):
+            number = text[: -len(suffix)]
+            break
+    else:
+        number, scale = text, 1
+    try:
+        seconds = float(number) * scale
+    except ValueError:
+        raise CliError("not a duration: %s (e.g. 30s, 2m)" % text)
+    if seconds < 0.001:
+        raise CliError("duration must be positive: %s" % text)
+    return seconds
+
+
+def do_jvms(args):
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    directory = os.path.join(temp_dir(), "hsperfdata_" + me)
+    pids = []
+    try:
+        pids = sorted(int(name) for name in os.listdir(directory) if name.isdigit())
+    except OSError:
+        pass
+    found = False
+    for pid in pids:
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            continue
+        found = True
+        line = process_command(pid)
+        print("%d\t%s" % (pid, line if len(line) <= 160 else line[:157] + "..."))
+    if not found:
+        print("no JVMs of user %s found in %s" % (me, directory))
+
+
+# --- Analysis commands -----------------------------------------------------------------
+
+
+def do_analyse(args, extra):
+    java = os.path.join(os.environ["JAVA_HOME"], "bin", "java") if os.environ.get("JAVA_HOME") else "java"
+    classpath = os.pathsep.join(os.path.join(LIB, jar) for jar in ("analyse.jar", "parse.jar", "recording.jar"))
+    command_line = [java, "-cp", classpath, "instructive.analyse.report.Main", args.command] + extra
+    try:
+        return subprocess.call(command_line)
+    except OSError as e:
+        raise CliError("can't run %s: %s (set JAVA_HOME)" % (java, e))
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="instructive", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--agent-jar", help="the agent jar (default: lib/agent.jar)")
+    commands = parser.add_subparsers(dest="command", metavar="command")
+
+    def with_pid(name, help_text):
+        sub = commands.add_parser(name, help=help_text, description=help_text)
+        sub.add_argument("pid", type=int, help="the JVM's process id")
+        return sub
+
+    with_pid("attach", "load the agent into a JVM without sampling")
+    record = with_pid("record", "record a JVM's CPU samples and the code they land in to a file")
+    record.add_argument("-d", "--duration", required=True, help="how long to record: 30s, 2m...")
+    record.add_argument("-o", "--output", required=True, help="the recording file, written by the JVM")
+    record.add_argument("--window", default="60s",
+                        help="counts are reset after each window, before they can saturate (default 60s)")
+    record.add_argument("--force", action="store_true", help="overwrite the file if it exists")
+    record.add_argument("--detach", action="store_true", help="detach the agent once the recording is written")
+    record.add_argument("--no-wait", action="store_true", help="start recording and return; the agent stops itself")
+    with_pid("status", "show what the agent is doing in a JVM, without loading it")
+    with_pid("stop", "finish a recording before its time is up")
+    with_pid("detach", "stop and unload everything the agent started in a JVM")
+    commands.add_parser("jvms", help="list the JVMs this user can attach to")
+    for name, help_text in (("hotspots", "the hottest compiled methods in a recording, and the rules they trigger"),
+                            ("profile", "one recorded method's instructions and samples")):
+        sub = commands.add_parser(name, help=help_text, add_help=False)
+        sub.add_argument("rest", nargs=argparse.REMAINDER)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command in ("hotspots", "profile"):
+            return do_analyse(args, args.rest)
+        handler = {"attach": do_attach, "record": do_record, "status": do_status, "stop": do_stop,
+                   "detach": do_detach, "jvms": do_jvms}.get(args.command)
+        if handler is None:
+            parser.print_help()
+            return 2
+        handler(args)
+        return 0
+    except CliError as e:
+        print("instructive: %s" % e, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -61,6 +61,14 @@ public final class NativeLibraryLoader {
         }
     }
 
+    /**
+     * Gives up {@code loader}'s claim to the library, once the agent attached in it has
+     * been detached and its sampler destroyed, so the agent can be attached again.
+     */
+    static void released(ClassLoader loader) {
+        System.getProperties().remove(OWNER_PROPERTY, String.valueOf(loader));
+    }
+
     public static boolean isLoaded() {
         return loaded;
     }

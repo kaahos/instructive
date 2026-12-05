@@ -1,8 +1,11 @@
 package instructive.agent;
 
 import java.io.IOException;
+import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Path;
+import java.security.CodeSource;
 import java.util.Enumeration;
 
 /**
@@ -28,6 +31,9 @@ public final class AgentClassLoader extends URLClassLoader {
         registerAsParallelCapable();
     }
 
+    // The temporary file the native library was extracted to, once it has been.
+    private volatile Path library;
+
     /**
      * A loader for the agent classes in {@code agentJar}, a jar or class directory,
      * delegating everything else to {@code parent}.
@@ -38,8 +44,35 @@ public final class AgentClassLoader extends URLClassLoader {
 
     /** A loader for the agent classes in the jar (or directory) this class came from. */
     public static AgentClassLoader forAgentJar() {
-        URL location = AgentClassLoader.class.getProtectionDomain().getCodeSource().getLocation();
-        return new AgentClassLoader(location, AgentClassLoader.class.getClassLoader());
+        return new AgentClassLoader(agentJar(), AgentClassLoader.class.getClassLoader());
+    }
+
+    // The jar or directory this class came from: its code source, or where its class
+    // file is, for a system class loader that defines classes without a code source
+    // location (IntelliJ's com.intellij.util.lang.PathClassLoader does).
+    static URL agentJar() {
+        CodeSource source = AgentClassLoader.class.getProtectionDomain().getCodeSource();
+        if (source != null && source.getLocation() != null) {
+            return source.getLocation();
+        }
+        String classFile = AgentClassLoader.class.getName().replace('.', '/') + ".class";
+        URL resource = AgentClassLoader.class.getResource("/" + classFile);
+        if (resource == null) {
+            throw new IllegalStateException("can't tell where " + AgentClassLoader.class.getName() + " was loaded from");
+        }
+        String url = resource.toString();
+        try {
+            if (url.startsWith("jar:") && url.endsWith("!/" + classFile)) {
+                // jar:file:/path/agent.jar!/instructive/agent/AgentClassLoader.class
+                return new URL(url.substring("jar:".length(), url.length() - classFile.length() - "!/".length()));
+            }
+            if (url.endsWith(classFile)) {
+                return new URL(url.substring(0, url.length() - classFile.length()));
+            }
+        } catch (MalformedURLException e) {
+            throw new IllegalStateException("can't tell where the agent jar is from " + url, e);
+        }
+        throw new IllegalStateException("can't tell where the agent jar is from " + url);
     }
 
     @Override
@@ -95,6 +128,16 @@ public final class AgentClassLoader extends URLClassLoader {
     /** Extracts the agent's native library for this platform from the jar. */
     @Override
     protected String findLibrary(String name) {
-        return NativeLibraryLoader.LIBRARY_NAME.equals(name) ? NativeLibraryLoader.extract(this) : null;
+        if (!NativeLibraryLoader.LIBRARY_NAME.equals(name)) {
+            return null;
+        }
+        String extracted = NativeLibraryLoader.extract(this);
+        library = Path.of(extracted);
+        return extracted;
+    }
+
+    /** Where the native library was extracted to for this loader, or null if it wasn't. */
+    Path extractedLibrary() {
+        return library;
     }
 }

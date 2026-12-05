@@ -20,8 +20,9 @@
 namespace instructive {
 
 // Native sampler state. One instance exists per load of the library: it is created
-// in JNI_OnLoad and destroyed in JNI_OnUnload. Sampling itself is controlled with
-// start() and stop(), which are exposed to Java through instructive.agent.Sampler.
+// in JNI_OnLoad and destroyed in JNI_OnUnload, or earlier when the agent is detached
+// (Java's Sampler.dispose()). Sampling itself is controlled with start() and stop(),
+// which are exposed to Java through instructive.agent.Sampler.
 //
 // Compiled methods are tracked from JVMTI CompiledMethodLoad/Unload events in a
 // CompiledMethodMap, maintained on ordinary threads. On each CPU timer tick the signal

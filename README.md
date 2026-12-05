@@ -2245,6 +2245,97 @@ it still ties the barrier to its store.
 
 ## Using it
 
+### From the command line
+
+`cli/bin/instructive` (laid out with its jars by `./gradlew :cli:dist` in
+`cli/build/instructive`) investigates a JVM that is already running, without restarting
+it, and is written to be driven by an agent as much as by a person. Attaching speaks
+HotSpot's attach protocol directly, so it needs only Python 3 and the agent jar, never a
+JVM of its own; analysing a recording needs a JVM (17+) and the `analyse`, `parse` and
+`recording` jars, and can happen anywhere.
+
+```
+$ instructive jvms
+10765   /usr/bin/java -XX:CompileCommand=dontinline,Busy::sum* -cp . Busy
+$ instructive record 10765 --duration 30s --output busy.rec --detach
+JVM 10765: recording to /tmp/busy.rec for 30 s...
+JVM 10765: recorded /tmp/busy.rec and detached
+Next: instructive hotspots /tmp/busy.rec
+```
+
+`hotspots` ranks the compiled methods by samples, applies every rule to the five hottest
+(`--top N` for more or fewer) and gives one line per finding, with what it found and where,
+as offsets from the method's first instruction. Findings covering under 1% of a method's
+samples are only counted (`--all-findings` lists them). The machine code itself isn't shown, so
+the output stays short:
+
+```
+$ instructive hotspots busy.rec
+Recording busy.rec
+  OpenJDK 64-Bit Server VM 25+36-3489 (Java 25), Mac OS X aarch64, G1 GC, 8 CPUs
+  3.0 s in 1 window(s); 276 samples of CPU time: 273 compiled (98.9%), 0 interpreted, 0 stub, 3 native, 0 unknown
+
+Top 2 of 2 compiled methods by samples:
+
+#1 Busy.sumList(Ljava/util/LinkedList;)J
+   tier 4 (C2), compile id 52: 239 samples, 86.6% of all, 87.5% of compiled
+   PointerChasing: loop +0xf4 (239 samples): pointer carried in x16 through 2 dependent load(s) per iteration (+0xf8 ldr, +0x114 ldr), 6 further dereference(s); 227 samples (95%) on the chase and what uses it
+
+#2 Busy.sumChars(Ljava/lang/String;)I
+   tier 4 (C2), compile id 53: 34 samples, 12.3% of all, 12.5% of compiled
+   LongDependencyChain: loop +0x90: recurrence of 16 dependent instructions carried in x0 (+0x9c add, +0xa4 add, +0xac add, +0xb4 add, +0xbc add, +0xc4 add, ... (16 in all)); 34 of the loop's 34 samples on its 33 instructions
+   MissedReductionVectorisation: loop +0x90 (34 samples): 16 elements of 1 byte(s) per iteration reduced one after another with add w into x0 (+0x9c add, +0xa4 add, +0xac add, +0xb4 add, ... (16 in all))
+
+Rules:
+  PointerChasing: each iteration loads the address the next one loads from (node = node.next): serialised on load latency, and on cache misses.
+  ...
+```
+
+Only when a finding needs a closer look does `profile` list a method's instructions: by
+default the sampled ones, `--range FROM-TO` for every instruction in a range of offsets
+(such as a reported loop), `--all` for the whole method. The method is named by its rank
+or by part of its name.
+
+```
+$ instructive profile busy.rec 1
+#1 Busy.sumList(Ljava/util/LinkedList;)J
+  tier 4 (C2), compile id 52, 1000 bytes at 0x11495b9c0, 239 samples
+
+  offset    instruction                     count        %
+  +0x104    ldr w12, [x6, #0x8]               125   52.30%
+  ...
+  +0x11c    ldr w12, [x6, #0xc]                37   15.48%
+  ...
+```
+
+The agent commands:
+
+| Command | What it does |
+|---|---|
+| `jvms` | lists the JVMs this user can attach to |
+| `record PID -d 30s -o FILE [--detach] [--no-wait] [--window 60s] [--force]` | attaches if need be, samples for the duration and writes the recording; counts are reset after every window, so long recordings hold several. `--detach` has the agent detach itself once the file is written. `--no-wait` returns at once: the agent stops by itself |
+| `status PID` | what the agent is doing, read from the JVM's system properties without loading it |
+| `stop PID` | finishes a recording early |
+| `detach PID` | stops sampling and releases everything the agent started |
+| `attach PID` | loads the agent without sampling |
+
+Each command that loads the agent is one dynamic attach, which on JDK 21 and later makes
+the JVM print a warning about dynamically loaded agents (`-XX:+EnableDynamicAgentLoading`
+silences it): `record --detach` is one, `record` then `detach` two. The recording file is
+written by the JVM, so it must be somewhere the JVM can write, and the tool must run as the
+JVM's user (or root on Linux), in the same container.
+
+**Detaching** finishes any recording, stops the sampler's thread and timers, restores the
+`SIGPROF` handler that was there before, disposes of the agent's JVMTI environment, unmaps
+its native memory, deletes the extracted library and clears its system properties. The
+agent's class loader is then unreachable, so the next full GC unloads its classes and the
+library, and unmaps the recording. What can't be undone: the agent jar stays on the system
+class path, with three small classes of its entry point loaded; the JVM keeps the attach listener thread
+and, for each attach, a small JVMTI environment of its `instrument` library; and the
+warnings it printed.
+
+### From Java
+
 Load the native library, either with the Java agent (`-javaagent:agent.jar`) or by
 using `instructive.agent.Sampler` directly, which loads it on first use. Then:
 
@@ -2356,6 +2447,7 @@ schedule the caller chooses. `RecordingReader` and `RecordingWriter` are in the
 
 ```
 ./gradlew build                  # builds everything and runs the tests
+./gradlew :cli:dist              # the command-line tool, in cli/build/instructive
 scripts/test-linux.sh            # the same on Linux x86-64 and AArch64, in Docker
 DISTRO=alpine JDK=17 scripts/test-linux.sh arm64   # musl, JDK 17, AArch64
 ```

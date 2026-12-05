@@ -26,7 +26,16 @@ public final class Sampler {
         return buffer == null ? null : buffer.asReadOnlyBuffer().order(ByteOrder.nativeOrder());
     }
 
+    // Set once the native sampler has been destroyed; nothing may reach it after that.
+    private static volatile boolean disposed;
+
     private Sampler() {}
+
+    private static void checkNotDisposed() {
+        if (disposed) {
+            throw new IllegalStateException("the sampler has been disposed: the agent was detached");
+        }
+    }
 
     /**
      * Starts sampling; returns {@code false} if it was already running.
@@ -34,15 +43,18 @@ public final class Sampler {
      * @throws IllegalStateException if the CPU timer could not be started
      */
     public static boolean start() {
+        checkNotDisposed();
         return start0();
     }
 
     /** Stops sampling; returns {@code false} if it was not running. */
     public static boolean stop() {
+        checkNotDisposed();
         return stop0();
     }
 
     public static boolean isRunning() {
+        checkNotDisposed();
         return isRunning0();
     }
 
@@ -67,6 +79,7 @@ public final class Sampler {
 
     /** Samples taken so far, by the kind of code they interrupted. */
     public static Map<CodeKind, Long> kindCounts() {
+        checkNotDisposed();
         long[] counts = kindCounts0();
         Map<CodeKind, Long> result = new EnumMap<>(CodeKind.class);
         for (CodeKind kind : CodeKind.values()) {
@@ -96,6 +109,7 @@ public final class Sampler {
      * <p>Does nothing if the sampler's native storage couldn't be reserved.
      */
     public static void forEachMethod(Consumer<? super InstructionProfile> consumer) {
+        checkNotDisposed();
         if (PROFILES == null) {
             return;
         }
@@ -130,6 +144,7 @@ public final class Sampler {
      * @throws IllegalArgumentException if {@code k} is negative
      */
     public static void forEachHottestMethod(int k, Consumer<? super InstructionProfile> consumer) {
+        checkNotDisposed();
         if (k < 0) {
             throw new IllegalArgumentException("k must not be negative: " + k);
         }
@@ -167,6 +182,7 @@ public final class Sampler {
      * total and its per-instruction counts always agree.
      */
     public static void resetCounts() {
+        checkNotDisposed();
         resetCounts0();
     }
 
@@ -200,5 +216,23 @@ public final class Sampler {
 
     private static native long profileBytesUsed0();
 
+    /**
+     * Destroys the native sampler, as unloading the library would: sampling stops, the
+     * {@code SIGPROF} handler that was there before is restored, the JVMTI environment
+     * is disposed and the native storage the profiles are read from is unmapped. Only
+     * for detaching the agent ({@link AgentControl}), once nothing in this class loader
+     * uses the sampler or a profile any more: every method of this class throws
+     * {@link IllegalStateException} afterwards, but a profile still held would read
+     * unmapped memory. Does nothing the second time.
+     */
+    static synchronized void dispose() {
+        if (!disposed) {
+            disposed = true;
+            dispose0();
+        }
+    }
+
     private static native void resetCounts0();
+
+    private static native void dispose0();
 }

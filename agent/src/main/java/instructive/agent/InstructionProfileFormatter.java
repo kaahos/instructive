@@ -66,11 +66,7 @@ public final class InstructionProfileFormatter {
 
     /** The disassembler for an {@code os.arch} value, if there is one. */
     public static Optional<Disassembler> forArchitecture(String arch) {
-        return switch (arch.toLowerCase(Locale.ROOT)) {
-            case "aarch64", "arm64" -> Optional.of(new Aarch64Disassembler());
-            case "amd64", "x86_64" -> Optional.of(new X86Disassembler());
-            default -> Optional.empty();
-        };
+        return Disassembler.forArchitecture(arch);
     }
 
     /**

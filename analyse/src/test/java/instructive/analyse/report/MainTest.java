@@ -1,0 +1,211 @@
+package instructive.analyse.report;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import instructive.parse.Disassembler;
+import instructive.parse.Instruction;
+import instructive.recording.Environment;
+import instructive.recording.MethodRecord;
+import instructive.recording.Recording;
+import instructive.recording.RecordingWriter;
+import instructive.recording.Window;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.function.IntPredicate;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/**
+ * The command-line analysis on recordings made of the rules' recorded listings: a linked
+ * list's pointer chase, a megamorphic call and a string's unrolled sum, as three methods
+ * sampled over two windows, on each architecture.
+ */
+class MainTest {
+    private static final long BASE = 0x7000_0000L;
+    private static final int CHASE_SCALE = 1000;
+
+    @TempDir
+    Path directory;
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aarch64", "x86_64"})
+    void ranksTheHottestMethodsAndReportsTheirFindings(String arch) throws IOException {
+        Path file = record(arch);
+        String output = run(0, "hotspots", file.toString());
+        int chase = output.indexOf("#1 Chase.sum(Ljava/util/List;)I");
+        int call = output.indexOf("#2 Shapes.sumAreas([LShape;)D");
+        int string = output.indexOf("#3 StringSum.testString()I");
+        assertTrue(chase >= 0 && call > chase && string > call, output);
+        assertTrue(output.substring(chase, call).contains("PointerChasing: loop +0x"), output);
+        assertTrue(output.substring(call, string).contains("MegamorphicCall: call +0x"), output);
+        assertTrue(output.substring(string).contains("MissedReductionVectorisation: loop +0x"), output);
+        assertTrue(output.contains("#4 NoCode.run()V"), output);
+        assertTrue(output.contains("machine code not captured: no rules applied"), output);
+        // Each triggered rule is explained once.
+        assertTrue(output.contains("Rules:\n  PointerChasing: "), output);
+        assertEquals(output.indexOf("  MegamorphicCall: a virtual"), output.lastIndexOf("  MegamorphicCall: a virtual"));
+        // Both windows' samples of the chase, as one method.
+        assertTrue(output.contains("2.0 s in 2 window(s)"), output);
+        String chaseLine = output.substring(chase, output.indexOf('\n', output.indexOf('\n', chase) + 1));
+        long expected = total(arch, "linked-list-sum.tsv");
+        assertTrue(chaseLine.contains(": " + expected + " samples"), chaseLine + " expected " + expected);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aarch64", "x86_64"})
+    void showsOnlyAsManyMethodsAsAskedFor(String arch) throws IOException {
+        String output = run(0, "hotspots", record(arch).toString(), "--top", "2");
+        assertTrue(output.contains("Top 2 of 4 compiled methods"), output);
+        assertTrue(output.contains("#2 ") && !output.contains("#3 "), output);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aarch64", "x86_64"})
+    void listsAMethodsSampledInstructions(String arch) throws IOException {
+        Path file = record(arch);
+        String byRank = run(0, "profile", file.toString(), "1");
+        assertTrue(byRank.startsWith("#1 Chase.sum(Ljava/util/List;)I\n  tier 4 (C2), compile id 1"), byRank);
+        List<String> rows = byRank.lines().filter(line -> line.startsWith("  +0x")).toList();
+        assertFalse(rows.isEmpty(), byRank);
+        assertTrue(rows.stream().allMatch(line -> line.endsWith("%")), "only sampled instructions: " + byRank);
+
+        String byName = run(0, "profile", file.toString(), "Chase.sum");
+        assertEquals(byRank, byName);
+
+        String everything = run(0, "profile", file.toString(), "1", "--all");
+        assertTrue(everything.lines().filter(line -> line.startsWith("  +0x")).count() > rows.size(), everything);
+        assertFalse(everything.contains("  ...\n"), "nothing skipped: " + everything);
+
+        String range = run(0, "profile", file.toString(), "1", "--range", "0x10-0x20", "--bytes");
+        List<String> ranged = range.lines().filter(line -> line.startsWith("  +0x")).toList();
+        assertFalse(ranged.isEmpty(), range);
+        assertTrue(range.contains("  bytes"), range);
+        for (String line : ranged) {
+            int offset = Integer.parseInt(line.trim().split(" ")[0].substring(3), 16);
+            assertTrue(offset >= 0x10 && offset < 0x20, line);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aarch64"})
+    void reportsWhatItCantDo(String arch) throws IOException {
+        Path file = record(arch);
+        assertTrue(run(1, "profile", file.toString(), "NoSuchMethod").contains("no compiled method matches"));
+        assertTrue(run(1, "profile", file.toString(), "9").contains("no method ranked 9"));
+        assertTrue(run(2, "hotspots").contains("usage:"));
+        assertTrue(run(2, "hotspots", file.toString(), "--top", "0").contains("--top needs a positive number"));
+        assertTrue(run(1, "hotspots", directory.resolve("missing.rec").toString()).startsWith("error: "));
+        assertTrue(run(0, "profile", file.toString(), "4").contains("the machine code wasn't captured"));
+    }
+
+    // Runs the command, expecting `status`; returns what it printed.
+    private static String run(int status, String... args) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int actual = Main.run(args, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+        String output = out.toString(StandardCharsets.UTF_8) + err.toString(StandardCharsets.UTF_8);
+        assertEquals(status, actual, output);
+        return output;
+    }
+
+    // Two windows: the chase's samples split between them, the others in one each.
+    private Path record(String arch) throws IOException {
+        Disassembler disassembler = Disassembler.forArchitecture(arch).orElseThrow();
+        // Scaled, which changes no share a rule looks at, to rank them in this order.
+        MethodRecord chase = method(arch, disassembler, "linked-list-sum.tsv", "LChase;", "sum", "(Ljava/util/List;)I",
+                1, BASE, CHASE_SCALE, index -> true);
+        MethodRecord firstHalf = method(arch, disassembler, "linked-list-sum.tsv", "LChase;", "sum",
+                "(Ljava/util/List;)I", 1, BASE, CHASE_SCALE, index -> index % 2 == 0);
+        MethodRecord secondHalf = method(arch, disassembler, "linked-list-sum.tsv", "LChase;", "sum",
+                "(Ljava/util/List;)I", 1, BASE, CHASE_SCALE, index -> index % 2 != 0);
+        MethodRecord call = method(arch, disassembler, "megamorphic-call-jdk25.tsv", "LShapes;", "sumAreas",
+                "([LShape;)D", 2, BASE + 0x10000, 100, index -> true);
+        MethodRecord string = method(arch, disassembler, "string-latin1.tsv", "LStringSum;", "testString", "()I", 3,
+                BASE + 0x20000, 1, index -> true);
+        assertTrue(chase.count() > call.count() && call.count() > string.count(), "listings in the expected order");
+        MethodRecord noCode = new MethodRecord(64, BASE + 0x30000, 1, 4, 0x80, 64, 4, "LNoCode;", "run", "()V", false,
+                new int[] {0}, new int[] {1}, null);
+        int shift = arch.equals("aarch64") ? 2 : 0;
+        Environment environment = new Environment(1_000_000_000L, "Linux", "6.1", arch, "glibc 2.35", 8,
+                "OpenJDK 64-Bit Server VM", "Vendor", "25+36", 25, "G1", 1L << 30, shift, List.of());
+        long all = chase.count() + call.count() + string.count() + 1;
+        Window first = new Window(1_000_000_000L, 2_000_000_000L, all, 0, 0, 0, 0,
+                nonEmpty(List.of(firstHalf, call, string, noCode)));
+        Window second = new Window(2_000_000_000L, 3_000_000_000L, secondHalf.count(), 0, 0, 0, 0,
+                nonEmpty(List.of(secondHalf)));
+        Path file = directory.resolve(arch + ".rec");
+        RecordingWriter.write(new Recording(environment, List.of(first, second)), file);
+        return file;
+    }
+
+    private static List<MethodRecord> nonEmpty(List<MethodRecord> methods) {
+        return methods.stream().filter(method -> method != null).toList();
+    }
+
+    private static long total(String arch, String listing) {
+        long total = 0;
+        for (String[] row : rows(arch, listing)) {
+            total += Long.parseLong(row[1]);
+        }
+        return total * CHASE_SCALE;
+    }
+
+    // A listing as a recorded method, its counts multiplied by `scale`, keeping only those
+    // at instructions `keep` accepts (by index); null if that leaves none.
+    private static MethodRecord method(String arch, Disassembler disassembler, String listing, String type,
+            String name, String signature, int compileId, long address, int scale, IntPredicate keep) {
+        List<String[]> rows = rows(arch, listing);
+        StringBuilder hex = new StringBuilder();
+        for (String[] row : rows) {
+            hex.append(row[0]).append(' ');
+        }
+        byte[] code = HexFormat.ofDelimiter(" ").parseHex(hex.toString().trim());
+        List<Instruction> instructions = disassembler.decodeAll(code, address);
+        assertEquals(rows.size(), instructions.size(), listing);
+        List<int[]> counted = new ArrayList<>();
+        long total = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            int count = Integer.parseInt(rows.get(i)[1]) * scale;
+            if (count > 0 && keep.test(i)) {
+                counted.add(new int[] {(int) (instructions.get(i).address() - address), count});
+                total += count;
+            }
+        }
+        if (total == 0) {
+            return null;
+        }
+        return new MethodRecord(code.length, address, total, compileId, 0x80, code.length, 4, type, name, signature,
+                false, counted.stream().mapToInt(pair -> pair[0]).toArray(),
+                counted.stream().mapToInt(pair -> pair[1]).toArray(), code);
+    }
+
+    private static List<String[]> rows(String arch, String listing) {
+        String resource = "/instructive/analyse/" + (arch.equals("aarch64") ? "" : "x86/") + listing;
+        try (InputStream in = MainTest.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IllegalArgumentException("no resource " + resource);
+            }
+            List<String[]> rows = new ArrayList<>();
+            for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+                if (!line.isBlank() && !line.startsWith("#")) {
+                    rows.add(line.split("\t"));
+                }
+            }
+            return rows;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}
