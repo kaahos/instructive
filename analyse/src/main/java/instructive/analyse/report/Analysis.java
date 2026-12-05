@@ -1,0 +1,341 @@
+package instructive.analyse.report;
+
+import instructive.analyse.AllocationInLoop;
+import instructive.analyse.AllocationInLoopRule;
+import instructive.analyse.AllocationModel;
+import instructive.analyse.BranchModel;
+import instructive.analyse.CardMarkInLoop;
+import instructive.analyse.CardMarkModel;
+import instructive.analyse.CardMarkRule;
+import instructive.analyse.CheckModel;
+import instructive.analyse.DependencyChain;
+import instructive.analyse.FailedCheck;
+import instructive.analyse.FailedCheckRule;
+import instructive.analyse.FetchInLoop;
+import instructive.analyse.FetchInLoopRule;
+import instructive.analyse.G1PostBarrierInLoop;
+import instructive.analyse.G1PostBarrierRule;
+import instructive.analyse.InductionModel;
+import instructive.analyse.InlineCacheModel;
+import instructive.analyse.LongDependencyChainRule;
+import instructive.analyse.MegamorphicCall;
+import instructive.analyse.MegamorphicCallRule;
+import instructive.analyse.MemoryOrderingModel;
+import instructive.analyse.MissedReductionVectorisation;
+import instructive.analyse.MissedReductionVectorisationRule;
+import instructive.analyse.MissedVectorisation;
+import instructive.analyse.MissedVectorisationRule;
+import instructive.analyse.NotUnrolledLoop;
+import instructive.analyse.NotUnrolledLoopRule;
+import instructive.analyse.PointerChase;
+import instructive.analyse.PointerChasingRule;
+import instructive.analyse.UnpredictableBranchRule;
+import instructive.analyse.UnpredictableBranches;
+import instructive.analyse.VectorisationModel;
+import instructive.parse.Disassembler;
+import instructive.parse.Instruction;
+import instructive.parse.RegisterModel;
+import instructive.recording.MethodRecord;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.ToLongFunction;
+import java.util.stream.Collectors;
+
+/**
+ * Applies every rule in {@code instructive.analyse} to one recorded method and describes
+ * each finding in one line: what was found, where (as offsets from the method's first
+ * instruction, as {@link ProfileListing} shows them) and how many samples it covers.
+ */
+public final class Analysis {
+    /** Each rule's name, as findings are labelled, and what its findings mean, in a sentence. */
+    public static final Map<String, String> RULES = rules();
+
+    private final Disassembler disassembler;
+    private final RegisterModel registers;
+    private final InductionModel induction;
+    private final CheckModel checks;
+    private final BranchModel branches;
+    private final InlineCacheModel inlineCaches;
+    private final VectorisationModel vectorisation;
+    private final MemoryOrderingModel ordering;
+    private final AllocationModel allocation;
+    private final CardMarkModel cardMarks;
+
+    private Analysis(String arch) {
+        disassembler = require(Disassembler.forArchitecture(arch), arch);
+        registers = require(RegisterModel.forArchitecture(arch), arch);
+        induction = require(InductionModel.forArchitecture(arch), arch);
+        checks = require(CheckModel.forArchitecture(arch), arch);
+        branches = require(BranchModel.forArchitecture(arch), arch);
+        inlineCaches = require(InlineCacheModel.forArchitecture(arch), arch);
+        vectorisation = require(VectorisationModel.forArchitecture(arch), arch);
+        ordering = require(MemoryOrderingModel.forArchitecture(arch), arch);
+        allocation = require(AllocationModel.forArchitecture(arch), arch);
+        cardMarks = require(CardMarkModel.forArchitecture(arch), arch);
+    }
+
+    /**
+     * The analysis of code from an {@code os.arch}, as a recording's environment names it.
+     *
+     * @throws IllegalArgumentException if the architecture isn't supported
+     */
+    public static Analysis forArchitecture(String arch) {
+        return new Analysis(arch);
+    }
+
+    private static <T> T require(Optional<T> model, String arch) {
+        return model.orElseThrow(() -> new IllegalArgumentException("unsupported architecture: " + arch));
+    }
+
+    /** The disassembler for the architecture. */
+    public Disassembler disassembler() {
+        return disassembler;
+    }
+
+    /**
+     * One rule's finding.
+     *
+     * @param rule    the rule's name, a key of {@link #RULES}
+     * @param samples the samples the finding covers, by which findings are ranked
+     * @param summary what was found and where, in one line
+     */
+    public record Finding(String rule, long samples, String summary) {}
+
+    /**
+     * Every rule's findings in {@code method}, the ones covering most samples first; empty
+     * if its code wasn't captured.
+     */
+    public List<Finding> apply(MethodRecord method) {
+        if (method.code() == null) {
+            return List.of();
+        }
+        long base = method.codeBegin();
+        List<Instruction> code = disassembler.decodeAll(method.code(), base);
+        ToLongFunction<Instruction> samples = instruction -> method.countAt((int) (instruction.address() - base));
+        Describer describe = new Describer(base);
+        List<Finding> findings = new ArrayList<>();
+        add(findings, "LongDependencyChain", new LongDependencyChainRule().apply(code, registers, samples),
+                DependencyChain::samples, describe::chain);
+        add(findings, "NotUnrolledLoop", new NotUnrolledLoopRule(induction).apply(code, registers, samples),
+                NotUnrolledLoop::samples, describe::notUnrolled);
+        add(findings, "PointerChasing", new PointerChasingRule().apply(code, registers, samples),
+                PointerChase::chaseSamples, describe::pointerChase);
+        add(findings, "FailedCheck", new FailedCheckRule(checks).apply(code, registers, samples),
+                FailedCheck::samples, describe::failedCheck);
+        add(findings, "UnpredictableBranch", new UnpredictableBranchRule(branches).apply(code, registers, samples),
+                UnpredictableBranches::samples, describe::unpredictable);
+        add(findings, "MegamorphicCall", new MegamorphicCallRule(inlineCaches).apply(code, samples),
+                MegamorphicCall::samples, describe::megamorphic);
+        add(findings, "MissedVectorisation", new MissedVectorisationRule(vectorisation).apply(code, registers, samples),
+                MissedVectorisation::samples, describe::missedVectorisation);
+        add(findings, "MissedReductionVectorisation",
+                new MissedReductionVectorisationRule(vectorisation).apply(code, registers, samples),
+                MissedReductionVectorisation::samples, describe::missedReduction);
+        add(findings, "FetchInLoop", new FetchInLoopRule(ordering).apply(code, samples),
+                FetchInLoop::samples, describe::fetchInLoop);
+        add(findings, "AllocationInLoop", new AllocationInLoopRule(allocation).apply(code, registers, samples),
+                AllocationInLoop::samples, describe::allocation);
+        add(findings, "CardMark", new CardMarkRule(cardMarks).apply(code, registers, samples),
+                CardMarkInLoop::samples, describe::cardMark);
+        add(findings, "G1PostBarrier", new G1PostBarrierRule(cardMarks).apply(code, registers, samples),
+                G1PostBarrierInLoop::samples, describe::g1Barrier);
+        findings.sort(Comparator.comparingLong(Finding::samples).reversed());
+        return findings;
+    }
+
+    private static <T> void add(List<Finding> findings, String rule, List<T> found, ToLongFunction<T> samples,
+            Function<T, String> summary) {
+        for (T finding : found) {
+            findings.add(new Finding(rule, samples.applyAsLong(finding), summary.apply(finding)));
+        }
+    }
+
+    private static Map<String, String> rules() {
+        Map<String, String> rules = new LinkedHashMap<>();
+        rules.put("LongDependencyChain", "a chain of instructions that must run one after another; loop-carried, "
+                + "every iteration waits for the previous one's result, so the loop runs no faster than the chain's latency");
+        rules.put("NotUnrolledLoop", "a hot loop handling one element per iteration: C2 didn't unroll it, often "
+                + "because of a call that wasn't inlined or a loop it couldn't treat as counted");
+        rules.put("PointerChasing", "each iteration loads the address the next one loads from (node = node.next): "
+                + "serialised on load latency, and on cache misses");
+        rules.put("FailedCheck", "an explicit null or range check: one that failed and was recompiled to branch to "
+                + "a throw, or a range check left in a loop as an uncommon trap");
+        rules.put("UnpredictableBranch", "branches on loaded data whose targets get the samples a misprediction "
+                + "leaves: the data's pattern defeats the branch predictor");
+        rules.put("MegamorphicCall", "a virtual or interface call dispatched through a vtable or itable stub: too "
+                + "many receiver types to inline");
+        rules.put("MissedVectorisation", "an unrolled loop doing the same scalar work on adjacent elements where "
+                + "SIMD could, often because arrays at different offsets might alias");
+        rules.put("MissedReductionVectorisation", "an unrolled reduction (sum, and, or, xor, multiply) combining "
+                + "elements into one accumulator one at a time, a serial chain, where SIMD lanes or several "
+                + "accumulators could combine them independently");
+        rules.put("FetchInLoop", "atomic or ordered memory accesses (atomics, volatiles, fences) on every iteration, "
+                + "which can't overlap and stall on contended cache lines");
+        rules.put("AllocationInLoop", "heap allocation on every iteration (boxing, new objects or arrays): "
+                + "allocation and later GC work");
+        rules.put("CardMark", "the Serial/Parallel GC card mark after every reference store: an extra store into a "
+                + "card table that threads storing nearby share");
+        rules.put("G1PostBarrier", "G1's post-write barrier running past its region filter (references stored "
+                + "across regions, old to young): a fence and card work per store");
+        return Collections.unmodifiableMap(rules);
+    }
+
+    // Describes findings, with addresses as offsets from the method's first instruction.
+    private record Describer(long base) {
+        String at(Instruction instruction) {
+            return offset(instruction.address());
+        }
+
+        String offset(long address) {
+            return "+0x" + Long.toHexString(address - base);
+        }
+
+        // "+0x90 lsl, +0x94 sub, ..." for at most `limit` instructions.
+        String list(List<Instruction> instructions, int limit) {
+            String listed = instructions.stream().limit(limit)
+                    .map(instruction -> at(instruction) + " " + instruction.mnemonic())
+                    .collect(Collectors.joining(", "));
+            return instructions.size() > limit ? listed + ", ... (" + instructions.size() + " in all)" : listed;
+        }
+
+        String percent(long part, long whole) {
+            return String.format(Locale.ROOT, "%.0f%%", whole == 0 ? 0.0 : 100.0 * part / whole);
+        }
+
+        String chain(DependencyChain chain) {
+            if (chain.kind() == DependencyChain.Kind.LOOP_CARRIED) {
+                return String.format(Locale.ROOT,
+                        "loop %s: recurrence of %d dependent instructions carried in %s (%s); %d of the loop's %d "
+                                + "samples on its %d instructions",
+                        offset(chain.loopHeader().orElse(base)), chain.criticalPathLength(),
+                        chain.carriedRegister().orElse("?"), list(chain.criticalPath(), 6), chain.samples(),
+                        chain.spanSamples(), chain.length());
+            }
+            List<Instruction> path = chain.criticalPath();
+            return String.format(Locale.ROOT, "%s..%s: straight-line chain of %d dependent instructions; %d of the "
+                            + "span's %d samples on it",
+                    at(path.get(0)), at(path.get(path.size() - 1)), chain.criticalPathLength(), chain.samples(),
+                    chain.spanSamples());
+        }
+
+        String notUnrolled(NotUnrolledLoop loop) {
+            String calls = loop.calls().isEmpty() ? "no calls"
+                    : "calls " + loop.calls().stream().map(call -> at(call) + " " + call.text())
+                            .collect(Collectors.joining(", "));
+            return String.format(Locale.ROOT, "loop %s (%d instructions, %d samples): one element per iteration, "
+                            + "induction variable %s steps by %d (%s); %s",
+                    offset(loop.header()), loop.length(), loop.samples(), loop.inductionVariable(), loop.step(),
+                    loop.wide() ? "64-bit" : "32-bit", calls);
+        }
+
+        String pointerChase(PointerChase chase) {
+            return String.format(Locale.ROOT, "loop %s (%d samples): pointer carried in %s through %d dependent "
+                            + "load(s) per iteration (%s), %d further dereference(s); %d samples (%s) on the chase "
+                            + "and what uses it",
+                    offset(chase.loopHeader()), chase.samples(), chase.carriedRegister(), chase.loads().size(),
+                    list(chase.loads(), 4), chase.dereferences().size(), chase.chaseSamples(),
+                    percent(chase.chaseSamples(), chase.samples()));
+        }
+
+        String failedCheck(FailedCheck check) {
+            String kind = check.kind() == FailedCheck.Kind.NULL_CHECK ? "null check" : "range check";
+            String failure;
+            if (check.failure() == FailedCheck.Failure.THROW) {
+                failure = "branches to a throw at " + offset(check.failurePath()) + " (it has failed before)";
+            } else {
+                int reason = check.trapReason().orElse(-1);
+                failure = "uncommon trap at " + offset(check.failurePath()) + " (reason " + reason
+                        + (reason == 3 ? " range_check" : "") + ", action " + check.trapAction().orElse(-1) + ")";
+            }
+            return String.format(Locale.ROOT, "%s %s, %d check(s) (%s)%s; %d samples on the checked code",
+                    kind, failure, check.checks().size(), list(check.checks(), 4),
+                    check.inLoop() ? " in a loop" : "", check.samples());
+        }
+
+        String unpredictable(UnpredictableBranches found) {
+            List<Instruction> branchList = found.branches().stream().map(UnpredictableBranches.Branch::branch).toList();
+            return String.format(Locale.ROOT, "loop %s (%d samples): %d branch(es) on loaded data (%s); %d samples "
+                            + "(%s) land where mispredictions would",
+                    offset(found.loopHeader()), found.samples(), branchList.size(), list(branchList, 4),
+                    found.landingSamples(), percent(found.landingSamples(), found.samples()));
+        }
+
+        String megamorphic(MegamorphicCall call) {
+            return String.format(Locale.ROOT, "call %s %s dispatches through a stub: %d samples, %s of %s",
+                    at(call.call()), call.call().text(), call.samples(), percent(call.samples(), call.loopSamples()),
+                    call.inLoop() ? "loop " + offset(call.loopHeader()) + "'s" : "the method's");
+        }
+
+        String missedVectorisation(MissedVectorisation missed) {
+            return String.format(Locale.ROOT, "loop %s (%d samples): %d scalar copies of [%s] on %d-byte elements "
+                            + "per iteration, not vectorised",
+                    offset(missed.header()), missed.samples(), missed.lanes(), mnemonics(missed.operations()),
+                    missed.elementSize());
+        }
+
+        String missedReduction(MissedReductionVectorisation missed) {
+            String operations = missed.elementOperations().isEmpty() ? ""
+                    : ", each element computed with [" + mnemonics(missed.elementOperations()) + "]";
+            return String.format(Locale.ROOT, "loop %s (%d samples): %d elements of %d byte(s) per iteration reduced "
+                            + "one after another with %s into %s (%s)%s",
+                    offset(missed.header()), missed.samples(), missed.lanes(), missed.elementSize(), missed.operation(),
+                    missed.carriedRegister(), list(missed.reductions(), 4), operations);
+        }
+
+        String fetchInLoop(FetchInLoop fetch) {
+            String accesses = fetch.accesses().stream().limit(4)
+                    .map(access -> at(access.instruction()) + " " + access.instruction().mnemonic() + " "
+                            + access.ordering())
+                    .collect(Collectors.joining(", "));
+            if (fetch.accesses().size() > 4) {
+                accesses += ", ...";
+            }
+            return String.format(Locale.ROOT, "loop %s (%d samples): %d atomic or ordered access(es) (%s); %d "
+                            + "samples (%s) on or just after them",
+                    offset(fetch.header()), fetch.samples(), fetch.accesses().size(), accesses,
+                    fetch.accessSamples(), percent(fetch.accessSamples(), fetch.samples()));
+        }
+
+        String allocation(AllocationInLoop loop) {
+            String allocations = loop.allocations().stream().limit(4)
+                    .map(allocation -> (allocation.size().isPresent() ? allocation.size().getAsLong() + " bytes"
+                            : "computed size") + " at " + at(allocation.store()))
+                    .collect(Collectors.joining(", "));
+            return String.format(Locale.ROOT, "loop %s (%d samples): %d inline allocation(s) (%s); %d samples "
+                            + "(%s) on allocating and initialising",
+                    offset(loop.header()), loop.samples(), loop.allocations().size(), allocations,
+                    loop.allocationSamples(), percent(loop.allocationSamples(), loop.samples()));
+        }
+
+        String cardMark(CardMarkInLoop loop) {
+            long conditional = loop.marks().stream().filter(CardMarkInLoop.CardMark::conditional).count();
+            return String.format(Locale.ROOT, "loop %s (%d samples): %d card mark(s)%s after reference stores (%s); "
+                            + "%d samples (%s) on the barriers",
+                    offset(loop.header()), loop.samples(), loop.marks().size(),
+                    conditional == loop.marks().size() ? ", checked first" : conditional == 0 ? "" : ", some checked",
+                    list(loop.marks().stream().map(CardMarkInLoop.CardMark::referenceStore).toList(), 4),
+                    loop.barrierSamples(), percent(loop.barrierSamples(), loop.samples()));
+        }
+
+        String g1Barrier(G1PostBarrierInLoop loop) {
+            String regions = loop.barriers().stream().map(barrier -> (barrier.regionSize() >> 20) + " MiB")
+                    .distinct().collect(Collectors.joining(", "));
+            return String.format(Locale.ROOT, "loop %s (%d samples): %d post-barrier(s) after reference stores (%s), "
+                            + "regions of %s; %d samples (%s) past the region filter",
+                    offset(loop.header()), loop.samples(), loop.barriers().size(),
+                    list(loop.barriers().stream().map(G1PostBarrierInLoop.Barrier::referenceStore).toList(), 4),
+                    regions, loop.barrierSamples(), percent(loop.barrierSamples(), loop.samples()));
+        }
+
+        private static String mnemonics(List<Instruction> instructions) {
+            return instructions.stream().map(Instruction::mnemonic).collect(Collectors.joining(", "));
+        }
+    }
+}

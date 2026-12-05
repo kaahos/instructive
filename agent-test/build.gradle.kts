@@ -32,6 +32,11 @@ tasks.withType<Test>().configureEach {
     }
     // The agent's native unit tests run wherever its integration tests do, CI included.
     dependsOn(":agent:nativeTest")
+    // CommandLineToolTest runs the command-line tool as it is distributed.
+    dependsOn(":cli:dist")
+    val cli = project(":cli").layout.buildDirectory.dir("instructive")
+    inputs.dir(cli)
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dinstructive.cli=${cli.get().asFile.absolutePath}") })
     inputs.files(agentJar)
     // The JIT's log: what was compiled, at which tier and with which compile id, what was
     // made not entrant, and (JDK 17's sweeper) flushed. One file per test JVM, with the

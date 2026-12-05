@@ -113,9 +113,21 @@ val externalNativeLibs: List<String> = providers.gradleProperty("instructive.nat
 // -Pinstructive.buildNative=false -Pinstructive.nativeLibs=<dir>.
 val buildNative: Boolean = providers.gradleProperty("instructive.buildNative").map(String::toBoolean).getOrElse(true)
 
+// The recording module, which Recorder writes with, is bundled into the agent jar: an
+// agent attached to a running JVM has nothing on its class path but its own jar. It has
+// no dependencies of its own.
+val bundled = configurations.create("bundled") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
 val jvmJar = tasks.register<Jar>("jvmJar") {
     archiveBaseName = "agent"
     from(jvm.output)
+    from(bundled.elements.map { jars -> jars.map { zipTree(it.asFile) } }) {
+        exclude("META-INF/**")
+    }
     // The locally built library wins over an external one for the same platform.
     if (buildNative) {
         from(nativeLibs)
@@ -184,13 +196,13 @@ val agentJar = configurations.create("agentJar") {
 }
 
 // The Java side uses the parse module's disassembler (InstructionProfileFormatter) and
-// the recording module's writer (Recorder). Declaring them on agentJar too passes them on
-// to projects that consume the agent jar.
+// the recording module's writer (Recorder). Declaring parse on agentJar too passes it on
+// to projects that consume the agent jar; recording's classes are in the jar itself.
 dependencies {
     "jvmImplementation"(project(":parse"))
     "jvmImplementation"(project(":recording"))
     agentJar(project(":parse"))
-    agentJar(project(":recording"))
+    bundled(project(":recording"))
 }
 
 artifacts {

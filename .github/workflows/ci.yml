@@ -113,8 +113,8 @@ jobs:
           pattern: native-*
           path: native
           merge-multiple: true
-      - name: Build jar
-        run: ./gradlew :agent:jvmJar -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native"
+      - name: Build jar and command-line tool
+        run: ./gradlew :agent:jvmJar :cli:dist -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native"
       - name: Check native libraries
         run: |
           jar=$(ls agent/build/libs/agent-*.jar)
@@ -124,8 +124,16 @@ jobs:
           done
           unzip -l "$jar" | grep native-libs/
           if unzip -l "$jar" | grep -q '\.dylib'; then echo "unexpected .dylib in $jar"; exit 1; fi
+      # A tarball keeps bin/instructive executable, which an artifact's zip wouldn't.
+      - name: Pack command-line tool
+        run: tar -czf instructive-cli.tar.gz -C cli/build instructive
       - uses: actions/upload-artifact@v7
         with:
           name: agent-jar
           path: agent/build/libs/agent-*.jar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instructive-cli
+          path: instructive-cli.tar.gz
           if-no-files-found: error

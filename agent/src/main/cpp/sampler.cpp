@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #include "ucontext_pc.h"
 
@@ -11,6 +12,24 @@ namespace instructive {
 namespace {
 
 std::atomic<Sampler*> instance{nullptr};
+
+// JVMTI callbacks running now. The destructor waits for it to drop to zero after
+// clearing the instance, so no callback still uses a sampler it loaded before.
+std::atomic<int> callbacks_in_flight{0};
+
+// Held by each JVMTI callback for as long as it may use the instance it loads. The
+// increment and the destructor's clearing of the instance are sequentially consistent,
+// so either the destructor sees this callback in flight or the callback sees no
+// instance.
+class CallbackScope {
+public:
+    CallbackScope() { callbacks_in_flight.fetch_add(1); }
+    ~CallbackScope() { callbacks_in_flight.fetch_sub(1); }
+    Sampler* sampler() const { return instance.load(); }
+
+    CallbackScope(const CallbackScope&) = delete;
+    CallbackScope& operator=(const CallbackScope&) = delete;
+};
 
 // The smallest segment size HotSpot allows (CodeCacheSegmentSize is at least
 // CodeEntryAlignment, itself at least 16), used when the real one can't be read.
@@ -43,7 +62,13 @@ Sampler::~Sampler() {
     jvmti_->SetEventNotificationMode(JVMTI_DISABLE, JVMTI_EVENT_COMPILED_METHOD_UNLOAD, nullptr);
     jvmti_->SetEventNotificationMode(JVMTI_DISABLE, JVMTI_EVENT_THREAD_START, nullptr);
     jvmti_->SetEventNotificationMode(JVMTI_DISABLE, JVMTI_EVENT_THREAD_END, nullptr);
-    instance.store(nullptr, std::memory_order_release);
+    jvmti_->SetEventNotificationMode(JVMTI_DISABLE, JVMTI_EVENT_DYNAMIC_CODE_GENERATED, nullptr);
+    instance.store(nullptr);
+    // A JVMTI callback posted before the events were disabled may still be using the
+    // instance it loaded.
+    while (callbacks_in_flight.load() != 0) {
+        std::this_thread::yield();
+    }
     // A signal handler that loaded the instance before it was cleared may still be
     // reading the map.
     compiled_methods_->synchronize();
@@ -93,7 +118,8 @@ bool Sampler::enable_method_tracking() {
 void JNICALL Sampler::on_compiled_method_load(jvmtiEnv* jvmti, jmethodID method, jint code_size,
                                               const void* code_addr, jint map_length,
                                               const jvmtiAddrLocationMap* map, const void* compile_info) {
-    Sampler* sampler = instance.load(std::memory_order_acquire);
+    CallbackScope scope;
+    Sampler* sampler = scope.sampler();
     if (sampler == nullptr || code_size <= 0) {
         return;
     }
@@ -189,7 +215,8 @@ std::string Sampler::method_name(uint32_t class_code, uint32_t name_code, uint32
 }
 
 void JNICALL Sampler::on_compiled_method_unload(jvmtiEnv* jvmti, jmethodID method, const void* code_addr) {
-    Sampler* sampler = instance.load(std::memory_order_acquire);
+    CallbackScope scope;
+    Sampler* sampler = scope.sampler();
     if (sampler != nullptr) {
         sampler->compiled_methods_->remove(method, reinterpret_cast<uintptr_t>(code_addr));
     }
@@ -199,7 +226,8 @@ void JNICALL Sampler::on_compiled_method_unload(jvmtiEnv* jvmti, jmethodID metho
 // them, so this may wait for signal handlers before freeing the table it replaced.
 void JNICALL Sampler::on_dynamic_code_generated(jvmtiEnv* jvmti, const char* name, const void* address,
                                                 jint length) {
-    Sampler* sampler = instance.load(std::memory_order_acquire);
+    CallbackScope scope;
+    Sampler* sampler = scope.sampler();
     if (sampler == nullptr || length <= 0 || !DispatchStubs::is_dispatch_stub(name)) {
         return;
     }
@@ -214,14 +242,16 @@ void JNICALL Sampler::on_dynamic_code_generated(jvmtiEnv* jvmti, const char* nam
 
 // Both run on the thread that is starting or ending.
 void JNICALL Sampler::on_thread_start(jvmtiEnv* jvmti, JNIEnv* env, jthread thread) {
-    Sampler* sampler = instance.load(std::memory_order_acquire);
+    CallbackScope scope;
+    Sampler* sampler = scope.sampler();
     if (sampler != nullptr) {
         sampler->timer_.thread_started();
     }
 }
 
 void JNICALL Sampler::on_thread_end(jvmtiEnv* jvmti, JNIEnv* env, jthread thread) {
-    Sampler* sampler = instance.load(std::memory_order_acquire);
+    CallbackScope scope;
+    Sampler* sampler = scope.sampler();
     if (sampler != nullptr) {
         sampler->timer_.thread_ended();
     }

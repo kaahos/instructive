@@ -228,4 +228,14 @@ JNIEXPORT jboolean JNICALL Java_instructive_agent_Sampler_isRunning0(JNIEnv* env
     return sampler->running() ? JNI_TRUE : JNI_FALSE;
 }
 
+// Destroys the sampler now, as JNI_OnUnload would, for instructive.agent.Sampler.dispose():
+// sampling stops, the SIGPROF handler before ours is restored, the JVMTI environment is
+// disposed and the native storage unmapped, so the buffers Java holds over it must never
+// be read again. The library stays loaded until its class loader is collected, and
+// JNI_OnUnload then has nothing left to do. No other native method may be called after it.
+JNIEXPORT void JNICALL Java_instructive_agent_Sampler_dispose0(JNIEnv* env, jclass cls) {
+    delete sampler;
+    sampler = nullptr;
+}
+
 }

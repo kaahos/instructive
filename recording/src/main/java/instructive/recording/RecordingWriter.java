@@ -104,13 +104,15 @@ public final class RecordingWriter implements Closeable {
     }
 
     // The encoder's growth: a mapping of the same file, at least `needed` bytes and
-    // double the last. The old mapping is unmapped when collected.
+    // double the last. The encoder uses only the new one, so the old one is unmapped.
     private ByteBuffer remap(ByteBuffer current, long needed) throws IOException {
         if (needed > MAX_CAPACITY) {
             throw new IOException("the recording would pass " + MAX_CAPACITY + " bytes");
         }
         long capacity = Math.min(MAX_CAPACITY, Math.max(needed, 2L * current.capacity()));
-        return channel.map(FileChannel.MapMode.READ_WRITE, 0, capacity);
+        ByteBuffer bigger = channel.map(FileChannel.MapMode.READ_WRITE, 0, capacity);
+        Unmapper.unmap(current);
+        return bigger;
     }
 
     /**
@@ -161,7 +163,8 @@ public final class RecordingWriter implements Closeable {
             encoder.position(0);
             chunks.prefix(environment, encoder);
             ((MappedByteBuffer) encoder.buffer()).force();
-            // Unmapped when collected; nothing reads past the end once truncated.
+            // Nothing uses the mapping once closed.
+            Unmapper.unmap(encoder.buffer());
             channel.truncate(end + length);
         } catch (UncheckedIOException e) {
             throw e.getCause();
