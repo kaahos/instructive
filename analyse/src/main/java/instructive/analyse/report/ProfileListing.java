@@ -1,5 +1,7 @@
 package instructive.analyse.report;
 
+import instructive.analyse.InstructionCosts;
+import instructive.analyse.Microarchitecture;
 import instructive.parse.Disassembler;
 import instructive.parse.Instruction;
 import instructive.recording.MethodRecord;
@@ -12,17 +14,19 @@ import java.util.Locale;
  * Prints a recorded method's instructions with the samples on each:
  *
  * <pre>
- *   offset   instruction                        count       %
- *   +0x0d0   mov w14, w11                           5    2.84%
+ *   offset   instruction                        lat  rtput    count       %
+ *   +0x0d0   mov w14, w11                         1   0.25        5    2.84%
  *   ...
- *   +0x1e4   b.le 0x137ad5610 &lt;+0xd0&gt;              17    9.66%
+ *   +0x1e4   b.le 0x137ad5610 &lt;+0xd0&gt;            1   0.50       17    9.66%
  * </pre>
  *
  * <p>Offsets are from the method's first instruction, as rule findings give them; a
  * direct branch within the method is annotated with its target's offset. By default only
  * sampled instructions are listed, with {@code ...} where instructions are skipped;
  * a range of offsets, or the whole method, can be listed instead, every instruction
- * included.
+ * included. With costs, each instruction's latency and reciprocal throughput in cycles,
+ * on the microarchitecture the recording was made on, are shown too (blank where the
+ * model has none).
  *
  * @param disassembler decodes the method's code
  * @param from         the first offset to list, 0 for the start
@@ -30,8 +34,14 @@ import java.util.Locale;
  *                     for the end
  * @param everything   whether to list unsampled instructions too
  * @param bytes        whether to show each instruction's bytes
+ * @param costs        the microarchitecture whose costs to show, or null for none
  */
-public record ProfileListing(Disassembler disassembler, int from, int to, boolean everything, boolean bytes) {
+public record ProfileListing(Disassembler disassembler, int from, int to, boolean everything, boolean bytes,
+        Microarchitecture costs) {
+
+    public ProfileListing(Disassembler disassembler, int from, int to, boolean everything, boolean bytes) {
+        this(disassembler, from, to, everything, bytes, null);
+    }
 
     /** Lists only the sampled instructions of the whole method. */
     public static ProfileListing sampled(Disassembler disassembler) {
@@ -58,10 +68,15 @@ public record ProfileListing(Disassembler disassembler, int from, int to, boolea
             bytesWidth = Math.max(bytesWidth, row.bytes.length());
             instructionWidth = Math.max(instructionWidth, row.instruction.length());
         }
+        if (costs != null) {
+            out.printf(Locale.ROOT, "  lat, rtput: latency and reciprocal throughput in cycles on %s (%s)%n",
+                    costs.costs().cpu(), costs.reason());
+        }
         out.println();
         String bytesHeader = bytes ? String.format(Locale.ROOT, "  %-" + bytesWidth + "s", "bytes") : "";
-        out.printf(Locale.ROOT, "  %-8s%s  %-" + instructionWidth + "s  %7s  %7s%n", "offset", bytesHeader,
-                "instruction", "count", "%");
+        String costsHeader = costs == null ? "" : String.format(Locale.ROOT, "  %4s  %5s", "lat", "rtput");
+        out.printf(Locale.ROOT, "  %-8s%s  %-" + instructionWidth + "s%s  %7s  %7s%n", "offset", bytesHeader,
+                "instruction", costsHeader, "count", "%");
         int previousEnd = -1;
         for (Row row : rows) {
             if (previousEnd >= 0 && row.offset != previousEnd) {
@@ -72,13 +87,16 @@ public record ProfileListing(Disassembler disassembler, int from, int to, boolea
             String percent = row.count == 0 ? ""
                     : String.format(Locale.ROOT, "%6.2f%%", method.count() == 0 ? 0 : 100.0 * row.count / method.count());
             String bytesColumn = bytes ? String.format(Locale.ROOT, "  %-" + bytesWidth + "s", row.bytes) : "";
-            String line = String.format(Locale.ROOT, "  %-8s%s  %-" + instructionWidth + "s  %7s  %7s",
-                    "+0x" + Integer.toHexString(row.offset), bytesColumn, row.instruction, count, percent);
+            String costsColumn = costs == null ? "" : row.cost == null ? String.format(Locale.ROOT, "  %4s  %5s", "", "")
+                    : String.format(Locale.ROOT, "  %4d  %5.2f", row.cost.latency(), row.cost.reciprocalThroughput());
+            String line = String.format(Locale.ROOT, "  %-8s%s  %-" + instructionWidth + "s%s  %7s  %7s",
+                    "+0x" + Integer.toHexString(row.offset), bytesColumn, row.instruction, costsColumn, count, percent);
             out.println(line.stripTrailing());
         }
     }
 
-    private record Row(int offset, int length, String bytes, String instruction, long count) {}
+    private record Row(int offset, int length, String bytes, String instruction, InstructionCosts.Cost cost,
+            long count) {}
 
     private List<Row> rows(MethodRecord method) {
         long base = method.codeBegin();
@@ -92,7 +110,8 @@ public record ProfileListing(Disassembler disassembler, int from, int to, boolea
             long count = samples(method, offset, instruction.length());
             if (everything || count > 0) {
                 rows.add(new Row(offset, instruction.length(), hex(code, offset, instruction.length()),
-                        text(instruction, method), count));
+                        text(instruction, method), costs == null ? null : costs.costs().of(instruction).orElse(null),
+                        count));
             }
         }
         return rows;

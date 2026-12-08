@@ -357,6 +357,8 @@ public final class RecordingWriter implements Closeable {
             out.writeString(flags.get(i).name());
             out.writeString(flags.get(i).value());
         }
+        out.writeString(environment.cpu());
+        out.writeString(environment.cpuName());
     }
 
     // A compilation: its code's address and compile id. Mutable only so a lookup can reuse

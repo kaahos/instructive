@@ -10,8 +10,11 @@ public final class RecordingFormat {
     /** The major version written; readers reject any other. */
     public static final int MAJOR_VERSION = 1;
 
-    /** The minor version written; readers read this one and earlier. */
-    public static final int MINOR_VERSION = 0;
+    /**
+     * The minor version written; readers read this one and earlier. 1 added the CPU's
+     * identification and name to the HEADER.
+     */
+    public static final int MINOR_VERSION = 1;
 
     static final int HEADER = 0x01;
     static final int DICTIONARY = 0x02;

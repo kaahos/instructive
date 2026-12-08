@@ -14,6 +14,9 @@
 #if defined(__GLIBC__)
 #include <gnu/libc-version.h>
 #endif
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 // The library is loaded with System.load (via instructive.agent.NativeLibraryLoader),
 // not as a JVMTI agent: Agent_OnLoad/Agent_OnAttach are deliberately not defined. The
@@ -218,6 +221,54 @@ JNIEXPORT jstring JNICALL Java_instructive_agent_Sampler_libc0(JNIEnv* env, jcla
     std::string libc;
 #endif
     return env->NewStringUTF(libc.c_str());
+}
+
+#if defined(__APPLE__)
+namespace {
+
+std::string sysctl_string(const char* name) {
+    char value[256];
+    size_t length = sizeof(value);
+    if (sysctlbyname(name, value, &length, nullptr, 0) != 0 || length == 0) {
+        return "";
+    }
+    return std::string(value, strnlen(value, length));
+}
+
+#if defined(__x86_64__)
+std::string sysctl_int(const char* name) {
+    int value = 0;
+    size_t length = sizeof(value);
+    return sysctlbyname(name, &value, &length, nullptr, 0) == 0 ? std::to_string(value) : "?";
+}
+#endif
+
+}  // namespace
+#endif
+
+// The CPU's identification and model name, tab-separated, as the recording's HEADER
+// holds them (see recording/FORMAT.md), for instructive.agent.CpuIdentity on macOS:
+// "translated" under Rosetta 2, "x86 <vendor> <family> <model> <stepping>" on Intel Macs,
+// empty on Apple silicon, whose name ("Apple M2") identifies it. Null elsewhere: Linux
+// has /proc/cpuinfo, which Java reads.
+JNIEXPORT jstring JNICALL Java_instructive_agent_Sampler_cpu0(JNIEnv* env, jclass cls) {
+#if defined(__APPLE__)
+    std::string id;
+    int translated = 0;
+    size_t length = sizeof(translated);
+    if (sysctlbyname("sysctl.proc_translated", &translated, &length, nullptr, 0) == 0 && translated) {
+        id = "translated";
+    } else {
+#if defined(__x86_64__)
+        id = "x86 " + sysctl_string("machdep.cpu.vendor") + " " + sysctl_int("machdep.cpu.family") + " " +
+             sysctl_int("machdep.cpu.model") + " " + sysctl_int("machdep.cpu.stepping");
+#endif
+    }
+    std::string result = id + "\t" + sysctl_string("machdep.cpu.brand_string");
+    return env->NewStringUTF(result.c_str());
+#else
+    return nullptr;
+#endif
 }
 
 JNIEXPORT void JNICALL Java_instructive_agent_Sampler_resetCounts0(JNIEnv* env, jclass cls) {

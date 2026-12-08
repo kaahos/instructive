@@ -161,6 +161,7 @@ model and the samples per instruction, and returns its findings hottest first.
 | `AllocationInLoopRule` | hot loops that allocate from the TLAB: autoboxing, and objects and arrays created per element, that escape analysis didn't remove | [Finding allocation in hot loops](#finding-allocation-in-hot-loops) |
 | `CardMarkRule` | hot loops storing references with the Serial and Parallel collectors' card-marking barrier, unconditional or with `-XX:+UseCondCardMark` | [Finding card-marking store barriers](#finding-card-marking-store-barriers) |
 | `G1PostBarrierRule` | hot loops where G1's post-barrier has a large share of the samples: references to young objects stored into old ones | [Finding expensive G1 write barriers](#finding-expensive-g1-write-barriers) |
+| `SlowInstructionRule` | instructions that cost far more than those around them on the core the profile was taken on (division, square roots, some shuffles), and whether they bound their loop by latency or by throughput | [Finding slow instructions](#finding-slow-instructions) |
 
 ## Finding long dependency chains
 
@@ -2243,6 +2244,199 @@ JDK 17, the barrier checks the appender's own address (`x27`), which the loop ne
 the rule treats a register the loop doesn't write as a value's source in its own right, so
 it still ties the barrier to its store.
 
+## Finding slow instructions
+
+Some instructions cost many times what the ones around them do: an integer division takes
+10-20 cycles where an add takes one, and the divider takes no new division until it is
+nearly done with the last. Timer samples show where the time goes, but not that an
+instruction is expensive, and a few divisions among dozens of cheap instructions are easy
+to miss. What an instruction costs depends on the core, so the agent records which CPU the
+JVM ran on, and `analyse` looks its instructions up in tables of LLVM's model of that core:
+latency, reciprocal throughput, micro-ops and the execution units each one occupies.
+
+### Dividing, and dividing on the carried chain
+
+```java
+static long divide(int[] a, int[] b) {
+    int sum = 0;
+    for (int i = 0; i < a.length; i++) {
+        sum += a[i] / b[i];
+    }
+    return sum;
+}
+
+static long remainderChain(int[] a, int modulus) {
+    int r = 1;
+    for (int i = 0; i < a.length; i++) {
+        r = (r * 31 + a[i]) % modulus;
+    }
+    return r;
+}
+```
+
+Over 4,096 random `int`s (divisors from 1 to 1000), with the kernels kept out of line, on
+an M2 (macOS, JDK 25):
+
+| kernel | ns/element |
+|---|---|
+| `sum += a[i] * b[i]` | 0.204 |
+| `sum += a[i] / b[i]` | 0.577 |
+| `r = (r * 31 + a[i]) % modulus` | 3.995 |
+| `sum += Math.sqrt(a[i])` (`double[]`) | 0.849 |
+| `x = Math.sqrt(x + a[i])` | 4.546 |
+
+The divisions in `divide` are independent of each other, so they overlap, and the loop is
+held up by how fast the divider takes new ones. In `remainderChain` each division needs the
+last one's remainder, so every element waits for a division, a multiply-subtract and three
+more instructions: seven times slower per element. Recorded for 5 s with the two kernels
+taking turns, `hotspots` says which:
+
+```
+$ instructive hotspots slow.rec
+Recording slow.rec
+  OpenJDK 64-Bit Server VM 25+36-3489 (Java 25), Mac OS X aarch64, G1 GC, 8 CPUs
+  Apple M2; instruction costs: identified as apple-m2 (Apple M2)
+  5.0 s in 1 window(s); 463 samples of CPU time: 458 compiled (98.9%), 0 interpreted, 0 stub, 5 native, 0 unknown
+
+Top 3 of 3 compiled methods by samples:
+
+#1 Slow.divide([I[I)J
+   tier 4 (C2), compile id 21: 229 samples, 49.5% of all, 50.0% of compiled
+   SlowInstruction: loop +0x90 (229 samples): 4 sdiv (latency 10, 1 per 10 cycles) at +0xb4, +0xc0, +0xc8, +0xd0; 131 samples (57%) on them and just after; throughput-bound: CyUnitIntDiv is busy 40 cycles per iteration, 40 of them for slow instructions (carried cycle 8)
+
+#2 Slow.remainderChain([II)J
+   tier 4 (C2), compile id 31: 228 samples, 49.2% of all, 49.8% of compiled
+   LongDependencyChain: loop +0x90: recurrence of 40 dependent instructions carried in x11 (+0x98 add, +0x9c sdiv, +0xa0 msub, +0xa4 lsl, +0xac sub, +0xb0 add, ... (40 in all)); 212 of the loop's 228 samples on its 49 instructions
+   SlowInstruction: loop +0x90 (228 samples): 8 sdiv (latency 10, 1 per 10 cycles) at +0x9c, +0xb4, +0xcc, +0xe4, ...; 217 samples (95%) on them and just after; latency-bound: the cycle carried in x11 takes 152 cycles per iteration, 80 of them in slow instructions
+...
+```
+
+C2 unrolled `divide` four times and `remainderChain` eight. For `divide`, the four `sdiv`s
+occupy the integer divider for 40 of the model's cycles per iteration, against 8 for the
+carried sum: the divider is the bottleneck. For `remainderChain` the carried cycle is the
+bottleneck: 152 cycles per iteration, 80 of them in its eight divisions. `profile` shows each
+instruction's cost beside its samples:
+
+```
+$ instructive profile slow.rec 1
+#1 Slow.divide([I[I)J
+  tier 4 (C2), compile id 21, 488 bytes at 0x116ebd600, 229 samples
+  lat, rtput: latency and reciprocal throughput in cycles on apple-m2 (identified as apple-m2 (Apple M2))
+
+  offset    instruction                     lat  rtput    count        %
+  +0xa0     ldp w16, w0, [x11, #0x10]         4   0.50        2    0.87%
+  +0xa4     ldp w17, w3, [x13, #0x14]         4   0.50        2    0.87%
+  +0xa8     ldr w1, [x11, #0x18]              4   0.50       39   17.03%
+  ...
+  +0xb0     ldr w12, [x11, #0x1c]             4   0.50        6    2.62%
+  ...
+  +0xb8     ldr w13, [x13, #0x1c]             4   0.50       47   20.52%
+  +0xbc     cbz w17, 0x116ebd75c <+0x15c>     0   0.50        2    0.87%
+  +0xc0     sdiv w16, w0, w17                10  10.00       57   24.89%
+  ...
+  +0xc8     sdiv w17, w1, w3                 10  10.00       22    9.61%
+  ...
+  +0xe0     add w4, w4, #0x4                  1   0.25        3    1.31%
+  ...
+  +0xe8     cmp w4, w19                       2   1.00       49   21.40%
+```
+
+Samples don't land only on the divisions: the loads between them (`+0xa8`, `+0xb8`) and
+the loop's compare (`+0xe8`) have about as many. A timer interrupt is taken a few
+instructions after the one holding up retirement, so the rule counts the samples of the few
+instructions after each slow one, and of those waiting for its result, up to 4 dependencies
+away: 131 of the loop's 229 here. In `remainderChain` most samples land on the load three
+instructions after each `sdiv`, and none on the `sdiv`s themselves. Where they land
+depends on the core: on a Neoverse N2 (a GitHub Actions runner), 82% of `remainderChain`'s
+samples were on the `add` just before each `sdiv`, which waits for the previous `sdiv`
+through `msub`, `lsl` and `sub` (`slow-remainder-chain-neoverse-n2.tsv`).
+
+**The costs are LLVM's model, not measurements.** LLVM's only Apple model is the 2013
+Cyclone core's: it charges an `sdiv` 10 cycles and the divider one every 10, but `divide`
+runs at about 2 cycles per element on an M2 (0.577 ns at 3.5 GHz), and a square root at
+about 3. The model is right that the divisions are what makes `divide` nearly three times slower
+than the multiply, and that `remainderChain` waits for them; it overstates by how much.
+It also has no cost for a vector `fsqrt` (JDK 17 vectorises `sqrtSum` on AArch64), so it
+reports nothing there; Neoverse's models have one. Other models have their own gaps:
+LLVM's Skylake costs `idiv r32` like `idiv r64` (102 cycles of latency; measured around 26).
+
+### Which core
+
+The agent writes the CPU's identification into the recording's header (format 1.1, see
+`recording/FORMAT.md`): on Linux, the vendor, family and model from `/proc/cpuinfo` on
+x86-64, the implementer and part of each kind of core on AArch64; on macOS, the model name
+(`Apple M2`) from `sysctl`. `Microarchitecture.of(environment)` names it as an LLVM CPU
+(`neoverse-n1` for Graviton2's `0x41:0xd0c`, `znver3` for an EPYC 7763), as LLVM's own host
+detection would, and loads its table. Docker on an M2 hides the core's part number, but not
+that it is Apple's. Where the CPU isn't recorded (older recordings), isn't recognised, or
+the JVM's x86-64 code ran under a translator (Rosetta 2, which Docker on Apple silicon
+uses for `linux/amd64`), a common core is assumed: Neoverse N1 for AArch64, Skylake for
+x86-64. The report's header says which, and why.
+
+The tables, in `analyse/src/main/resources/instructive/analyse/costs`, are generated by
+`analyse/tools/costs` from `llvm-mca`'s instruction tables for 75 LLVM CPUs, which share 34
+scheduling models (every Apple core has the same one, Cortex-A76's is Neoverse N1's, Zen 5's
+is Zen 4's): about 1.2 MB gzipped. Each is keyed by instruction shape, the mnemonic and its
+operands' kinds (`sdiv W, W, W`, `add R32, dword ptr [M]`), so a cost measured for one
+instruction covers every instruction of its shape, with specific shapes kept where the
+model distinguishes them: zeroing idioms (`xor eax, eax` has no latency), Neoverse's free
+shifts of up to 4 (`add x0, x1, x2, lsl #2`). Of the instructions in the rules' recorded
+listings, at least 97% have a cost on every table of their architecture.
+
+### The rule
+
+`SlowInstructionRule` looks at hot innermost loops (10% of the method's samples) and at the
+code outside loops. A compute instruction (no loads, stores, atomics or branches: other
+rules cover those) is slow if
+
+- its **throughput is low**: a reciprocal throughput of at least 2 cycles, because it isn't
+  pipelined (division, square root) or its micro-ops compete for one port (x86's `phaddd`,
+  which JDK 17 uses to reduce vectors in every iteration of an `int` sum; one per 2 cycles
+  on Skylake, one per cycle on Ice Lake), or
+- its **latency is high and exposed**: at least 5 cycles and 3 times the median of its
+  region, and outside loops or on the loop's longest carried cycle. Anywhere else in a loop,
+  the core overlaps iterations and hides it: C2's vectorised `pmulld`, 10 cycles on
+  Skylake, isn't reported. A load folded into an x86 instruction doesn't count towards its
+  latency: that is the cache's.
+
+Each slow instruction's samples are its own, those of the 4 instructions after it in its
+block and those of the instructions that wait for its result, up to 4 dependencies away,
+each counted once. A region is
+reported when its slow instructions have at least 20% of its samples (without samples,
+every region with a slow instruction is). The finding also carries the loop's lower bounds
+in cycles per iteration, as if every instruction ran each iteration: the longest carried
+cycle's latency, the busiest execution unit's cycles and the micro-ops over the dispatch
+width. Whichever is largest says what kind of bottleneck the loop has. For the profiles
+above:
+
+```java
+InstructionCosts m2 = Microarchitecture.of(recording.environment()).orElseThrow().costs();
+List<SlowInstructions> found = new SlowInstructionRule(m2).apply(code, new Aarch64RegisterModel(), samples);
+SlowInstructions divide = found.get(0);
+divide.instructions();       // the 4 sdivs, each lowThroughput(), none onRecurrence()
+divide.busiestUnit();        // CyUnitIntDiv
+divide.unitCycles();         // 40.0
+divide.recurrenceLatency();  // 8: the sum's adds
+// remainderChain: 8 sdivs, each onRecurrence(); recurrenceLatency() 152, unitCycles() 80.0
+```
+
+What is slow depends on the core. On Neoverse N1 a vector multiply-accumulate takes 5 cycles,
+one every 2, and C2's vectorised `sum += a[i] * b[i]` chains eight `mla`s through one
+accumulator per iteration: 40 cycles of carried latency, reported. Neoverse V2's take 4
+cycles, two a cycle, and it isn't.
+`agent-test`'s `SlowInstructionTest` (both architectures) checks `divide`, `remainderChain`,
+a square root on the carried chain and three dependent remainders in a method without a
+loop are reported, on the core the test runs on. Outside loops the rule assumes the
+caller waits for the result, so each call there takes the last one's: when the calls were
+independent, a Neoverse N2 overlapped them, and the method had 7 of the second's samples,
+none near its divisions. It also checks that a vectorised multiply's latency isn't
+reported. Its throughput can be: on a Granite Rapids CI runner, LLVM's model puts C2's 512-bit
+`vpmulld` at one every 2 cycles, both micro-ops on port 0: the four in an iteration keep
+that port busy 8 of its 8.9 cycles, against 4.5 to dispatch the loop, so it is reported as
+throughput-bound (`x86/slow-multiply-avx512.tsv`).
+Under Rosetta, where samples land in the translated code rather than where an x86 core's
+would, it doesn't require the slow instructions to have a share of the samples.
+
 ## Using it
 
 ### From the command line
@@ -2294,7 +2488,9 @@ Rules:
 Only when a finding needs a closer look does `profile` list a method's instructions: by
 default the sampled ones, `--range FROM-TO` for every instruction in a range of offsets
 (such as a reported loop), `--all` for the whole method. The method is named by its rank
-or by part of its name.
+or by part of its name. Recordings made since format 1.1 name their CPU: `hotspots` says
+which core's instruction costs it used, and `profile` shows each instruction's latency and
+reciprocal throughput on it (see [Finding slow instructions](#finding-slow-instructions)).
 
 ```
 $ instructive profile busy.rec 1

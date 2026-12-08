@@ -24,7 +24,9 @@ class RecordingTest {
         return new Environment(1_764_720_000_123_456_789L, "Linux", "6.8.0", shift == 2 ? "aarch64" : "amd64",
                 "glibc 2.35", 8, "OpenJDK 64-Bit Server VM", "Eclipse Adoptium", "21.0.5+11-LTS", 21, "G1",
                 4L << 30, shift, List.of(new Environment.VmFlag("UseCompressedOops", "true"),
-                        new Environment.VmFlag("G1HeapRegionSize", "1048576")));
+                        new Environment.VmFlag("G1HeapRegionSize", "1048576")),
+                shift == 2 ? "arm 0x41:0xd0c" : "x86 AuthenticAMD 25 1 1",
+                shift == 2 ? "" : "AMD EPYC 7763 64-Core Processor");
     }
 
     private static MethodRecord method(String name, long address, int compileId, int[] offsets, int[] counts,
@@ -173,11 +175,37 @@ class RecordingTest {
         major[8] = 2;
         assertThrows(RecordingFormatException.class, () -> read(major));
         byte[] minor = bytes.clone();
-        minor[9] = 1;
+        minor[9] = RecordingFormat.MINOR_VERSION + 1;
         assertThrows(RecordingFormatException.class, () -> read(minor));
         byte[] magic = bytes.clone();
         magic[0] = 'X';
         assertThrows(RecordingFormatException.class, () -> read(magic));
+    }
+
+    // 1.0 had no CPU fields at the end of the HEADER.
+    @Test
+    void readsVersion1_0() throws IOException {
+        Environment current = environment(2);
+        Environment unknownCpu = new Environment(current.createdNanos(), current.osName(), current.osVersion(),
+                current.osArch(), current.libc(), current.cpuCount(), current.vmName(), current.vmVendor(),
+                current.vmVersion(), current.javaFeatureVersion(), current.gc(), current.maxHeap(),
+                current.instructionSizeShift(), current.flags());
+        Recording recording = new Recording(unknownCpu, List.of(new Window(0, 1, 2, 0, 0, 0, 0,
+                List.of(method("m", 0x1000, 9, new int[] {4}, new int[] {1}, null)))));
+        byte[] bytes = write(recording);
+        // The header's length is a 5-byte varint at 11; its last two bytes are the empty
+        // strings 1.1 added.
+        int length = (bytes[11] & 0x7f) | (bytes[12] & 0x7f) << 7;
+        int end = 16 + length;
+        assertEquals(0, bytes[end - 1]);
+        assertEquals(0, bytes[end - 2]);
+        byte[] old = new byte[bytes.length - 2];
+        System.arraycopy(bytes, 0, old, 0, end - 2);
+        System.arraycopy(bytes, end, old, end - 2, bytes.length - end);
+        old[9] = 0;
+        old[11] = (byte) (((length - 2) & 0x7f) | 0x80);
+        old[12] = (byte) (((length - 2) >> 7 & 0x7f) | 0x80);
+        assertEquals(recording, read(old));
     }
 
     @Test
