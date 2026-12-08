@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
  * immediate offset is a {@link LoadPair}. Reductions are {@code add}, {@code and},
  * {@code orr}, {@code eor} and 32-bit {@code mul} of two registers of one width, with no
  * shift or extension. A loop is vectorised if it has an instruction the disassembler
- * classifies as SIMD, or loads or stores a whole vector register.
+ * classifies as SIMD, or loads or stores a whole vector register, a structure of them, or SVE
+ * vectors and predicates.
  */
 public final class Aarch64VectorisationModel implements VectorisationModel {
 
@@ -140,9 +141,13 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
 
     @Override
     public boolean isVector(Instruction instruction) {
-        // Vector arithmetic, and loads and stores of whole vector registers ("ldr q16").
+        // Vector arithmetic, and loads and stores of whole vector registers ("ldr q16",
+        // SVE's "ldr z16" and predicates), structures of them ("ld1 { v0.4s, v1.4s }") and
+        // SVE's vectors ("ld1w { z16.s }").
+        String operands = instruction.operands();
         return instruction.kind() == InstructionKind.SIMD || (LOAD_OR_STORE.contains(instruction.kind())
-                && (instruction.operands().startsWith("q") || instruction.operands().startsWith("v")));
+                && (operands.startsWith("q") || operands.startsWith("v") || operands.startsWith("z")
+                        || operands.startsWith("p") || operands.startsWith("{ v") || operands.startsWith("{ z")));
     }
 
     private static List<String> registers(String operands) {

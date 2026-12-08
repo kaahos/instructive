@@ -47,9 +47,9 @@ class DisassemblyTest {
                 continue;
             }
             List<Instruction> instructions = disassembler.decodeAll(code, profile.address());
-            // Compiled code is nearly all decodable. Vector SIMD on aarch64 is only
-            // classified, not decoded, and C2 can vectorise a lot of a method with it (SVE,
-            // on CPUs that have it), so it counts as recognised. The rest is data.
+            // Compiled code is nearly all decodable. On aarch64 the SVE C2 emits is decoded,
+            // but rarer SVE (SVE2's widening operations, structure loads, prefetches...) is
+            // only classified, as SIMD, so that counts as recognised too. The rest is data.
             long recognised = instructions.stream()
                     .filter(instruction -> instruction.isDecoded() || instruction.kind() == InstructionKind.SIMD)
                     .count();

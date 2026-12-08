@@ -1,15 +1,33 @@
 package instructive.analyse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import instructive.parse.Instruction;
+import instructive.parse.aarch64.Aarch64Disassembler;
 import instructive.parse.aarch64.Aarch64RegisterModel;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 class UnpredictableBranchRuleTest {
+
+    @Test
+    void sveComparesAndPredicatesSetTheFlags() {
+        // C2's SVE loops branch on these: whilelt then b.mi, cmpeq then b.ne (String.indexOf),
+        // ptest or eors then b.ne (Vector API masks). SVE's floating-point compares don't.
+        BranchModel model = Architecture.AARCH64.branches;
+        Aarch64Disassembler disassembler = new Aarch64Disassembler();
+        for (int word : new int[] {0x25b31540, 0x2550dc00, 0x2411a600, 0x25425e20}) {
+            Instruction instruction = disassembler.decode(word, 0);
+            assertTrue(model.setsFlags(instruction), instruction::text);
+        }
+        Instruction floatCompare = disassembler.decode(0x65d25e01, 0);
+        assertEquals("fcmge p1.d, p7/z, z16.d, z18.d", floatCompare.text());
+        assertFalse(model.setsFlags(floatCompare));
+        assertTrue(model.loads(disassembler.decode(0xa541a150, 0)));
+    }
     private static final long BASE = Listing.BASE;
 
     private final Aarch64RegisterModel registers = new Aarch64RegisterModel();

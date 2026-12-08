@@ -213,7 +213,7 @@ class LongDependencyChainRuleTest {
         List<Instruction> instructions = decode(
                 "00 04 00 91", // add x0, x0, #0x1
                 "00 04 00 91", // add x0, x0, #0x1
-                "31 5a 20 0e", // cnt.8b: vector SIMD, not decoded
+                "4f 17 2a 84", // prfb #0xf, p5, [x26, z10.s, uxtw]: SVE, not decoded
                 "00 04 00 91", // add x0, x0, #0x1
                 "00 04 00 91"); // add x0, x0, #0x1
         DependencyGraph graph = DependencyGraph.of(instructions, registers);

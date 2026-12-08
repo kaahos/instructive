@@ -15,8 +15,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Checks the decoder against text produced by {@code llvm-objdump}. The vectors were
- * drawn from code HotSpot compiled, hand-written probes of aliases and edge cases, and
- * random words, keeping up to eight examples of each instruction shape.
+ * drawn from code HotSpot compiled, hand-written probes of aliases and edge cases, random
+ * words and a sweep of the floating point and SIMD space, keeping a few examples of each
+ * instruction shape; {@code parse/tools/aarch64} generates them.
  */
 class LlvmVectorsTest {
     private final Aarch64Disassembler disassembler = new Aarch64Disassembler();
@@ -35,7 +36,7 @@ class LlvmVectorsTest {
                         + instruction.text() + "]");
             }
         }
-        assertTrue(lines.size() > 5000, "vectors: " + lines.size());
+        assertTrue(lines.size() > 9000, "vectors: " + lines.size());
         assertEquals(List.of(), failures.subList(0, Math.min(20, failures.size())), failures.size() + " mismatches");
     }
 
