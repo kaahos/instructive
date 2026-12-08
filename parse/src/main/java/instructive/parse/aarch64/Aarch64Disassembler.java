@@ -27,10 +27,11 @@ import java.util.OptionalLong;
 
 /**
  * A decoder for the A64 instructions that JIT compilers commonly emit: integer
- * arithmetic and logic, moves, bitfield operations, loads and stores (including pairs,
+ * arithmetic and logic (with the CSSC min, max, abs and counts), moves, bitfield operations, loads and stores (including pairs,
  * exclusives, acquire/release and LSE atomics), branches, barriers, hints, system
- * register access and scalar floating point. Vector SIMD instructions, Advanced SIMD and
- * SVE, are classified as {@link InstructionKind#SIMD} but not decoded.
+ * register access, scalar floating point and Advanced SIMD (with its loads and stores of
+ * structures, in {@link AdvancedSimd}) and the SVE C2 emits ({@link Sve}). The rest of
+ * SVE, and SME, are classified as {@link InstructionKind#SIMD} but not decoded.
  *
  * <p>Text follows LLVM's disassembler, so it can be checked against
  * {@code llvm-objdump}: preferred aliases ({@code mov}, {@code cmp}, {@code lsl},
@@ -121,8 +122,8 @@ public final class Aarch64Disassembler implements Disassembler {
                 case 0b0100, 0b0110, 0b1100, 0b1110 -> loadsAndStores();
                 case 0b0101, 0b1101 -> dataProcessingRegister();
                 case 0b0111, 0b1111 -> floatingPointAndSimd();
-                // SVE, which C2 uses for vectors where the CPU has it: classified, not decoded.
-                case 0b0010 -> unknown(SIMD);
+                // SVE, which C2 uses for vectors where the CPU has it.
+                case 0b0010 -> Sve.decode(w, address);
                 case 0b0000 -> field(16, 16) == 0 ? of("udf", uimm(field(0, 16)), EXCEPTION) : unknown(UNKNOWN);
                 default -> unknown(UNKNOWN);
             };
@@ -134,6 +135,7 @@ public final class Aarch64Disassembler implements Disassembler {
             return switch (field(23, 3)) {
                 case 0b000, 0b001 -> pcRelative();
                 case 0b010 -> addSubtractImmediate();
+                case 0b011 -> minMaxImmediate();
                 case 0b100 -> logicalImmediate();
                 case 0b101 -> moveWide();
                 case 0b110 -> bitfield();
@@ -164,6 +166,18 @@ public final class Aarch64Disassembler implements Disassembler {
             }
             String mnemonic = (subtract ? "sub" : "add") + (setFlags ? "s" : "");
             return of(mnemonic, (setFlags ? reg(rd) : regSp(rd)) + ", " + regSp(rn) + ", " + operand, ALU);
+        }
+
+        // CSSC: SMAX, UMAX, SMIN, UMIN with an 8-bit immediate, signed for the signed forms.
+        private Instruction minMaxImmediate() {
+            int opc = field(18, 4);
+            if (!bit(22) || field(29, 2) != 0 || opc > 3) {
+                return unknown(ALU);
+            }
+            boolean signed = (opc & 1) == 0;
+            String mnemonic = ((opc & 2) == 0 ? "max" : "min");
+            String value = signed ? imm(signed(10, 8)) : uimm(field(10, 8));
+            return of((signed ? "s" : "u") + mnemonic, reg(rd) + ", " + reg(rn) + ", " + value, ALU);
         }
 
         private Instruction logicalImmediate() {
@@ -410,6 +424,9 @@ public final class Aarch64Disassembler implements Disassembler {
         // Loads and stores
 
         private Instruction loadsAndStores() {
+            if ((w & 0xBE00_0000) == 0x0C00_0000) {
+                return AdvancedSimd.structures(w, address);
+            }
             if ((w & 0x3F00_0000) == 0x0800_0000) {
                 return exclusiveOrdered();
             }
@@ -816,6 +833,10 @@ public final class Aarch64Disassembler implements Disassembler {
                 case 9 -> "lsr";
                 case 10 -> "asr";
                 case 11 -> "ror";
+                case 24 -> "smax";
+                case 25 -> "umax";
+                case 26 -> "smin";
+                case 27 -> "umin";
                 default -> null;
             };
             if (mnemonic != null) {
@@ -843,6 +864,9 @@ public final class Aarch64Disassembler implements Disassembler {
                 case 3 -> sf ? "rev" : null;
                 case 4 -> "clz";
                 case 5 -> "cls";
+                case 6 -> "ctz";
+                case 7 -> "cnt";
+                case 8 -> "abs";
                 default -> null;
             };
             return mnemonic == null ? unknown(ALU) : of(mnemonic, reg(rd) + ", " + reg(rn), ALU);
@@ -891,16 +915,19 @@ public final class Aarch64Disassembler implements Disassembler {
             if ((w & 0x7F20_0000) == 0x1E20_0000) {
                 return scalarFloatingPoint();
             }
+            if ((w & 0x7F20_0000) == 0x1E00_0000) {
+                return fixedPointConversion();
+            }
             if ((w & 0x7F00_0000) == 0x1F00_0000) {
                 return floatingPointThreeSource();
             }
-            return unknown(SIMD);
+            return AdvancedSimd.dataProcessing(w, address);
         }
 
         private Instruction scalarFloatingPoint() {
             String type = floatType(field(22, 2));
             if (type == null) {
-                return unknown(FLOATING_POINT);
+                return field(10, 6) == 0 ? upperHalfMove() : unknown(FLOATING_POINT);
             }
             String d = type + rd;
             String n = type + rn;
@@ -913,7 +940,8 @@ public final class Aarch64Disassembler implements Disassembler {
             }
             switch (field(10, 2)) {
                 case 1 -> {
-                    return unknown(FLOATING_POINT);
+                    String operands = n + ", " + m + ", " + uimm(field(0, 4)) + ", " + CONDITIONS[field(12, 4)];
+                    return of(bit(4) ? "fccmpe" : "fccmp", operands, FLOATING_POINT);
                 }
                 case 2 -> {
                     String mnemonic = switch (field(12, 4)) {
@@ -940,7 +968,7 @@ public final class Aarch64Disassembler implements Disassembler {
                 if (field(5, 5) != 0) {
                     return unknown(FLOATING_POINT);
                 }
-                return of("fmov", d + ", " + floatImmediate(field(13, 8)), FLOATING_POINT);
+                return of("fmov", d + ", " + AdvancedSimd.floatImmediate(field(13, 8)), FLOATING_POINT);
             }
             if (bit(13)) {
                 return floatCompare(n, m);
@@ -985,6 +1013,16 @@ public final class Aarch64Disassembler implements Disassembler {
             };
             if (mnemonic != null) {
                 return of(mnemonic, d + ", " + n, FLOATING_POINT);
+            }
+            if (opcode >= 16 && opcode <= 19) {
+                if (type.equals("h")) {
+                    return unknown(FLOATING_POINT);
+                }
+                return of(new String[] {"frint32z", "frint32x", "frint64z", "frint64x"}[opcode - 16], d + ", " + n, FLOATING_POINT);
+            }
+            if (opcode == 6) {
+                // BFCVT: single precision to bfloat16, encoded with the double-precision type.
+                return type.equals("d") ? of("bfcvt", "h" + rd + ", s" + rn, FLOATING_POINT) : unknown(FLOATING_POINT);
             }
             String target = switch (opcode) {
                 case 4 -> "s";
@@ -1031,11 +1069,41 @@ public final class Aarch64Disassembler implements Disassembler {
                 case 0b10_001 -> mnemonic = "fcvtmu";
                 case 0b11_000 -> mnemonic = "fcvtzs";
                 case 0b11_001 -> mnemonic = "fcvtzu";
+                case 0b11_110 -> {
+                    // FJCVTZS: JavaScript's double to int32.
+                    return !sf && type.equals("d") ? of("fjcvtzs", w(rd) + ", " + vectorN, FLOATING_POINT) : unknown(FLOATING_POINT);
+                }
                 default -> {
                     return unknown(FLOATING_POINT);
                 }
             }
             return of(mnemonic, general + ", " + vectorN, FLOATING_POINT);
+        }
+
+        // FMOV between a general register and the upper half of a vector register.
+        private Instruction upperHalfMove() {
+            if (!sf || field(16, 5) != 0b01110 && field(16, 5) != 0b01111) {
+                return unknown(FLOATING_POINT);
+            }
+            return bit(16) ? of("fmov", "v" + rd + ".d[1], " + x(rn), FLOATING_POINT)
+                    : of("fmov", x(rd) + ", v" + rn + ".d[1]", FLOATING_POINT);
+        }
+
+        // Conversions between floating point and fixed point with `64 - scale` fraction bits.
+        private Instruction fixedPointConversion() {
+            String type = floatType(field(22, 2));
+            int scale = field(10, 6);
+            if (type == null || (!sf && scale < 32)) {
+                return unknown(FLOATING_POINT);
+            }
+            String fraction = uimm(64 - scale);
+            return switch (field(16, 5)) {
+                case 0b00_010 -> of("scvtf", type + rd + ", " + reg(rn) + ", " + fraction, FLOATING_POINT);
+                case 0b00_011 -> of("ucvtf", type + rd + ", " + reg(rn) + ", " + fraction, FLOATING_POINT);
+                case 0b11_000 -> of("fcvtzs", reg(rd) + ", " + type + rn + ", " + fraction, FLOATING_POINT);
+                case 0b11_001 -> of("fcvtzu", reg(rd) + ", " + type + rn + ", " + fraction, FLOATING_POINT);
+                default -> unknown(FLOATING_POINT);
+            };
         }
 
         private Instruction floatingPointThreeSource() {
@@ -1055,14 +1123,6 @@ public final class Aarch64Disassembler implements Disassembler {
                 case 3 -> "h";
                 default -> null;
             };
-        }
-
-        // VFPExpandImm: sign, a 3-bit exponent and a 4-bit fraction.
-        private static String floatImmediate(int imm8) {
-            int sign = imm8 >> 7;
-            int exponent = (((~imm8 >> 6) & 1) << 2 | (imm8 >> 4) & 3) - 3;
-            double value = (16 + (imm8 & 15)) / 16.0 * Math.pow(2, exponent);
-            return String.format(Locale.ROOT, "#%.8f", sign == 1 ? -value : value);
         }
 
         // Operands and helpers

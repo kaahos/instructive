@@ -45,25 +45,70 @@ class Aarch64DisassemblerTest {
     }
 
     @Test
+    void decodesCommonShortSequenceCompression() {
+        // CSSC (Armv8.9): C2 emits these for Math.max/min on CPUs that have it (qemu's "max").
+        assertKind(0x1ac96650, "umax w16, w18, w9", InstructionKind.ALU);
+        assertKind(0x91c26037, "smax x23, x1, #-0x68", InstructionKind.ALU);
+        assertKind(0x11ce73d4, "umin w20, w30, #0x9c", InstructionKind.ALU);
+        assertKind(0xdac01800, "ctz x0, x0", InstructionKind.ALU);
+        assertKind(0x5ac01dad, "cnt w13, w13", InstructionKind.ALU);
+        assertKind(0x5ac02254, "abs w20, w18", InstructionKind.ALU);
+    }
+
+    @Test
+    void decodesAdvancedSimd() {
+        // C2's vector code and stubs: arithmetic and permutes are SIMD, structures load or store.
+        assertKind(0x4ea28420, "add v0.4s, v1.4s, v2.4s", InstructionKind.SIMD);
+        assertKind(0x0e205a31, "cnt v17.8b, v17.8b", InstructionKind.SIMD);
+        assertKind(0x4eb1b820, "addv s0, v1.4s", InstructionKind.SIMD);
+        assertKind(0x4fc21820, "fmla v0.2d, v1.2d, v2.d[1]", InstructionKind.SIMD);
+        assertKind(0x0e0c3c20, "mov w0, v1.s[1]", InstructionKind.SIMD);
+        assertKind(0x4e040c20, "dup v0.4s, w1", InstructionKind.SIMD);
+        assertKind(0x4e284820, "aese v0.16b, v1.16b", InstructionKind.SIMD);
+        // printf's "%#016llx", as LLVM prints it: no prefix for zero.
+        assertKind(0x6f00e400, "movi v0.2d, #0000000000000000", InstructionKind.SIMD);
+        assertKind(0x4cc2a820, "ld1 { v0.4s, v1.4s }, [x1], x2", InstructionKind.LOAD);
+        assertKind(0x0d409020, "ld1 { v0.s }[1], [x1]", InstructionKind.LOAD);
+        assertKind(0x4d40c820, "ld1r { v0.4s }, [x1]", InstructionKind.LOAD);
+        assertKind(0x4c9fafe2, "st1 { v2.2d, v3.2d }, [sp], #32", InstructionKind.STORE);
+        // Scalar floating point beside it.
+        assertKind(0x1e610400, "fccmp d0, d1, #0x0, eq", InstructionKind.FLOATING_POINT);
+        assertKind(0x1e58c020, "fcvtzs w0, d1, #0x10", InstructionKind.FLOATING_POINT);
+        assertKind(0x9eae0020, "fmov x0, v1.d[1]", InstructionKind.FLOATING_POINT);
+    }
+
+    @Test
     void reportsWhatItCannotDecode() {
-        // cnt.8b: vector SIMD is classified but not decoded.
-        Instruction simd = disassembler.decode(0x0e205a31, 0);
+        // prfb #0xf, p5, [x26, z10.s, uxtw]: SVE that C2 doesn't emit is classified, not decoded.
+        Instruction simd = disassembler.decode(0x842a174f, 0);
         assertEquals(InstructionKind.SIMD, simd.kind());
         assertFalse(simd.isDecoded());
-        assertEquals(".word 0x0e205a31", simd.text());
+        assertEquals(".word 0x842a174f", simd.text());
         Instruction unallocated = disassembler.decode(0x0d0bf000, 0);
         assertFalse(unallocated.isDecoded());
     }
 
     @Test
-    void classifiesSve() {
-        // From C2's code on a CPU with SVE: ptrue p7.b, ld1w {z16.s}, p7/z, [x14, #1, mul vl],
-        // add z16.s, z16.s, z17.s and st1w {z16.s}, p7, [x13, #1, mul vl].
-        for (int word : new int[] {0x2518e3e7, 0xa541bdd0, 0x04b10210, 0xe541fdb0}) {
-            Instruction sve = disassembler.decode(word, 0);
-            assertEquals(InstructionKind.SIMD, sve.kind(), sve::text);
-            assertFalse(sve.isDecoded());
-        }
+    void decodesSve() {
+        // From C2's code on CPUs with SVE (emulated): data processing is SIMD, memory
+        // accesses load or store.
+        assertKind(0x2518e3e7, "ptrue p7.b", InstructionKind.SIMD);
+        assertKind(0x04b10210, "add z16.s, z16.s, z17.s", InstructionKind.SIMD);
+        assertKind(0x04d35e51, "mla z17.d, p7/m, z18.d, z19.d", InstructionKind.SIMD);
+        assertKind(0x25b31540, "whilelt p0.s, x10, x19", InstructionKind.SIMD);
+        assertKind(0x04813e11, "uaddv d17, p7, z16.s", InstructionKind.SIMD);
+        assertKind(0x65d83e50, "fadda d16, p7, d16, z18.d", InstructionKind.SIMD);
+        assertKind(0x25009e10, "cmpne p0.b, p7/z, z16.b, #0x0", InstructionKind.SIMD);
+        assertKind(0x0420e3e8, "cntb x8", InstructionKind.SIMD);
+        assertKind(0x05b2c672, "mov z18.s, p1/m, z19.s", InstructionKind.SIMD);
+        assertKind(0x05c13ab7, "mov z23.s, #0xfe007fff", InstructionKind.SIMD);
+        // DUP could encode -29, so DUPM isn't shown as MOV.
+        assertKind(0x05c1db80, "dupm z0.s, #0xffffffe3", InstructionKind.SIMD);
+        assertKind(0xa541a150, "ld1w { z16.s }, p0/z, [x10, #0x1, mul vl]", InstructionKind.LOAD);
+        assertKind(0x85355c33, "ld1w { z19.s }, p7/z, [x1, z21.s, uxtw #2]", InstructionKind.LOAD);
+        assertKind(0xe541fd70, "st1w { z16.s }, p7, [x11, #0x1, mul vl]", InstructionKind.STORE);
+        assertKind(0xe5835bf0, "str z16, [sp, #0x1e, mul vl]", InstructionKind.STORE);
+        assertKind(0x858007e0, "ldr p0, [sp, #0x1, mul vl]", InstructionKind.LOAD);
     }
 
     @Test

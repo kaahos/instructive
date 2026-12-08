@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 class Aarch64RegisterModelTest {
-    private static final Pattern CANONICAL = Pattern.compile("x([0-9]|[12][0-9]|30)|sp|v([0-9]|[12][0-9]|3[01])");
+    private static final Pattern CANONICAL = Pattern.compile("x([0-9]|[12][0-9]|30)|sp|v([0-9]|[12][0-9]|3[01])|p([0-9]|1[0-5])");
 
     private final Aarch64Disassembler disassembler = new Aarch64Disassembler();
     private final Aarch64RegisterModel registers = new Aarch64RegisterModel();
@@ -116,6 +116,44 @@ class Aarch64RegisterModelTest {
     }
 
     @Test
+    void advancedSimd() {
+        assertUsage(0x4ea28420, "add v0.4s, v1.4s, v2.4s", Set.of("v1", "v2"), Set.of("v0"));
+        assertUsage(0x0e0c3c20, "mov w0, v1.s[1]", Set.of("v1"), Set.of("x0"));
+        assertUsage(0x4e826820, "trn2 v0.4s, v1.4s, v2.4s", Set.of("v1", "v2"), Set.of("v0"));
+        assertUsage(0x1e610400, "fccmp d0, d1, #0x0, eq", Set.of("v0", "v1"), Set.of());
+        // Accumulating, and writing one lane or the high half, keep the rest of the destination.
+        assertUsage(0x4ea39441, "mla v1.4s, v2.4s, v3.4s", Set.of("v1", "v2", "v3"), Set.of("v1"));
+        assertUsage(0x4e0c1c20, "mov v0.s[1], w1", Set.of("v0", "x1"), Set.of("v0"));
+        assertUsage(0x4e612820, "xtn2 v0.8h, v1.4s", Set.of("v0", "v1"), Set.of("v0"));
+        assertUsage(0x0d409020, "ld1 { v0.s }[1], [x1]", Set.of("v0", "x1"), Set.of("v0"));
+        // Structures: every register of the list, and post-indexing by a register writes back.
+        assertUsage(0x4cc2a820, "ld1 { v0.4s, v1.4s }, [x1], x2", Set.of("x1", "x2"), Set.of("v0", "v1", "x1"));
+        assertUsage(0x4c9fafe2, "st1 { v2.2d, v3.2d }, [sp], #32", Set.of("v2", "v3", "sp"), Set.of("sp"));
+        assertStored(0x4c007820, "st1 { v0.4s }, [x1]", Set.of("v0"));
+    }
+
+    @Test
+    void sve() {
+        // z overlaps v; predicates are registers of their own.
+        assertUsage(0x04b10210, "add z16.s, z16.s, z17.s", Set.of("v16", "v17"), Set.of("v16"));
+        assertUsage(0x25b31540, "whilelt p0.s, x10, x19", Set.of("x10", "x19"), Set.of("p0"));
+        assertUsage(0x2550dc00, "ptest p7, p0.b", Set.of("p7", "p0"), Set.of());
+        // Merging keeps the destination's inactive elements; zeroing doesn't.
+        assertUsage(0x0416be10, "abs z16.b, p7/m, z16.b", Set.of("p7", "v16"), Set.of("v16"));
+        assertUsage(0x04d35e51, "mla z17.d, p7/m, z18.d, z19.d", Set.of("p7", "v17", "v18", "v19"), Set.of("v17"));
+        assertUsage(0x25035bf3, "mov p3.b, p6/m, p15.b", Set.of("p3", "p6", "p15"), Set.of("p3"));
+        assertUsage(0x05100030, "mov z16.b, p0/z, #0x1", Set.of("p0"), Set.of("v16"));
+        // Counts update the destination.
+        assertUsage(0x0430e3e8, "incb x8", Set.of("x8"), Set.of("x8"));
+        assertUsage(0x252c8800, "incp x0, p0.b", Set.of("x0", "p0"), Set.of("x0"));
+        assertUsage(0xa541a150, "ld1w { z16.s }, p0/z, [x10, #0x1, mul vl]", Set.of("p0", "x10"), Set.of("v16"));
+        assertUsage(0x858007e0, "ldr p0, [sp, #0x1, mul vl]", Set.of("sp"), Set.of("p0"));
+        // The governing predicate is read, not stored.
+        assertStored(0xe541fd70, "st1w { z16.s }, p7, [x11, #0x1, mul vl]", Set.of("v16"));
+        assertStored(0xe58007e0, "str p0, [sp, #0x1, mul vl]", Set.of("p0"));
+    }
+
+    @Test
     void systemInstructions() {
         assertUsage(0xd53bd040, "mrs x0, TPIDR_EL0", Set.of(), Set.of("x0"));
         assertUsage(0xd51b4402, "msr FPCR, x2", Set.of("x2"), Set.of());
@@ -126,7 +164,8 @@ class Aarch64RegisterModelTest {
 
     @Test
     void undecodedInstructionsAreUnknown() {
-        Instruction simd = disassembler.decode(0x0e205a31, 0);
+        // prfb #0xf, p5, [x26, z10.s, uxtw] (SVE)
+        Instruction simd = disassembler.decode(0x842a174f, 0);
         RegisterUsage usage = registers.usage(simd);
         assertFalse(usage.known());
         assertEquals(RegisterUsage.UNKNOWN, usage);
