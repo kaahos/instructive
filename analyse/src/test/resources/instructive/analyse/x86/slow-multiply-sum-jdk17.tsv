@@ -1,0 +1,196 @@
+# SlowInstructionTest.multiply([I[I)J: for (int i = 0; i < a.length; i++) sum += a[i] * b[i], vectorised, reduced with phaddd in every iteration. Translated by Rosetta 2
+# SlowInstructionTest.multiply: C2 on JDK 17, Linux amd64, assumed skylake: x86-64 code translated to another architecture (VirtualApple @ 2.50GHz), one second of samples. Columns: bytes, samples, offset and disassembly.
+89 84 24 00 c0 fe ff	0	+0x000  mov dword ptr [rsp - 0x14000], eax
+55	0	+0x007  push rbp
+48 83 ec 20	0	+0x008  sub rsp, 0x20
+44 8b 4e 0c	0	+0x00c  mov r9d, dword ptr [rsi + 0xc]
+45 33 db	0	+0x010  xor r11d, r11d
+45 85 c9	0	+0x013  test r9d, r9d
+0f 86 bb 02 00 00	0	+0x016  jbe 0x7fffe8f917f7
+45 8b c1	0	+0x01c  mov r8d, r9d
+41 ff c8	0	+0x01f  dec r8d
+45 3b c1	0	+0x022  cmp r8d, r9d
+0f 83 b0 02 00 00	0	+0x025  jae 0x7fffe8f917fb
+44 8b 52 0c	0	+0x02b  mov r10d, dword ptr [rdx + 0xc]
+45 85 d2	0	+0x02f  test r10d, r10d
+0f 86 a3 02 00 00	0	+0x032  jbe 0x7fffe8f917fb
+45 3b c2	0	+0x038  cmp r8d, r10d
+0f 83 9a 02 00 00	0	+0x03b  jae 0x7fffe8f917fb
+44 8b c2	0	+0x041  mov r8d, edx
+4d 63 d1	0	+0x044  movsxd r10, r9d
+41 c1 e8 02	0	+0x047  shr r8d, 0x2
+41 83 e0 03	0	+0x04b  and r8d, 0x3
+bb ff ff ff ff	0	+0x04f  mov ebx, 0xffffffff
+41 2b d8	0	+0x054  sub ebx, r8d
+83 e3 03	0	+0x057  and ebx, 0x3
+4c 63 c3	0	+0x05a  movsxd r8, ebx
+49 83 c0 01	0	+0x05d  add r8, 0x1
+4d 3b c2	0	+0x061  cmp r8, r10
+4d 0f 4c d0	0	+0x064  cmovl r10, r8
+45 8b d2	0	+0x068  mov r10d, r10d
+33 ff	0	+0x06b  xor edi, edi
+33 ed	0	+0x06d  xor ebp, ebp
+8b 4c be 10	0	+0x06f  mov ecx, dword ptr [rsi + 4*rdi + 0x10]
+0f af 4c ba 10	0	+0x073  imul ecx, dword ptr [rdx + 4*rdi + 0x10]
+03 e9	0	+0x078  add ebp, ecx
+44 8b c7	0	+0x07a  mov r8d, edi
+41 ff c0	0	+0x07d  inc r8d
+45 3b c2	0	+0x080  cmp r8d, r10d
+7d 05	0	+0x083  jge 0x7fffe8f915aa
+41 8b f8	0	+0x085  mov edi, r8d
+eb e5	0	+0x088  jmp 0x7fffe8f9158f
+41 8b c9	0	+0x08a  mov ecx, r9d
+83 c1 e1	0	+0x08d  add ecx, -0x1f
+44 3b c1	0	+0x090  cmp r8d, ecx
+0f 8d 5b 02 00 00	0	+0x093  jge 0x7fffe8f91814
+ff c7	0	+0x099  inc edi
+bb 00 7d 00 00	0	+0x09b  mov ebx, 0x7d00
+45 8b e9	0	+0x0a0  mov r13d, r9d
+44 2b ef	0	+0x0a3  sub r13d, edi
+41 83 c5 e1	0	+0x0a6  add r13d, -0x1f
+3b cf	0	+0x0aa  cmp ecx, edi
+45 0f 4c eb	0	+0x0ac  cmovl r13d, r11d
+41 81 fd 00 7d 00 00	0	+0x0b0  cmp r13d, 0x7d00
+44 0f 47 eb	0	+0x0b7  cmova r13d, ebx
+44 03 ef	0	+0x0bb  add r13d, edi
+66 90	0	+0x0be  nop
+f3 0f 6f 84 be 80 00 00 00	0	+0x0c0  movdqu xmm0, xmmword ptr [rsi + 4*rdi + 0x80]
+f3 0f 6f bc ba 80 00 00 00	0	+0x0c9  movdqu xmm7, xmmword ptr [rdx + 4*rdi + 0x80]
+f3 44 0f 6f 44 ba 10	0	+0x0d2  movdqu xmm8, xmmword ptr [rdx + 4*rdi + 0x10]
+f3 0f 6f 4c be 70	5	+0x0d9  movdqu xmm1, xmmword ptr [rsi + 4*rdi + 0x70]
+f3 0f 6f 54 be 10	4	+0x0df  movdqu xmm2, xmmword ptr [rsi + 4*rdi + 0x10]
+f3 44 0f 6f 4c ba 20	5	+0x0e5  movdqu xmm9, xmmword ptr [rdx + 4*rdi + 0x20]
+f3 44 0f 6f 54 ba 70	7	+0x0ec  movdqu xmm10, xmmword ptr [rdx + 4*rdi + 0x70]
+f3 0f 6f 5c be 20	3	+0x0f3  movdqu xmm3, xmmword ptr [rsi + 4*rdi + 0x20]
+f3 0f 6f 64 be 60	8	+0x0f9  movdqu xmm4, xmmword ptr [rsi + 4*rdi + 0x60]
+f3 44 0f 6f 5c ba 60	7	+0x0ff  movdqu xmm11, xmmword ptr [rdx + 4*rdi + 0x60]
+f3 44 0f 6f 64 ba 30	5	+0x106  movdqu xmm12, xmmword ptr [rdx + 4*rdi + 0x30]
+f3 0f 6f 6c be 50	0	+0x10d  movdqu xmm5, xmmword ptr [rsi + 4*rdi + 0x50]
+f3 0f 6f 74 be 30	0	+0x113  movdqu xmm6, xmmword ptr [rsi + 4*rdi + 0x30]
+f3 44 0f 6f 6c ba 40	0	+0x119  movdqu xmm13, xmmword ptr [rdx + 4*rdi + 0x40]
+f3 44 0f 6f 74 ba 50	1	+0x120  movdqu xmm14, xmmword ptr [rdx + 4*rdi + 0x50]
+66 44 0f 38 40 f5	0	+0x127  pmulld xmm14, xmm5
+f3 0f 6f 6c be 40	4	+0x12d  movdqu xmm5, xmmword ptr [rsi + 4*rdi + 0x40]
+66 44 0f 38 40 ed	0	+0x133  pmulld xmm13, xmm5
+66 0f 38 40 f8	0	+0x139  pmulld xmm7, xmm0
+66 44 0f 38 40 e6	0	+0x13e  pmulld xmm12, xmm6
+66 44 0f 38 40 dc	0	+0x144  pmulld xmm11, xmm4
+66 44 0f 38 40 cb	0	+0x14a  pmulld xmm9, xmm3
+66 44 0f 38 40 d1	1	+0x150  pmulld xmm10, xmm1
+66 44 0f 38 40 c2	1	+0x156  pmulld xmm8, xmm2
+f3 41 0f 6f c0	1	+0x15c  movdqu xmm0, xmm8
+66 41 0f 38 02 c0	0	+0x161  phaddd xmm0, xmm8
+66 0f 38 02 c0	0	+0x167  phaddd xmm0, xmm0
+66 0f 6e cd	0	+0x16c  movd xmm1, ebp
+66 0f fe c1	0	+0x170  paddd xmm0, xmm1
+66 41 0f 7e c0	0	+0x174  movd r8d, xmm0
+f3 41 0f 6f c1	0	+0x179  movdqu xmm0, xmm9
+66 41 0f 38 02 c1	0	+0x17e  phaddd xmm0, xmm9
+66 0f 38 02 c0	0	+0x184  phaddd xmm0, xmm0
+66 41 0f 6e c8	1	+0x189  movd xmm1, r8d
+66 0f fe c1	0	+0x18e  paddd xmm0, xmm1
+66 41 0f 7e c2	1	+0x192  movd r10d, xmm0
+f3 41 0f 6f c4	0	+0x197  movdqu xmm0, xmm12
+66 41 0f 38 02 c4	0	+0x19c  phaddd xmm0, xmm12
+66 0f 38 02 c0	0	+0x1a2  phaddd xmm0, xmm0
+66 41 0f 6e ca	0	+0x1a7  movd xmm1, r10d
+66 0f fe c1	0	+0x1ac  paddd xmm0, xmm1
+66 41 0f 7e c2	0	+0x1b0  movd r10d, xmm0
+f3 41 0f 6f c5	0	+0x1b5  movdqu xmm0, xmm13
+66 41 0f 38 02 c5	0	+0x1ba  phaddd xmm0, xmm13
+66 0f 38 02 c0	0	+0x1c0  phaddd xmm0, xmm0
+66 41 0f 6e ca	4	+0x1c5  movd xmm1, r10d
+66 0f fe c1	0	+0x1ca  paddd xmm0, xmm1
+66 41 0f 7e c0	2	+0x1ce  movd r8d, xmm0
+f3 41 0f 6f c6	0	+0x1d3  movdqu xmm0, xmm14
+66 41 0f 38 02 c6	0	+0x1d8  phaddd xmm0, xmm14
+66 0f 38 02 c0	0	+0x1de  phaddd xmm0, xmm0
+66 41 0f 6e c8	5	+0x1e3  movd xmm1, r8d
+66 0f fe c1	1	+0x1e8  paddd xmm0, xmm1
+66 41 0f 7e c2	2	+0x1ec  movd r10d, xmm0
+f3 41 0f 6f c3	0	+0x1f1  movdqu xmm0, xmm11
+66 41 0f 38 02 c3	0	+0x1f6  phaddd xmm0, xmm11
+66 0f 38 02 c0	0	+0x1fc  phaddd xmm0, xmm0
+66 41 0f 6e ca	2	+0x201  movd xmm1, r10d
+66 0f fe c1	0	+0x206  paddd xmm0, xmm1
+66 41 0f 7e c0	2	+0x20a  movd r8d, xmm0
+f3 41 0f 6f c2	1	+0x20f  movdqu xmm0, xmm10
+66 41 0f 38 02 c2	1	+0x214  phaddd xmm0, xmm10
+66 0f 38 02 c0	0	+0x21a  phaddd xmm0, xmm0
+66 41 0f 6e d8	0	+0x21f  movd xmm3, r8d
+66 0f fe c3	0	+0x224  paddd xmm0, xmm3
+66 41 0f 7e c2	0	+0x228  movd r10d, xmm0
+f3 0f 6f d7	0	+0x22d  movdqu xmm2, xmm7
+66 0f 38 02 d7	0	+0x231  phaddd xmm2, xmm7
+66 0f 38 02 d2	0	+0x236  phaddd xmm2, xmm2
+66 41 0f 6e e2	2	+0x23b  movd xmm4, r10d
+66 0f fe d4	0	+0x240  paddd xmm2, xmm4
+66 0f 7e d5	15	+0x244  movd ebp, xmm2
+83 c7 20	2	+0x248  add edi, 0x20
+41 3b fd	1	+0x24b  cmp edi, r13d
+0f 8c 6c fe ff ff	1	+0x24e  jl 0x7fffe8f915e0
+4d 8b 97 48 03 00 00	0	+0x254  mov r10, qword ptr [r15 + 0x348]
+41 85 02	0	+0x25b  test dword ptr [r10], eax
+3b f9	0	+0x25e  cmp edi, ecx
+0f 8c 3a fe ff ff	0	+0x260  jl 0x7fffe8f915c0
+45 8b d9	0	+0x266  mov r11d, r9d
+41 83 c3 fd	0	+0x269  add r11d, -0x3
+41 3b fb	0	+0x26d  cmp edi, r11d
+7d 35	0	+0x270  jge 0x7fffe8f917c7
+66 90	0	+0x272  nop
+f3 0f 6f 44 be 10	0	+0x274  movdqu xmm0, xmmword ptr [rsi + 4*rdi + 0x10]
+f3 0f 6f 4c ba 10	0	+0x27a  movdqu xmm1, xmmword ptr [rdx + 4*rdi + 0x10]
+66 0f 38 40 c8	0	+0x280  pmulld xmm1, xmm0
+f3 0f 6f c1	0	+0x285  movdqu xmm0, xmm1
+66 0f 38 02 c1	0	+0x289  phaddd xmm0, xmm1
+66 0f 38 02 c0	0	+0x28e  phaddd xmm0, xmm0
+66 0f 6e d5	0	+0x293  movd xmm2, ebp
+66 0f fe c2	0	+0x297  paddd xmm0, xmm2
+66 0f 7e c5	1	+0x29b  movd ebp, xmm0
+83 c7 04	0	+0x29f  add edi, 0x4
+41 3b fb	0	+0x2a2  cmp edi, r11d
+7c cd	0	+0x2a5  jl 0x7fffe8f91794
+41 3b f9	0	+0x2a7  cmp edi, r9d
+7d 15	0	+0x2aa  jge 0x7fffe8f917e1
+44 8b 5c be 10	0	+0x2ac  mov r11d, dword ptr [rsi + 4*rdi + 0x10]
+44 0f af 5c ba 10	0	+0x2b1  imul r11d, dword ptr [rdx + 4*rdi + 0x10]
+41 03 eb	0	+0x2b7  add ebp, r11d
+ff c7	0	+0x2ba  inc edi
+41 3b f9	0	+0x2bc  cmp edi, r9d
+7c eb	0	+0x2bf  jl 0x7fffe8f917cc
+48 63 c5	0	+0x2c1  movsxd rax, ebp
+48 83 c4 20	0	+0x2c4  add rsp, 0x20
+5d	0	+0x2c8  pop rbp
+49 3b a7 40 03 00 00	0	+0x2c9  cmp rsp, qword ptr [r15 + 0x340]
+0f 87 2e 00 00 00	0	+0x2d0  ja 0x7fffe8f91824
+c3	0	+0x2d6  ret
+33 ed	0	+0x2d7  xor ebp, ebp
+eb e6	0	+0x2d9  jmp 0x7fffe8f917e1
+48 8b ee	0	+0x2db  mov rbp, rsi
+48 89 14 24	0	+0x2de  mov qword ptr [rsp], rdx
+44 89 4c 24 08	0	+0x2e2  mov dword ptr [rsp + 0x8], r9d
+be 76 ff ff ff	0	+0x2e7  mov esi, 0xffffff76
+66 66 90	0	+0x2ec  nop
+e8 ec 9d 97 ff	0	+0x2ef  call 0x7fffe890b600
+41 8b f8	0	+0x2f4  mov edi, r8d
+eb ae	0	+0x2f7  jmp 0x7fffe8f917c7
+be f6 ff ff ff	0	+0x2f9  mov esi, 0xfffffff6
+90	0	+0x2fe  nop
+e8 dc 9d 97 ff	0	+0x2ff  call 0x7fffe890b600
+49 ba e9 17 f9 e8 ff 7f 00 00	0	+0x304  movabs r10, 0x7fffe8f917e9
+4d 89 97 58 03 00 00	0	+0x30e  mov qword ptr [r15 + 0x358], r10
+e9 46 aa 97 ff	0	+0x315  jmp 0x7fffe890c280
+f4	0	+0x31a  hlt
+f4	0	+0x31b  hlt
+f4	0	+0x31c  hlt
+f4	0	+0x31d  hlt
+f4	0	+0x31e  hlt
+f4	0	+0x31f  hlt
+e9 bb 7f a1 ff	0	+0x320  jmp 0x7fffe89a9800
+e8 00 00 00 00	0	+0x325  call 0x7fffe8f9184a
+48 83 2c 24 05	0	+0x32a  sub qword ptr [rsp], 0x5
+e9 4c a3 97 ff	0	+0x32f  jmp 0x7fffe890bba0
+f4	0	+0x334  hlt
+f4	0	+0x335  hlt
+f4	0	+0x336  hlt
+f4	0	+0x337  hlt

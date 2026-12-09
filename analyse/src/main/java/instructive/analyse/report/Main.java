@@ -1,5 +1,6 @@
 package instructive.analyse.report;
 
+import instructive.analyse.Microarchitecture;
 import instructive.recording.Environment;
 import instructive.recording.MethodRecord;
 import instructive.recording.Recording;
@@ -95,7 +96,7 @@ public final class Main {
             out.println("No compiled method was sampled.");
             return;
         }
-        Analysis analysis = Analysis.forArchitecture(hotspots.recording().environment().osArch());
+        Analysis analysis = Analysis.of(hotspots.recording().environment());
         int shown = Math.min(top, methods.size());
         out.println();
         out.printf(Locale.ROOT, "Top %d of %d compiled methods by samples:%n", shown, methods.size());
@@ -170,6 +171,9 @@ public final class Main {
         out.printf(Locale.ROOT, "  %s %s (Java %d), %s %s, %s GC, %d CPUs%n", environment.vmName(),
                 environment.vmVersion(), environment.javaFeatureVersion(), environment.osName(), environment.osArch(),
                 environment.gc().isEmpty() ? "unknown" : environment.gc(), environment.cpuCount());
+        Microarchitecture.of(environment).ifPresent(core -> out.printf(Locale.ROOT, "  %s%s; instruction costs: %s%n",
+                environment.cpuName().isEmpty() ? "CPU" : environment.cpuName(),
+                environment.cpu().isEmpty() ? "" : " (" + environment.cpu() + ")", core.reason()));
         out.printf(Locale.ROOT, "  %.1f s in %d window(s); %d samples of CPU time: %d compiled (%s), %d interpreted, "
                         + "%d stub, %d native, %d unknown%n",
                 nanos / 1e9, recording.windows().size(), total, compiled, percent(compiled, total), interpreted, stub,
@@ -222,9 +226,10 @@ public final class Main {
         Path file = Path.of(args[1]);
         Hotspots hotspots = Hotspots.of(RecordingReader.read(file));
         MethodRecord method = select(hotspots, selector, compileId, out);
-        Analysis analysis = Analysis.forArchitecture(hotspots.recording().environment().osArch());
+        Analysis analysis = Analysis.of(hotspots.recording().environment());
         out.printf(Locale.ROOT, "#%d ", hotspots.rankOf(method));
-        new ProfileListing(analysis.disassembler(), from, to, everything, bytes).format(method, out);
+        new ProfileListing(analysis.disassembler(), from, to, everything, bytes, analysis.microarchitecture())
+                .format(method, out);
     }
 
     // The method a selector names: a rank, or the hottest whose name contains it.

@@ -109,6 +109,40 @@ class MainTest {
         assertTrue(run(0, "profile", file.toString(), "4").contains("the machine code wasn't captured"));
     }
 
+    // The costs are those of the CPU the recording names: an M2's divider, and Zen 3's
+    // (the x86 listing ran under Rosetta, but its samples are on the square roots).
+    @ParameterizedTest
+    @ValueSource(strings = {"aarch64", "x86_64"})
+    void reportsSlowInstructionsOnTheRecordedCore(String arch) throws IOException {
+        boolean aarch64 = arch.equals("aarch64");
+        Disassembler disassembler = Disassembler.forArchitecture(arch).orElseThrow();
+        MethodRecord method = aarch64
+                ? method(arch, disassembler, "slow-divide.tsv", "LSlow;", "divide", "([I[I)J", 1, BASE, 1, index -> true)
+                : method(arch, disassembler, "slow-sqrt-sum.tsv", "LSlow;", "sqrtSum", "([D)D", 1, BASE, 1, index -> true);
+        Environment environment = new Environment(1_000_000_000L, "Linux", "6.1", arch, "glibc 2.35", 8,
+                "OpenJDK 64-Bit Server VM", "Vendor", "25+36", 25, "G1", 1L << 30, aarch64 ? 2 : 0, List.of(),
+                aarch64 ? "" : "x86 AuthenticAMD 25 1 1", aarch64 ? "Apple M2" : "AMD EPYC 7763 64-Core Processor");
+        Path file = directory.resolve(arch + "-slow.rec");
+        RecordingWriter.write(new Recording(environment, List.of(new Window(1_000_000_000L, 2_000_000_000L,
+                method.count(), 0, 0, 0, 0, List.of(method)))), file);
+
+        String hotspots = run(0, "hotspots", file.toString());
+        String cpu = aarch64 ? "apple-m2" : "znver3";
+        assertTrue(hotspots.contains("instruction costs: identified as " + cpu), hotspots);
+        String finding = hotspots.lines().filter(line -> line.contains("SlowInstruction: loop +0x")).findFirst()
+                .orElseThrow(() -> new AssertionError(hotspots));
+        assertTrue(finding.contains(aarch64 ? "4 sdiv (latency 10, 1 per 10 cycles)" : "8 sqrtsd (latency 21"), finding);
+        assertTrue(finding.contains("throughput-bound: " + (aarch64 ? "CyUnitIntDiv is busy 40 cycles per iteration, "
+                + "40 of them for slow instructions" : "Zn3FP")), finding);
+        assertTrue(hotspots.contains("  SlowInstruction: instructions costing far more"), hotspots);
+
+        String profile = run(0, "profile", file.toString(), "1");
+        assertTrue(profile.contains("lat, rtput: latency and reciprocal throughput in cycles on " + cpu), profile);
+        String row = profile.lines().filter(line -> line.contains(aarch64 ? "sdiv" : "sqrtsd")).findFirst()
+                .orElseThrow(() -> new AssertionError(profile));
+        assertTrue(row.contains(aarch64 ? "  10  10.00" : "  21   9.00"), row);
+    }
+
     // Runs the command, expecting `status`; returns what it printed.
     private static String run(int status, String... args) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();

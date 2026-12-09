@@ -1,0 +1,60 @@
+# SlowInstructionTest.remainders(IIII)I: ((hash % a) * 31 + hash) % b * 17 % c, called with independent arguments in a loop (sum += remainders(values[i], ...)): out-of-order execution overlaps the calls, and the divisions are sampled in the caller
+# SlowInstructionTest.remainders: C2 on JDK 21 (by the stack trace), Linux aarch64, identified as neoverse-n2, GitHub Actions. Columns: bytes, samples, offset and disassembly.
+1f 20 03 d5	0	+0x000  nop
+e9 53 40 d1	0	+0x004  sub x9, sp, #0x14, lsl #12
+3f 01 00 f9	0	+0x008  str xzr, [x9]
+ff 83 00 d1	1	+0x00c  sub sp, sp, #0x20
+fd 7b 01 a9	0	+0x010  stp x29, x30, [sp, #0x10]
+e8 05 00 18	1	+0x014  ldr w8, 0xff743e301a50
+89 23 40 b9	1	+0x018  ldr w9, [x28, #0x20]
+1f 01 09 eb	2	+0x01c  cmp x8, x9
+e1 04 00 54	0	+0x020  b.ne 0xff743e301a3c <+0xbc>
+62 02 00 34	1	+0x024  cbz w2, 0xff743e3019f0 <+0x70>
+28 0c c2 1a	0	+0x028  sdiv w8, w1, w2
+0b 85 02 1b	0	+0x02c  msub w11, w8, w2, w1
+6a 69 1b 53	0	+0x030  lsl w10, w11, #5
+4b 01 0b 4b	0	+0x034  sub w11, w10, w11
+7d 01 01 0b	0	+0x038  add w29, w11, w1
+63 02 00 34	0	+0x03c  cbz w3, 0xff743e301a08 <+0x88>
+a8 0f c3 1a	0	+0x040  sdiv w8, w29, w3
+0b f5 03 1b	0	+0x044  msub w11, w8, w3, w29
+7d 11 0b 0b	0	+0x048  add w29, w11, w11, lsl #4
+84 02 00 34	0	+0x04c  cbz w4, 0xff743e301a1c <+0x9c>
+a8 0f c4 1a	0	+0x050  sdiv w8, w29, w4
+00 f5 04 1b	0	+0x054  msub w0, w8, w4, w29
+fd 7b 41 a9	0	+0x058  ldp x29, x30, [sp, #0x10]
+ff 83 00 91	0	+0x05c  add sp, sp, #0x20
+88 2b 42 f9	1	+0x060  ldr x8, [x28, #0x450]
+ff 63 28 eb	0	+0x064  cmp sp, x8
+48 02 00 54	0	+0x068  b.hi 0xff743e301a30 <+0xb0>
+c0 03 5f d6	0	+0x06c  ret
+fd 03 01 2a	0	+0x070  mov w29, w1
+21 0f 80 12	0	+0x074  mov w1, #-0x7a
+a2 e1 d9 97	0	+0x078  bl 0xff743d97a080
+1f 20 03 d5	0	+0x07c  nop
+9f 3d 80 f2	0	+0x080  movk xzr, #0x1ec
+1f 00 80 f2	0	+0x084  movk xzr, #0x0
+21 0f 80 12	0	+0x088  mov w1, #-0x7a
+9d e1 d9 97	0	+0x08c  bl 0xff743d97a080
+1f 20 03 d5	0	+0x090  nop
+1f 40 80 f2	0	+0x094  movk xzr, #0x200
+1f 20 80 f2	0	+0x098  movk xzr, #0x100
+21 0f 80 12	0	+0x09c  mov w1, #-0x7a
+98 e1 d9 97	0	+0x0a0  bl 0xff743d97a080
+1f 20 03 d5	0	+0x0a4  nop
+9f 42 80 f2	0	+0x0a8  movk xzr, #0x214
+1f 40 80 f2	0	+0x0ac  movk xzr, #0x200
+88 fd ff 10	0	+0x0b0  adr x8, 0xff743e3019e0
+88 37 02 f9	0	+0x0b4  str x8, [x28, #0x468]
+b2 df d9 17	0	+0x0b8  b 0xff743d979900
+08 10 99 d2	0	+0x0bc  mov x8, #0xc880
+e8 b2 a7 f2	0	+0x0c0  movk x8, #0x3d97, lsl #16
+88 ee df f2	0	+0x0c4  movk x8, #0xff74, lsl #32
+00 01 3f d6	0	+0x0c8  blr x8
+d6 ff ff 17	0	+0x0cc  b 0xff743e3019a4 <+0x24>
+01 00 00 00	0	+0x0d0  udf #0x1
+00 00 00 00	0	+0x0d4  udf #0x0
+aa 4c dd 17	0	+0x0d8  b 0xff743da54d00
+1e 00 00 10	0	+0x0dc  adr x30, 0xff743e301a5c
+78 e0 d9 17	0	+0x0e0  b 0xff743d979c40
+00 00 00 00	0	+0x0e4  udf #0x0

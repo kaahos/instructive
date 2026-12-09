@@ -21,6 +21,7 @@ import instructive.analyse.LongDependencyChainRule;
 import instructive.analyse.MegamorphicCall;
 import instructive.analyse.MegamorphicCallRule;
 import instructive.analyse.MemoryOrderingModel;
+import instructive.analyse.Microarchitecture;
 import instructive.analyse.MissedReductionVectorisation;
 import instructive.analyse.MissedReductionVectorisationRule;
 import instructive.analyse.MissedVectorisation;
@@ -29,16 +30,20 @@ import instructive.analyse.NotUnrolledLoop;
 import instructive.analyse.NotUnrolledLoopRule;
 import instructive.analyse.PointerChase;
 import instructive.analyse.PointerChasingRule;
+import instructive.analyse.SlowInstructionRule;
+import instructive.analyse.SlowInstructions;
 import instructive.analyse.UnpredictableBranchRule;
 import instructive.analyse.UnpredictableBranches;
 import instructive.analyse.VectorisationModel;
 import instructive.parse.Disassembler;
 import instructive.parse.Instruction;
 import instructive.parse.RegisterModel;
+import instructive.recording.Environment;
 import instructive.recording.MethodRecord;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -67,8 +72,9 @@ public final class Analysis {
     private final MemoryOrderingModel ordering;
     private final AllocationModel allocation;
     private final CardMarkModel cardMarks;
+    private final Microarchitecture microarchitecture;
 
-    private Analysis(String arch) {
+    private Analysis(String arch, Microarchitecture microarchitecture) {
         disassembler = require(Disassembler.forArchitecture(arch), arch);
         registers = require(RegisterModel.forArchitecture(arch), arch);
         induction = require(InductionModel.forArchitecture(arch), arch);
@@ -79,15 +85,33 @@ public final class Analysis {
         ordering = require(MemoryOrderingModel.forArchitecture(arch), arch);
         allocation = require(AllocationModel.forArchitecture(arch), arch);
         cardMarks = require(CardMarkModel.forArchitecture(arch), arch);
+        this.microarchitecture = microarchitecture;
     }
 
     /**
-     * The analysis of code from an {@code os.arch}, as a recording's environment names it.
+     * The analysis of code from an {@code os.arch}, with the costs of a common core of the
+     * architecture ({@link Microarchitecture#assumedFor}).
      *
      * @throws IllegalArgumentException if the architecture isn't supported
      */
     public static Analysis forArchitecture(String arch) {
-        return new Analysis(arch);
+        return new Analysis(arch, require(Microarchitecture.assumedFor(arch), arch));
+    }
+
+    /**
+     * The analysis of code recorded in {@code environment}: its architecture, and the costs
+     * of the CPU it names ({@link Microarchitecture#of}).
+     *
+     * @throws IllegalArgumentException if the architecture isn't supported
+     */
+    public static Analysis of(Environment environment) {
+        String arch = environment.osArch();
+        return new Analysis(arch, require(Microarchitecture.of(environment), arch));
+    }
+
+    /** The microarchitecture whose instruction costs the analysis uses. */
+    public Microarchitecture microarchitecture() {
+        return microarchitecture;
     }
 
     private static <T> T require(Optional<T> model, String arch) {
@@ -146,6 +170,8 @@ public final class Analysis {
                 CardMarkInLoop::samples, describe::cardMark);
         add(findings, "G1PostBarrier", new G1PostBarrierRule(cardMarks).apply(code, registers, samples),
                 G1PostBarrierInLoop::samples, describe::g1Barrier);
+        add(findings, "SlowInstruction", new SlowInstructionRule(microarchitecture.costs()).apply(code, registers,
+                samples), SlowInstructions::slowSamples, describe::slow);
         findings.sort(Comparator.comparingLong(Finding::samples).reversed());
         return findings;
     }
@@ -184,6 +210,9 @@ public final class Analysis {
                 + "card table that threads storing nearby share");
         rules.put("G1PostBarrier", "G1's post-write barrier running past its region filter (references stored "
                 + "across regions, old to young): a fence and card work per store");
+        rules.put("SlowInstruction", "instructions costing far more than those around them on the recording's core "
+                + "(division, square root, some shuffles), with where their samples land and what bounds the loop: "
+                + "its carried cycle's latency, or the execution unit they occupy (LLVM's model of the core)");
         return Collections.unmodifiableMap(rules);
     }
 
@@ -332,6 +361,51 @@ public final class Analysis {
                     offset(loop.header()), loop.samples(), loop.barriers().size(),
                     list(loop.barriers().stream().map(G1PostBarrierInLoop.Barrier::referenceStore).toList(), 4),
                     regions, loop.barrierSamples(), percent(loop.barrierSamples(), loop.samples()));
+        }
+
+        String slow(SlowInstructions found) {
+            // Each kind of slow instruction once: "4 sdiv (latency 10, 1 per 10 cycles) at +0xb4, ...".
+            Map<String, List<SlowInstructions.Slow>> kinds = new LinkedHashMap<>();
+            for (SlowInstructions.Slow slow : found.instructions()) {
+                kinds.computeIfAbsent(slow.instruction().mnemonic(), k -> new ArrayList<>()).add(slow);
+            }
+            String instructions = kinds.values().stream().map(same -> {
+                SlowInstructions.Slow first = same.get(0);
+                return String.format(Locale.ROOT, "%d %s (latency %d, 1 per %s cycles) at %s", same.size(),
+                        first.instruction().mnemonic(), first.latency(), cycles(first.cost().reciprocalThroughput()),
+                        same.stream().map(SlowInstructions.Slow::instruction)
+                                .sorted(Comparator.comparingLong(Instruction::address)).limit(4).map(this::at)
+                                .collect(Collectors.joining(", ")) + (same.size() > 4 ? ", ..." : ""));
+            }).collect(Collectors.joining("; "));
+            String where = found.inLoop() ? "loop " + offset(found.header()) : "outside loops";
+            String bound;
+            if (!found.inLoop()) {
+                bound = String.format(Locale.ROOT, "%s cycles on %s", cycles(found.unitCycles()), found.busiestUnit());
+            } else if (found.recurrenceLatency() >= found.unitCycles() && found.recurrenceLatency() >= found.dispatchCycles()) {
+                int onCycle = found.instructions().stream().filter(SlowInstructions.Slow::onRecurrence)
+                        .mapToInt(SlowInstructions.Slow::latency).sum();
+                bound = String.format(Locale.ROOT, "latency-bound: the cycle carried in %s takes %d cycles per "
+                                + "iteration, %d of them in slow instructions", found.recurrenceRegister(),
+                        found.recurrenceLatency(), onCycle);
+            } else if (found.unitCycles() >= found.dispatchCycles()) {
+                Map<String, Double> slowPressure = new HashMap<>();
+                for (SlowInstructions.Slow slow : found.instructions()) {
+                    slow.cost().pressure().forEach((unit, cycles) -> slowPressure.merge(unit, cycles, Double::sum));
+                }
+                bound = String.format(Locale.ROOT, "throughput-bound: %s is busy %s cycles per iteration, %s of them "
+                                + "for slow instructions (carried cycle %d)", found.busiestUnit(),
+                        cycles(found.unitCycles()), cycles(slowPressure.getOrDefault(found.busiestUnit(), 0.0)),
+                        found.recurrenceLatency());
+            } else {
+                bound = String.format(Locale.ROOT, "dispatch-bound: %s cycles per iteration", cycles(found.dispatchCycles()));
+            }
+            return String.format(Locale.ROOT, "%s (%d samples): %s; %d samples (%s) on them and just after; %s",
+                    where, found.samples(), instructions, found.slowSamples(), percent(found.slowSamples(), found.samples()),
+                    bound);
+        }
+
+        private static String cycles(double cycles) {
+            return cycles == Math.rint(cycles) ? Long.toString((long) cycles) : String.format(Locale.ROOT, "%.2f", cycles);
         }
 
         private static String mnemonics(List<Instruction> instructions) {

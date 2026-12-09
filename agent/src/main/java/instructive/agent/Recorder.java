@@ -251,10 +251,11 @@ public final class Recorder implements Closeable {
         List<Environment.VmFlag> flagList = new ArrayList<>();
         flags.forEach((name, value) -> flagList.add(new Environment.VmFlag(name, value)));
         String arch = System.getProperty("os.arch", "");
+        CpuIdentity cpu = CpuIdentity.current();
         return new Environment(createdNanos, property("os.name"), property("os.version"), arch,
                 clean(Sampler.libc()), Runtime.getRuntime().availableProcessors(), property("java.vm.name"),
                 property("java.vm.vendor"), property("java.vm.version"), Runtime.version().feature(), gc, maxHeap,
-                instructionSizeShift(arch), flagList);
+                instructionSizeShift(arch), flagList, clean(cpu.id()), clean(cpu.name()));
     }
 
     /** The agent's PC_SHIFT on this architecture: 2 on AArch64, whose instructions are 4 bytes. */

@@ -196,6 +196,16 @@ public final class Sampler {
 
     private static native String libc0();
 
+    /**
+     * On macOS, the CPU's identification and model name, tab-separated (see
+     * {@link CpuIdentity}); null elsewhere.
+     */
+    static String cpu() {
+        return cpu0();
+    }
+
+    private static native String cpu0();
+
     private static native boolean start0();
 
     private static native boolean stop0();

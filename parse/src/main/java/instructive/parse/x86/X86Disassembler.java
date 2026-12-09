@@ -359,6 +359,10 @@ public final class X86Disassembler implements Disassembler {
 
     @Override
     public Instruction decode(byte[] code, int offset, long address) {
+        return decodeWithoutEncoding(code, offset, address).withEncoding(code, offset);
+    }
+
+    private Instruction decodeWithoutEncoding(byte[] code, int offset, long address) {
         if (offset >= code.length) {
             return new Instruction(address, 0, ".byte", "", UNKNOWN, OptionalLong.empty());
         }
@@ -366,7 +370,7 @@ public final class X86Disassembler implements Disassembler {
             if ((code[offset] & 0xFF) == 0xF0 && offset + 1 < code.length) {
                 // A leading lock prefix applies to whatever follows it, decoded on its own
                 // (LLVM decodes it as a separate instruction).
-                Instruction rest = decode(code, offset + 1, address + 1);
+                Instruction rest = decodeWithoutEncoding(code, offset + 1, address + 1);
                 if (rest.isDecoded() && rest.length() < MAX_LENGTH) {
                     String mnemonic = rest.mnemonic().startsWith("lock ") ? rest.mnemonic() : "lock " + rest.mnemonic();
                     return new Instruction(address, rest.length() + 1, mnemonic, rest.operands(), ATOMIC, rest.branchTarget());

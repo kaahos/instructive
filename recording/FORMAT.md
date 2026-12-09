@@ -76,6 +76,8 @@ Three section types: one HEADER describing where the profile came from, one DICT
 | max heap | varint | Bytes |
 | instruction size shift | varint | log2 of instruction alignment, the agent's `pc_shift`: 2 on AArch64 (4-byte instructions), 0 on x86-64. Counter offsets are counted in units of `1 << shift` bytes |
 | flag count | varint | Then that many (name, value) string pairs |
+| cpu | string | Since 1.1. The CPU's identification, naming its microarchitecture: `x86 <vendor> <family> <model> <stepping>` (CPUID's, decimal: `x86 GenuineIntel 6 106 6`), `arm <implementer>:<part>` (the MIDR's, hex as `/proc/cpuinfo` prints them, each kind of core once, comma-separated: `arm 0x41:0xd0c`), `translated` for x86-64 code translated to another architecture (Rosetta 2, qemu), or empty if unknown |
+| cpu name | string | Since 1.1. The model name: `AMD EPYC 7763 64-Core Processor`, `Apple M2`, or empty if unknown (Linux on AArch64 usually has none) |
 
 **Flags** always include the ones that change the code C2 emits, default or not: `UseCondCardMark`, `G1HeapRegionSize`, `UseCompressedOops`, `UseCompressedClassPointers`, `ObjectAlignmentInBytes`, `UseTLAB`, `UseSuperWord`, `DoEscapeAnalysis`, `UseLSE`, `UseSVE`, `UseAVX`, `UseVectorizedHashCodeIntrinsic`, `TieredCompilation`. After them come every other flag whose origin isn't `DEFAULT` (from `HotSpotDiagnosticMXBean`). The bean can't list every flag, so the agent checks those named by `-XX` arguments and the writeable ones it lists: a flag set ergonomically is only recorded if it is in the list above.
 
@@ -134,6 +136,11 @@ Every integer is a varint, every string null-terminated UTF-8; nothing is aligne
 ## Compatibility and extensibility
 
 Readers accept a file with the same major version and a minor version no newer than their own, and skip section types they don't recognise; writers bump the minor version for additions and the major version for anything else. A reader can't accept a newer minor version: records have no length prefix, so it can't skip fields appended to them.
+
+| Version | Change |
+| --- | --- |
+| 1.0 | First version |
+| 1.1 | HEADER ends with `cpu` and `cpu name`; a 1.0 file reads as an unknown CPU |
 
 - **Minor (additive):** new section types; new header flags (they are name/value pairs); new fields appended at the end of a record. Records have no length prefix of their own, so the file's minor version tells the reader which appended fields each record has.
 - **Major (breaking):** reordering, removing or changing the type of a field; changing the varint or string encoding.

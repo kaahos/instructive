@@ -24,7 +24,7 @@ dependencies {
 tasks.withType<Test>().configureEach {
     // -Pinstructive.listing=true: StringSumTest prints the listing of each method it analyses.
     providers.gradleProperty("instructive.listing").orNull?.let { systemProperty("instructive.listing", it) }
-    // -Pinstructive.tsv: StringSumTest writes each method it analyses as an analyse test
+    // -Pinstructive.tsv: StringSumTest and SlowInstructionTest write each method they analyse as an analyse test
     // listing, with the test results (so the container script's report copy includes them).
     if (providers.gradleProperty("instructive.tsv").isPresent) {
         val listings = reports.junitXml.outputLocation.dir("listings")
@@ -94,6 +94,8 @@ tasks.withType<Test>().configureEach {
             "-XX:CompileCommand=dontinline,instructive.agenttest.G1BarrierTest\$Container::add",
             // CardMarkTest's loops, each profiled as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.CardMarkTest::store*",
+            // SlowInstructionTest's kernels, each profiled as a method of its own.
+            "-XX:CompileCommand=dontinline,instructive.agenttest.SlowInstructionTest::*",
             // DispatchAttributionTest profiles the loop as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.DispatchAttributionTest::sumAreas",
             // MethodNamesTest looks for these as compiled methods of their own.

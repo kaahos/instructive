@@ -24,6 +24,13 @@ import java.util.Objects;
  * @param instructionSizeShift log2 of instruction alignment: 2 on AArch64, 0 on x86-64.
  *     Counter offsets are written in units of {@code 1 << instructionSizeShift} bytes
  * @param flags VM flags as names and values, in the order written
+ * @param cpu the CPU's identification, which names its microarchitecture: {@code x86
+ *     GenuineIntel 6 106 6} (vendor, family, model and stepping, as CPUID gives them) or
+ *     {@code arm 0x41:0xd0c} (the MIDR's implementer and part, each kind of core once,
+ *     comma-separated), {@code translated} for x86-64 code run by a translator
+ *     (Rosetta 2, qemu), or empty if unknown (and in recordings older than format 1.1)
+ * @param cpuName the CPU's model name: {@code AMD EPYC 7763 64-Core Processor},
+ *     {@code Apple M2}, or empty if unknown
  */
 public record Environment(
         long createdNanos,
@@ -39,7 +46,9 @@ public record Environment(
         String gc,
         long maxHeap,
         int instructionSizeShift,
-        List<VmFlag> flags) {
+        List<VmFlag> flags,
+        String cpu,
+        String cpuName) {
 
     public Environment {
         Objects.requireNonNull(osName, "osName");
@@ -54,6 +63,16 @@ public record Environment(
             throw new IllegalArgumentException("instruction size shift out of range: " + instructionSizeShift);
         }
         flags = List.copyOf(flags);
+        Objects.requireNonNull(cpu, "cpu");
+        Objects.requireNonNull(cpuName, "cpuName");
+    }
+
+    /** An environment whose CPU isn't known, as recordings before format 1.1 have. */
+    public Environment(long createdNanos, String osName, String osVersion, String osArch, String libc, int cpuCount,
+            String vmName, String vmVendor, String vmVersion, int javaFeatureVersion, String gc, long maxHeap,
+            int instructionSizeShift, List<VmFlag> flags) {
+        this(createdNanos, osName, osVersion, osArch, libc, cpuCount, vmName, vmVendor, vmVersion, javaFeatureVersion,
+                gc, maxHeap, instructionSizeShift, flags, "", "");
     }
 
     /** A VM flag's name and value, as {@code HotSpotDiagnosticMXBean} prints them. */

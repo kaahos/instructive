@@ -69,7 +69,7 @@ public final class RecordingReader {
                     if (environment != null) {
                         throw new RecordingFormatException("a second HEADER");
                     }
-                    environment = readHeader(new Decoder(payload, "HEADER"));
+                    environment = readHeader(new Decoder(payload, "HEADER"), minor);
                 }
                 case RecordingFormat.DICTIONARY -> {
                     if (environment == null || dictionary != null) {
@@ -110,7 +110,7 @@ public final class RecordingReader {
         throw new RecordingFormatException(field + ": varint longer than 10 bytes");
     }
 
-    private static Environment readHeader(Decoder in) throws RecordingFormatException {
+    private static Environment readHeader(Decoder in, long minor) throws RecordingFormatException {
         long created = in.readLong("created");
         String osName = in.readString();
         String osVersion = in.readString();
@@ -132,9 +132,12 @@ public final class RecordingReader {
         for (int i = 0; i < flagCount; i++) {
             flags.add(new Environment.VmFlag(in.readString(), in.readString()));
         }
+        // Added in 1.1.
+        String cpu = minor >= 1 ? in.readString() : "";
+        String cpuName = minor >= 1 ? in.readString() : "";
         in.finish();
         return new Environment(created, osName, osVersion, osArch, libc, cpuCount, vmName, vmVendor, vmVersion, feature,
-                gc, maxHeap, shift, flags);
+                gc, maxHeap, shift, flags, cpu, cpuName);
     }
 
     private static String[] readDictionary(Decoder in) throws RecordingFormatException {

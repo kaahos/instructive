@@ -1,0 +1,106 @@
+# SlowInstructionTest.sqrtChain([D)D: for (int i = 0; i < a.length; i++) x = Math.sqrt(x + a[i])
+# SlowInstructionTest.sqrtChain: C2 on JDK 25, Linux aarch64, identified as apple-m1, one second of samples. Columns: bytes, samples, offset and disassembly.
+1f 20 03 d5	0	+0x000  nop
+e9 53 40 d1	0	+0x004  sub x9, sp, #0x14, lsl #12
+3f 01 00 f9	0	+0x008  str xzr, [x9]
+ff c3 00 d1	0	+0x00c  sub sp, sp, #0x30
+fd 7b 02 a9	0	+0x010  stp x29, x30, [sp, #0x20]
+c8 0b 00 18	0	+0x014  ldr w8, 0xffff8801cfcc
+89 23 40 b9	0	+0x018  ldr w9, [x28, #0x20]
+1f 01 09 eb	0	+0x01c  cmp x8, x9
+c1 0a 00 54	0	+0x020  b.ne 0xffff8801cfb8
+f0 03 01 aa	0	+0x024  mov x16, x1
+2b 0c 40 b9	0	+0x028  ldr w11, [x1, #0xc]
+00 e4 00 2f	0	+0x02c  movi d0, #0000000000000000
+ab 07 00 34	0	+0x030  cbz w11, 0xffff8801cf64
+6a 05 00 51	0	+0x034  sub w10, w11, #0x1
+5f 01 0b 6b	0	+0x038  cmp w10, w11
+02 08 00 54	0	+0x03c  b.hs 0xffff8801cf7c
+30 08 40 fd	0	+0x040  ldr d16, [x1, #0x10]
+10 2a 60 1e	0	+0x044  fadd d16, d16, d0
+6a 1d 00 51	0	+0x048  sub w10, w11, #0x7
+ed 03 00 32	0	+0x04c  orr w13, wzr, #0x1
+00 c2 61 1e	0	+0x050  fsqrt d0, d16
+5f 05 00 71	0	+0x054  cmp w10, #0x1
+4d 05 00 54	0	+0x058  b.le 0xffff8801cf40
+0e e8 83 52	0	+0x05c  mov w14, #0x1f40
+6c 01 0d 4b	0	+0x060  sub w12, w11, w13
+5f 01 0d 6b	0	+0x064  cmp w10, w13
+8f 1d 00 51	0	+0x068  sub w15, w12, #0x7
+ef b3 8f 1a	0	+0x06c  csel w15, wzr, w15, lt
+08 e8 83 52	0	+0x070  mov w8, #0x1f40
+ff 01 08 6b	0	+0x074  cmp w15, w8
+cf 81 8f 1a	0	+0x078  csel w15, w14, w15, hi
+ec 01 0d 0b	0	+0x07c  add w12, w15, w13
+0f ce 2d 8b	0	+0x080  add x15, x16, w13, sxtw #3
+f0 09 40 fd	0	+0x084  ldr d16, [x15, #0x10]
+f1 0d 40 fd	0	+0x088  ldr d17, [x15, #0x18]
+10 28 70 1e	0	+0x08c  fadd d16, d0, d16
+f2 11 40 fd	0	+0x090  ldr d18, [x15, #0x20]
+10 c2 61 1e	0	+0x094  fsqrt d16, d16
+10 2a 71 1e	0	+0x098  fadd d16, d16, d17
+f3 15 40 fd	0	+0x09c  ldr d19, [x15, #0x28]
+10 c2 61 1e	0	+0x0a0  fsqrt d16, d16
+10 2a 72 1e	0	+0x0a4  fadd d16, d16, d18
+f1 19 40 fd	11	+0x0a8  ldr d17, [x15, #0x30]
+10 c2 61 1e	0	+0x0ac  fsqrt d16, d16
+10 2a 73 1e	0	+0x0b0  fadd d16, d16, d19
+f2 1d 40 fd	15	+0x0b4  ldr d18, [x15, #0x38]
+10 c2 61 1e	0	+0x0b8  fsqrt d16, d16
+10 2a 71 1e	4	+0x0bc  fadd d16, d16, d17
+f3 21 40 fd	13	+0x0c0  ldr d19, [x15, #0x40]
+10 c2 61 1e	0	+0x0c4  fsqrt d16, d16
+10 2a 72 1e	0	+0x0c8  fadd d16, d16, d18
+f1 25 40 fd	18	+0x0cc  ldr d17, [x15, #0x48]
+10 c2 61 1e	0	+0x0d0  fsqrt d16, d16
+10 2a 73 1e	0	+0x0d4  fadd d16, d16, d19
+10 c2 61 1e	0	+0x0d8  fsqrt d16, d16
+10 2a 71 1e	3	+0x0dc  fadd d16, d16, d17
+ad 21 00 11	1	+0x0e0  add w13, w13, #0x8
+00 c2 61 1e	0	+0x0e4  fsqrt d0, d16
+bf 01 0c 6b	27	+0x0e8  cmp w13, w12
+ab fc ff 54	4	+0x0ec  b.lt 0xffff8801cec0
+8c 1b 40 f9	0	+0x0f0  ldr x12, [x28, #0x30]
+9f 01 40 b9	0	+0x0f4  ldr wzr, [x12]
+bf 01 0a 6b	0	+0x0f8  cmp w13, w10
+2b fb ff 54	0	+0x0fc  b.lt 0xffff8801cea0
+bf 01 0b 6b	0	+0x100  cmp w13, w11
+0a 01 00 54	0	+0x104  b.ge 0xffff8801cf64
+0a ce 2d 8b	0	+0x108  add x10, x16, w13, sxtw #3
+50 09 40 fd	1	+0x10c  ldr d16, [x10, #0x10]
+10 28 70 1e	0	+0x110  fadd d16, d0, d16
+ad 05 00 11	0	+0x114  add w13, w13, #0x1
+00 c2 61 1e	0	+0x118  fsqrt d0, d16
+bf 01 0b 6b	0	+0x11c  cmp w13, w11
+4b ff ff 54	0	+0x120  b.lt 0xffff8801cf48
+fd 7b 42 a9	0	+0x124  ldp x29, x30, [sp, #0x20]
+ff c3 00 91	0	+0x128  add sp, sp, #0x30
+88 17 40 f9	0	+0x12c  ldr x8, [x28, #0x28]
+ff 63 28 eb	0	+0x130  cmp sp, x8
+c8 01 00 54	0	+0x134  b.hi 0xffff8801cfac
+c0 03 5f d6	0	+0x138  ret
+21 12 80 12	0	+0x13c  mov w1, #-0x92
+fd 03 10 aa	0	+0x140  mov x29, x16
+eb 03 00 b9	0	+0x144  str w11, [sp]
+4e d7 ea 97	0	+0x148  bl 0xffff87ad2cc0
+1f 20 03 d5	0	+0x14c  nop
+9f 48 80 f2	0	+0x150  movk xzr, #0x244
+1f 20 80 f2	0	+0x154  movk xzr, #0x100
+21 01 80 12	0	+0x158  mov w1, #-0xa
+49 d7 ea 97	0	+0x15c  bl 0xffff87ad2cc0
+1f 20 03 d5	0	+0x160  nop
+1f 4b 80 f2	0	+0x164  movk xzr, #0x258
+1f 40 80 f2	0	+0x168  movk xzr, #0x200
+08 fe ff 10	0	+0x16c  adr x8, 0xffff8801cf6c
+88 a3 02 f9	0	+0x170  str x8, [x28, #0x540]
+33 7f e7 17	0	+0x174  b 0xffff879fcc80
+08 30 88 d2	0	+0x178  mov x8, #0x4180
+08 f4 b0 f2	0	+0x17c  movk x8, #0x87a0, lsl #16
+e8 ff df f2	0	+0x180  movk x8, #0xffff, lsl #32
+00 01 3f d6	0	+0x184  blr x8
+a7 ff ff 17	0	+0x188  b 0xffff8801ce64
+01 00 00 00	0	+0x18c  udf #0x1
+9c d7 ea 17	0	+0x190  b 0xffff87ad2e40
+1e 00 00 10	0	+0x194  adr x30, 0xffff8801cfd4
+aa 7f e7 17	0	+0x198  b 0xffff879fce80
+00 00 00 00	0	+0x19c  udf #0x0
