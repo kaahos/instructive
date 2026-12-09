@@ -84,7 +84,8 @@ public final class Aarch64Disassembler implements Disassembler {
     @Override
     public Instruction decode(byte[] code, int offset, long address) {
         if (offset + 4 > code.length) {
-            return new Instruction(address, code.length - offset, ".byte", "", UNKNOWN, OptionalLong.empty());
+            return new Instruction(address, code.length - offset, ".byte", "", UNKNOWN, OptionalLong.empty())
+                    .withEncoding(code, offset);
         }
         int word = (code[offset] & 0xFF) | (code[offset + 1] & 0xFF) << 8 | (code[offset + 2] & 0xFF) << 16
                 | (code[offset + 3] & 0xFF) << 24;
@@ -93,7 +94,9 @@ public final class Aarch64Disassembler implements Disassembler {
 
     /** Decodes the instruction encoded as {@code word}, located at {@code address}. */
     public Instruction decode(int word, long address) {
-        return new Decoding(word, address).decode();
+        Instruction instruction = new Decoding(word, address).decode();
+        return new Instruction(instruction.address(), instruction.length(), instruction.mnemonic(),
+                instruction.operands(), instruction.kind(), instruction.branchTarget(), word & 0xFFFF_FFFFL, 0);
     }
 
     // The state of decoding one word, so the many small decoders can share the fields

@@ -17,9 +17,19 @@ WORK=dir analyse/tools/costs/build.sh    # only the tables, from llvm-mca output
 - **`BuildTables.java`** groups the texts by `InstructionShapes`' generic shape (registers
   as classes, immediates as `I`), keeps each group's most common cost and a specific shape
   (immediates, addressing, repeated registers) only where its cost differs, and writes one
-  gzipped table per distinct model, plus `cpus.tsv` mapping every CPU to its table.
+  ILX file per architecture (`aarch64.ilx`, `x86_64.ilx`; format in `analyse/ILX.md`) with
+  `analyse`'s `LatencyIndexWriter`: forms named by shape, found by a decode DAG, rows of
+  costs shared by forms that cost the same on every model, and every CPU's model. The same
+  inputs give the same bytes. `build.sh` records `llvm-mca --version` in the files'
+  provenance, and writes to `OUT` if set. The DAGs come from enumerating 2^32 keys on
+  `TREE_THREADS` threads (default 4): AArch64 decodes every word (`ILX.md` §8.6, about 25
+  minutes on an M2), x86 encodes every canonical key back to bytes and decodes those
+  (§8.7, about 10 minutes), so a full build takes the better part of an hour.
+  `AARCH64_TREE` (default `8`) and `X86_TREE` (default `4d`) pick the node layout: a field
+  width for runs nodes, with `d` for dense nodes. The defaults and why are in
+  `analyse/FORM-LOOKUP.md`.
 - **`cpus.sh`** lists the CPUs: every LLVM CPU `Microarchitecture` can name. Most share a
-  model with another, and `BuildTables` writes one table for them, named after the first.
+  model with another, and `BuildTables` writes one model for them, named after the first.
 
 **Run one `llvm-mca` at a time.** The scripts are sequential on purpose: several at once,
 over many CPUs, have exhausted the memory of the machine generating the tables. The worst

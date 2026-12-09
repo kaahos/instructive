@@ -155,7 +155,7 @@ class SlowInstructionRuleTest {
     @Test
     void discountsFoldedLoads() {
         InstructionCosts skylake = costs("skylake");
-        assertTrue(skylake.of("add eax, dword ptr [rbx + 4*rcx + 0x10]").orElseThrow().latency() >= 5);
+        assertTrue(skylake.of(InstructionCostsTest.x86("03448b10", "add eax, dword ptr [rbx + 4*rcx + 0x10]")).orElseThrow().latency() >= 5);
         for (String listing : List.of("sum.tsv", "hash-code.tsv", "linked-list-sum.tsv", "delta-decode.tsv")) {
             assertTrue(apply(Architecture.X86, listing, new SlowInstructionRule(skylake, 0, 0)).isEmpty(), listing);
         }

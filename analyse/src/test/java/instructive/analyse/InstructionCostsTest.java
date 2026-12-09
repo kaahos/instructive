@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import instructive.analyse.x86.X86InstructionShapes;
 import instructive.analyse.aarch64.Aarch64InstructionShapes;
 import instructive.parse.Instruction;
+import instructive.parse.aarch64.Aarch64Disassembler;
+import instructive.parse.x86.X86Disassembler;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
@@ -20,6 +22,20 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 class InstructionCostsTest {
+
+    // An AArch64 instruction from its word, checking it is what the test means.
+    private static Instruction a64(int word, String text) {
+        Instruction instruction = new Aarch64Disassembler().decode(word, 0x1000);
+        assertEquals(text, instruction.text());
+        return instruction;
+    }
+
+    // An x86-64 instruction from its bytes, checking it is what the test means.
+    static Instruction x86(String hex, String text) {
+        Instruction instruction = new X86Disassembler().decode(java.util.HexFormat.of().parseHex(hex), 0, 0x1000);
+        assertEquals(text, instruction.text());
+        return instruction;
+    }
 
     private static InstructionCosts costs(String cpu) {
         return InstructionCosts.forCpu(cpu).orElseThrow(() -> new AssertionError("no table for " + cpu));
@@ -68,35 +84,38 @@ class InstructionCostsTest {
     @Test
     void divisionIsSlowAndAddIsNot() {
         InstructionCosts n1 = costs("neoverse-n1");
-        InstructionCosts.Cost sdiv = n1.of("sdiv w0, w1, w2").orElseThrow();
+        InstructionCosts.Cost sdiv = n1.of(a64(0x1AC20C20, "sdiv w0, w1, w2")).orElseThrow();
         assertEquals(12, sdiv.latency());
         assertEquals(5.0, sdiv.reciprocalThroughput());
-        InstructionCosts.Cost add = n1.of("add x0, x1, x2").orElseThrow();
+        InstructionCosts.Cost add = n1.of(a64(0x8B020020, "add x0, x1, x2")).orElseThrow();
         assertEquals(1, add.latency());
         assertTrue(add.reciprocalThroughput() < 1);
         assertFalse(add.mayLoad());
-        assertTrue(n1.of("ldr x0, [x1, #0x8]").orElseThrow().mayLoad());
+        assertTrue(n1.of(a64(0xF9400420, "ldr x0, [x1, #0x8]")).orElseThrow().mayLoad());
         assertEquals("neoverse-n1", n1.cpu());
         assertEquals("aarch64", n1.architecture());
         assertTrue(n1.dispatchWidth() > 0);
 
         InstructionCosts skylake = costs("skylake");
-        InstructionCosts.Cost idiv = skylake.of("idiv ecx").orElseThrow();
+        InstructionCosts.Cost idiv = skylake.of(x86("f7f9", "idiv ecx")).orElseThrow();
         assertTrue(idiv.latency() > 20, "idiv latency " + idiv.latency());
-        assertTrue(skylake.of("divsd xmm0, xmm1").orElseThrow().reciprocalThroughput() >= 4);
-        assertTrue(skylake.of("add eax, dword ptr [rbx + 4*rcx + 0x10]").orElseThrow().mayLoad());
+        assertTrue(skylake.of(x86("f20f5ec1", "divsd xmm0, xmm1")).orElseThrow().reciprocalThroughput() >= 4);
+        assertTrue(skylake.of(x86("03448b10", "add eax, dword ptr [rbx + 4*rcx + 0x10]")).orElseThrow().mayLoad());
     }
 
     @Test
     void specificShapesOverrideGenericOnes() {
         // A zeroing idiom breaks the dependency on its source.
         InstructionCosts skylake = costs("skylake");
-        assertNotEquals(skylake.of("xor eax, ebx"), skylake.of("xor eax, eax"));
-        assertEquals(0, skylake.of("xor eax, eax").orElseThrow().latency());
+        Instruction xor = x86("31c0", "xor eax, eax");
+        assertNotEquals(skylake.of(x86("31d8", "xor eax, ebx")), skylake.of(xor));
+        assertEquals(0, skylake.of(xor).orElseThrow().latency());
+        assertEquals(0, skylake.of(x86("4531c0", "xor r8d, r8d")).orElseThrow().latency());
+        assertTrue(skylake.of(x86("4131c0", "xor r8d, eax")).orElseThrow().latency() > 0);
         // Neoverse N1 shifts of up to 4 for free, not more.
         InstructionCosts n1 = costs("neoverse-n1");
-        assertEquals(1, n1.of("add x0, x1, x2, lsl #1").orElseThrow().latency());
-        assertEquals(2, n1.of("add x0, x1, xzr, lsl #54").orElseThrow().latency());
+        assertEquals(1, n1.of(a64(0x8B020420, "add x0, x1, x2, lsl #1")).orElseThrow().latency());
+        assertEquals(2, n1.of(a64(0x8B1FD820, "add x0, x1, xzr, lsl #54")).orElseThrow().latency());
     }
 
     @Test
