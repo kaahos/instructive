@@ -15,8 +15,9 @@ import java.util.List;
  * ({@link #unitCycles()}), or than the core can dispatch its micro-ops
  * ({@link #dispatchCycles()}). A slow instruction on the carried cycle makes the loop
  * latency-bound; one of low throughput makes it throughput-bound on its unit. They are
- * LLVM's model of the core, summed as if every instruction of the loop ran every
- * iteration, and ignore cache misses, so they are lower bounds, not predictions.
+ * LLVM's model of the core, summed along the path an iteration takes through the loop's
+ * branches (the arm with most expected latency, weighted by its samples), and ignore cache
+ * misses, so they are estimates, not predictions.
  *
  * @param header            the address of the loop's first instruction, or -1 for code
  *                          outside loops

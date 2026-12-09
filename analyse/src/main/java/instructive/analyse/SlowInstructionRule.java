@@ -3,6 +3,7 @@ package instructive.analyse;
 import instructive.parse.Instruction;
 import instructive.parse.InstructionKind;
 import instructive.parse.RegisterModel;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
@@ -40,10 +41,12 @@ import java.util.function.ToLongFunction;
  * {@code minimumSlowShare} of its samples; without samples, every region with a slow
  * instruction is.
  *
- * <p>Findings carry lower bounds on a loop's cycles per iteration: its longest loop-carried
+ * <p>Findings carry bounds on a loop's cycles per iteration: its longest loop-carried
  * cycle's latency (an instruction on it makes the loop latency-bound), its busiest
  * execution unit's cycles (a slow instruction of low throughput makes it throughput-bound
- * there) and its micro-ops over the dispatch width.
+ * there) and its micro-ops over the dispatch width. The last two are summed along the path
+ * an iteration takes ({@link #takenPath}): at each branch, the arm whose mean latency times
+ * its samples plus one is highest, so an if/else or switch counts one arm, not all of them.
  */
 public final class SlowInstructionRule {
 
@@ -241,10 +244,12 @@ public final class SlowInstructionRule {
         }
         slow.sort(Comparator.comparingLong(SlowInstructions.Slow::samples).reversed()
                 .thenComparingLong(s -> s.instruction().address()));
-        // Unit and dispatch bounds, as if every instruction ran once per iteration.
+        // Unit and dispatch bounds of one iteration, along the path it takes through the branches.
+        BitSet path = takenPath(controlFlow, cost, samples, loop);
+        path.and(region);
         Map<String, Double> units = new HashMap<>();
         int microOps = 0;
-        for (int i = region.nextSetBit(0); i >= 0; i = region.nextSetBit(i + 1)) {
+        for (int i = path.nextSetBit(0); i >= 0; i = path.nextSetBit(i + 1)) {
             if (cost[i].isPresent()) {
                 microOps += cost[i].get().microOps();
                 cost[i].get().pressure().forEach((unit, cycles) -> units.merge(unit, cycles, Double::sum));
@@ -261,6 +266,101 @@ public final class SlowInstructionRule {
         double dispatch = costs.dispatchWidth() == 0 ? 0 : (double) microOps / costs.dispatchWidth();
         return Optional.of(new SlowInstructions(header, regionSamples, slow, slowSamples, recurrenceLatency,
                 recurrenceRegister, busiestCycles, busiestUnit, dispatch));
+    }
+
+    /**
+     * The instructions on the path one iteration of loop {@code loop} takes, from its header
+     * to a back-edge or exit, or for {@code -1} the path from the method's entry. Where a
+     * block branches, the path continues into the arm (the blocks reachable, without
+     * retreating edges, from that successor but from no other) whose mean latency times its
+     * samples plus one is highest: samples say which way execution went, but they land
+     * imprecisely and may miss a short arm, so an arm without samples can still be taken when
+     * it is the more expensive. An empty arm (the successor is where the others join) scores 0.
+     */
+    static BitSet takenPath(ControlFlowGraph controlFlow, Optional<InstructionCosts.Cost>[] cost, long[] samples,
+            int loop) {
+        List<ControlFlowGraph.BasicBlock> blocks = controlFlow.blocks();
+        BitSet allowed = new BitSet();
+        int block;
+        if (loop >= 0) {
+            ControlFlowGraph.Loop l = controlFlow.loops().get(loop);
+            allowed.or(l.blocks());
+            block = l.header();
+        } else {
+            allowed.set(0, blocks.size());
+            block = controlFlow.reversePostorder()[0];
+        }
+        BitSet path = new BitSet();
+        while (true) {
+            ControlFlowGraph.BasicBlock current = blocks.get(block);
+            path.set(current.start(), current.end());
+            List<Integer> next = new ArrayList<>();
+            for (int successor : current.successors()) {
+                if (allowed.get(successor) && !controlFlow.isRetreating(block, successor) && !next.contains(successor)) {
+                    next.add(successor);
+                }
+            }
+            if (next.isEmpty()) {
+                return path;
+            }
+            if (next.size() == 1) {
+                block = next.get(0);
+                continue;
+            }
+            List<BitSet> reached = new ArrayList<>();
+            for (int successor : next) {
+                reached.add(forwardReach(controlFlow, allowed, successor));
+            }
+            int chosen = next.get(0);
+            double best = -1;
+            for (int s = 0; s < next.size(); s++) {
+                BitSet arm = (BitSet) reached.get(s).clone();
+                for (int other = 0; other < next.size(); other++) {
+                    if (other != s) {
+                        arm.andNot(reached.get(other));
+                    }
+                }
+                long latency = 0;
+                long armSamples = 0;
+                int instructions = 0;
+                for (int b = arm.nextSetBit(0); b >= 0; b = arm.nextSetBit(b + 1)) {
+                    for (int i = blocks.get(b).start(); i < blocks.get(b).end(); i++) {
+                        latency += latency(cost[i]);
+                        armSamples += samples[i];
+                        instructions++;
+                    }
+                }
+                double score = instructions == 0 ? 0 : (double) latency / instructions * (armSamples + 1);
+                if (score > best) {
+                    best = score;
+                    chosen = next.get(s);
+                }
+            }
+            block = chosen;
+        }
+    }
+
+    // The blocks reachable from {@code from} within {@code allowed} without retreating edges.
+    private static BitSet forwardReach(ControlFlowGraph controlFlow, BitSet allowed, int from) {
+        BitSet reached = new BitSet();
+        ArrayDeque<Integer> work = new ArrayDeque<>();
+        reached.set(from);
+        work.push(from);
+        while (!work.isEmpty()) {
+            int block = work.pop();
+            for (int successor : controlFlow.blocks().get(block).successors()) {
+                if (allowed.get(successor) && !reached.get(successor) && !controlFlow.isRetreating(block, successor)) {
+                    reached.set(successor);
+                    work.push(successor);
+                }
+            }
+        }
+        return reached;
+    }
+
+    // An instruction's latency, loads included; 1 when it isn't costed.
+    private static int latency(Optional<InstructionCosts.Cost> cost) {
+        return cost.map(InstructionCosts.Cost::latency).orElse(1);
     }
 
     // Arithmetic, floating point and SIMD: what the core computes, not memory or control.

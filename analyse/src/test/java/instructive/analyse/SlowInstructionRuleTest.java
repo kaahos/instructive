@@ -4,7 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import instructive.parse.Instruction;
+import java.util.BitSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -227,5 +232,52 @@ class SlowInstructionRuleTest {
         // The main loop, and the pre- and post-loops, each with a divide.
         assertTrue(findings.size() >= 2, describe(findings));
         assertTrue(findings.stream().allMatch(found -> found.slowSamples() == 0));
+    }
+
+    // In an if/else chain each iteration runs one arm, and the bounds count that arm only:
+    // the one whose mean latency times its samples plus one is highest. Over sorted data the
+    // chain in the loop has its samples on the second and third tests and the last arm's sub.
+    @Test
+    void boundsFollowTheArmTaken() {
+        Listing method = Architecture.AARCH64.load("if-else-sorted.tsv");
+        ControlFlowGraph controlFlow = ControlFlowGraph.of(method.code());
+        List<Instruction> code = controlFlow.instructions();
+        InstructionCosts costs = costs("apple-m2");
+        @SuppressWarnings("unchecked")
+        Optional<InstructionCosts.Cost>[] cost = new Optional[code.size()];
+        long[] samples = new long[code.size()];
+        int sub = -1;
+        for (int i = 0; i < code.size(); i++) {
+            cost[i] = costs.of(code.get(i));
+            samples[i] = method.count(code.get(i));
+            if (code.get(i).address() == Listing.BASE + 0x104) {
+                sub = i;
+            }
+        }
+        int loop = controlFlow.innermostLoop(controlFlow.blockOf(sub));
+        assertTrue(loop >= 0);
+        BitSet path = SlowInstructionRule.takenPath(controlFlow, cost, samples, loop);
+        BitSet body = new BitSet();
+        BitSet blocks = controlFlow.loops().get(loop).blocks();
+        for (int b = blocks.nextSetBit(0); b >= 0; b = blocks.nextSetBit(b + 1)) {
+            body.set(controlFlow.blocks().get(b).start(), controlFlow.blocks().get(b).end());
+        }
+        BitSet outside = (BitSet) path.clone();
+        outside.andNot(body);
+        assertTrue(outside.isEmpty(), "path leaves the loop");
+        Map<Long, Boolean> taken = new TreeMap<>();
+        for (long offset : new long[] {0x0d0, 0x0dc, 0x0e4, 0x0f0, 0x0f8, 0x104, 0x108}) {
+            int index = -1;
+            for (int i = 0; i < code.size(); i++) {
+                if (code.get(i).address() == Listing.BASE + offset) {
+                    index = i;
+                }
+            }
+            taken.put(offset, path.get(index));
+        }
+        // Into the sampled tests, past the cmp/b.lt to the sampled sub, then the join.
+        assertEquals(Map.of(0x0d0L, false, 0x0dcL, true, 0x0e4L, false, 0x0f0L, true, 0x0f8L, false,
+                0x104L, true, 0x108L, true), taken, taken.toString());
+        assertTrue(path.cardinality() < body.cardinality());
     }
 }
