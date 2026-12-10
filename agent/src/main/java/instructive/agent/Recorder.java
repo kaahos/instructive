@@ -40,11 +40,13 @@ import java.util.Set;
  * <p>Samples taken between a capture and the reset that follows it are in neither window.
  */
 public final class Recorder implements Closeable {
-    // Flags that change the code C2 emits, recorded whatever their origin.
+    // Flags that change the code C2 emits, recorded whatever their origin. MaxVectorSize is
+    // the width C2 vectorises for in bytes: with SVE, HotSpot sets it to the vector length
+    // (and the vector length to it, if it is given smaller), which the code doesn't encode.
     static final List<String> CODE_SHAPING_FLAGS = List.of(
             "UseCondCardMark", "G1HeapRegionSize", "UseCompressedOops", "UseCompressedClassPointers",
             "ObjectAlignmentInBytes", "UseTLAB", "UseSuperWord", "DoEscapeAnalysis", "UseLSE", "UseSVE", "UseAVX",
-            "UseVectorizedHashCodeIntrinsic", "TieredCompilation");
+            "MaxVectorSize", "UseVectorizedHashCodeIntrinsic", "TieredCompilation");
 
     private static final List<String> COLLECTORS = List.of(
             "UseG1GC:G1", "UseParallelGC:Parallel", "UseSerialGC:Serial", "UseZGC:Z", "UseShenandoahGC:Shenandoah",

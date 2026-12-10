@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -303,18 +304,21 @@ public final class Main {
             }
         }
         Microarchitecture core = analysis.microarchitecture();
+        Optional<Analysis.SveVectorLength> sve = analysis.sveVectorLength(controlFlow);
+        int sveBytes = sve.map(Analysis.SveVectorLength::bytes).orElse(IssueSchedule.DEFAULT_SVE_VECTOR_BYTES);
         IssueSchedule schedule = loop >= 0
-                ? IssueSchedule.ofLoop(controlFlow, loop, analysis.registers(), analysis.branches(), core.costs(), samples)
+                ? IssueSchedule.ofLoop(controlFlow, loop, analysis.registers(), analysis.branches(), core.costs(), samples,
+                        sveBytes)
                 : wholeMethod ? IssueSchedule.ofMethod(controlFlow, analysis.registers(), analysis.branches(),
-                        core.costs(), samples)
+                        core.costs(), samples, sveBytes)
                 : IssueSchedule.ofHottestRegion(controlFlow, analysis.registers(), analysis.branches(), core.costs(),
-                        samples);
+                        samples, sveBytes);
         loop = schedule.loop();
         String region = loop >= 0 ? "one iteration of the " + GanttChart.describeLoop(controlFlow, loop, base)
                 : "the method from its entry" + (wholeMethod ? "" : " (no loop has samples)");
         String subtitle = String.format(Locale.ROOT, "%s, compile id %d, %d samples: %s",
                 ProfileListing.tier(method.compLevel()), method.compileId(), method.count(), region);
-        String html = new GanttChart(schedule, core, base, method.name(), subtitle).html();
+        String html = new GanttChart(schedule, core, sve.orElse(null), base, method.name(), subtitle).html();
         if (output == null) {
             out.print(html);
         } else {

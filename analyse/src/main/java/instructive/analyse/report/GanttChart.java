@@ -46,6 +46,7 @@ public final class GanttChart {
 
     private final IssueSchedule schedule;
     private final Microarchitecture core;
+    private final Analysis.SveVectorLength sve;
     private final long base;
     private final String title;
     private final String subtitle;
@@ -71,7 +72,17 @@ public final class GanttChart {
      * @param subtitle what the region is, one line
      */
     public GanttChart(IssueSchedule schedule, Microarchitecture core, long base, String title, String subtitle) {
+        this(schedule, core, null, base, title, subtitle);
+    }
+
+    /**
+     * A chart of {@code schedule} whose SVE vectors are {@code sve} long (null if the code
+     * has none), which the page states with where the length came from.
+     */
+    public GanttChart(IssueSchedule schedule, Microarchitecture core, Analysis.SveVectorLength sve, long base,
+            String title, String subtitle) {
         this.schedule = schedule;
+        this.sve = sve;
         this.core = core;
         this.base = base;
         this.title = title;
@@ -99,6 +110,12 @@ public final class GanttChart {
         page.append("<p style=\"color:").append(INK).append("\">");
         ipc().ifPresent(ipc -> page.append("<b>").append(escape(ipc)).append("</b>, "));
         page.append(escape(costsUsed())).append("</p>\n");
+        if (sve != null) {
+            page.append(sve.reason().startsWith("assumed") ? "<p class=\"warning\">&#9888; SVE vectors of "
+                    : "<p class=\"model\">SVE vectors of ").append(sve.bits()).append(" bits (")
+                    .append(sve.bytes() / 8).append(" 64-bit elements high): ").append(escape(sve.reason()))
+                    .append(".</p>\n");
+        }
         if (assumed()) {
             page.append("<p class=\"warning\">&#9888; ").append(escape(assumedWarning())).append("</p>\n");
         }
@@ -181,7 +198,7 @@ public final class GanttChart {
         page.append("<span><svg width=\"26\" height=\"10\"><path d=\"M1,5 H19\" stroke=\"").append(INK)
                 .append("\" stroke-width=\"2\" stroke-opacity=\"0.8\"/><path d=\"M18,1 L25,5 L18,9 z\" fill=\"").append(INK)
                 .append("\"/></svg>control flow from a basic block to the next</span>\n");
-        page.append("<span>bar width: latency (cycles); height: 64-bit elements held (scalar 1, xmm/128-bit 2, ymm 4, zmm 8)</span>\n");
+        page.append("<span>bar width: latency (cycles); height: 64-bit elements held (scalar 1, xmm/NEON 2, ymm 4, zmm 8, SVE its vector length)</span>\n");
         page.append("</div>\n");
         page.append("<p class=\"model\">Model: instructions dispatch in order, ")
                 .append(schedule.costs().dispatchWidth())

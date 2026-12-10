@@ -337,6 +337,20 @@ class IssueScheduleTest {
         }
     }
 
+    // ld1d { z16.d }, p7/z, [x12] reads its predicate besides its address, but it is one
+    // load, not a folded load and an operation: it waits for both and isn't split.
+    @Test
+    void aPredicatedLoadIsOneLoad() {
+        IssueSchedule schedule = hottestLoop(Architecture.AARCH64, "sve/daxpy-usesve2.tsv", "neoverse-v2");
+        List<IssueSchedule.Row> loads = schedule.rows().stream().filter(row -> schedule.controlFlow().instructions()
+                .get(row.instruction()).mnemonic().equals("ld1d")).toList();
+        assertFalse(loads.isEmpty());
+        for (IssueSchedule.Row load : loads) {
+            assertEquals(-1, load.loadStart(), load.toString());
+            assertTrue(load.addressDependencies().isEmpty(), load.toString());
+        }
+    }
+
     @Test
     void heightIsTheElementsTheWidestRegisterHolds() {
         assertEquals(1, IssueSchedule.lanes(Listing.decode("00 04 00 8b").get(0))); // add x0, x0, x0

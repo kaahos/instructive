@@ -2610,8 +2610,14 @@ $ instructive gantt busy.rec 2 -o sum-chars.html
 Each instruction of one iteration is a row, and its bar starts in the cycle it could issue
 in and is as wide as its latency, on a grid of cycles, using the latency index of the
 recording's core. A bar's height is the number of 64-bit elements its widest register holds:
-1 for scalars, 2 for xmm and 128-bit AArch64 vectors (and SVE, whose length isn't
-recorded), 4 for ymm, 8 for zmm. Its colour is a heat scale of its samples. The model is
+1 for scalars, 2 for xmm and NEON's 128-bit vectors, 4 for ymm, 8 for zmm, and for SVE's
+`z` registers its vector length over 8 bytes. SVE code doesn't encode its length (the same
+instructions run on 128- to 2048-bit vectors), but C2 compiles for one, `MaxVectorSize`,
+which the agent records. For recordings without it, the length is inferred from C2's
+constants: an unrolled loop accesses an array at offsets one vector apart (`add x12, x11,
+#0x10`, `#0x30`, `#0x50`... before each `ld1d`: 32 bytes), and a loop that isn't unrolled
+steps its index by one vector's elements (`add w11, w11, #0x4` scaled by 8: 32 bytes).
+Failing both, it is 128 bits, SVE's minimum, with a warning. The page says which. Its colour is a heat scale of its samples. The model is
 simple: instructions dispatch in order, as many micro-ops a cycle as the core's dispatch
 width, and each starts once the registers it reads are ready and its kind's reciprocal
 throughput allows, so no bar overlaps the bar of an instruction it reads a register from. An x86 instruction with a folded load (`vpmulld zmm0, zmm0, zmmword ptr [...]`) is drawn as two bars: a dashed one for the load, which waits only for its address, then the operation, which waits for the load and for every register it reads. A conditional branch waits for the instruction that set its flags, and the loop control that closes an iteration (the back-edge's branch, its compare and the induction variable's update) starts after the rest of the iteration, so each iteration ends with its branch, though a core runs that control early. Registers are renamed and the window is unbounded. So the copies of an
