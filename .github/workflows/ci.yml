@@ -4,7 +4,17 @@ on:
   push:
     branches: [master]
   pull_request:
+  # Run by hand, optionally releasing to Maven Central (the release job).
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (e.g. 1.0.0); empty builds the default snapshot
+        type: string
+        default: ""
+      publish:
+        description: Upload the release to Maven Central (needs a version)
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -85,22 +95,26 @@ jobs:
           name: jit-logs-${{ matrix.distro }}-jdk${{ matrix.jdk }}-${{ matrix.arch }}
           path: out/reports/**/jit/*.log
           if-no-files-found: ignore
-      # The published library for each platform comes from its JDK 17 build: the oldest
-      # JNI and JVMTI headers, matching the JDK the jar is built with.
+      # Every job's library, built and tested here; the package job takes one of the
+      # three per platform (one per JDK). Any will do: the library asks for fixed JNI
+      # (1.8) and JVMTI (1.2) versions, so the JDK whose headers built it doesn't matter.
       - name: Upload native library
-        if: matrix.jdk == 17
         uses: actions/upload-artifact@v7
         with:
-          name: native-${{ matrix.distro }}-${{ matrix.arch }}
+          name: native-${{ matrix.distro }}-${{ matrix.arch }}-jdk${{ matrix.jdk }}
           path: out/native
           if-no-files-found: error
 
   # The agent jar, built with JDK 17 around the libraries the test matrix built and
-  # tested, under META-INF/native-libs/<platform>/ where the loader unpacks them from.
+  # tested, under META-INF/native-libs/<platform>/ where the loader unpacks them from,
+  # and a dry run of the Maven Central release from them, so every run checks a release
+  # would be complete (unsigned, and a snapshot unless a version was given).
   package:
     name: package (JDK 17)
     needs: agent-test
     runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -111,19 +125,23 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: native-*
-          path: native
-          merge-multiple: true
-      - name: Build jar and command-line tool
-        run: ./gradlew :agent:jvmJar :cli:dist -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native"
-      - name: Check native libraries
+          path: native-all
+      # One library per platform from whichever JDK's job built it (the first by name),
+      # so the jar never depends on which copy an artifact merge would leave.
+      - name: Choose native libraries
         run: |
-          jar=$(ls agent/build/libs/agent-*.jar)
           for platform in linux-x86_64 linux-aarch64 linux-musl-x86_64 linux-musl-aarch64; do
-            unzip -l "$jar" | grep -q "META-INF/native-libs/$platform/libinstructive.so" \
-              || { echo "missing $platform in $jar"; exit 1; }
+            candidates=$(ls native-all/*/META-INF/native-libs/"$platform"/libinstructive.so 2>/dev/null | sort || true)
+            if [ -z "$candidates" ]; then echo "::error::no native library for $platform"; exit 1; fi
+            chosen=$(echo "$candidates" | head -n 1)
+            echo "$platform: $chosen (of $(echo "$candidates" | wc -l | tr -d " "))"
+            mkdir -p "native/META-INF/native-libs/$platform"
+            cp "$chosen" "native/META-INF/native-libs/$platform/"
           done
-          unzip -l "$jar" | grep native-libs/
-          if unzip -l "$jar" | grep -q '\.dylib'; then echo "unexpected .dylib in $jar"; exit 1; fi
+      # Stages, verifies (the agent jar must hold exactly the four Linux libraries) and
+      # bundles the release; also builds agent/build/libs/agent-*.jar.
+      - name: Release dry run
+        run: ./gradlew releaseDryRun :cli:dist -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native" ${VERSION:+"-Pinstructive.version=$VERSION"}
       # A tarball keeps bin/instructive executable, which an artifact's zip wouldn't.
       - name: Pack command-line tool
         run: tar -czf instructive-cli.tar.gz -C cli/build instructive
@@ -137,3 +155,49 @@ jobs:
           name: instructive-cli
           path: instructive-cli.tar.gz
           if-no-files-found: error
+      # The chosen libraries, so the release job builds the jar this job checked.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-native-libs
+          path: native
+          if-no-files-found: error
+
+  # Uploads the release to Maven Central, only when run by hand with publish ticked.
+  # Its secrets live in the maven-central environment (which can require approval):
+  # MAVEN_CENTRAL_USERNAME and MAVEN_CENTRAL_PASSWORD (a Central Portal user token),
+  # SIGNING_KEY (ASCII-armoured private key) and SIGNING_PASSWORD. The deployment is
+  # left validated, to be published from the Portal.
+  release:
+    name: release to Maven Central
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: package
+    runs-on: ubuntu-24.04
+    environment: maven-central
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-native-libs
+          path: native
+      - name: Release
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$VERSION" ]; then echo "::error::a release needs a version"; exit 1; fi
+          ./gradlew release -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native" "-Pinstructive.version=$VERSION"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-bundle
+          path: build/release/*.zip
+          if-no-files-found: ignore

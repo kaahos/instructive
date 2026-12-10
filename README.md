@@ -2729,6 +2729,12 @@ jar holding only the host's library.
 | Portal user token | `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` (`mavenCentralUsername`, `mavenCentralPassword`) |
 | Signing key, ASCII-armoured | `SIGNING_KEY`, `SIGNING_PASSWORD`, optionally `SIGNING_KEY_ID` (`signingKey`, `signingPassword`, `signingKeyId`) |
 
+CI runs the dry run on every build, from libraries its test matrix built (one per
+platform, from any of the three JDKs' jobs). To release, run the CI workflow by hand
+(Actions, CI, Run workflow) with a version and "publish" ticked: its `release` job
+uploads from the same libraries, with the secrets above set in a `maven-central`
+environment.
+
 Instead of an in-memory key, `-Pinstructive.signing.gpg=true` signs with the `gpg`
 command (`signing.gnupg.keyName`), and Gradle's `signing.keyId`/`signing.password`/
 `signing.secretKeyRingFile` properties work too.
