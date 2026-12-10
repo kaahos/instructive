@@ -20,7 +20,12 @@ disassemble and recording jars:
 
 A typical investigation: `record PID -d 30s -o app.rec --detach`, then
 `hotspots app.rec`, then `profile app.rec N --range FROM-TO` only for a method whose
-findings need a closer look at its instructions.
+findings need a closer look at its instructions. Each analysis command takes --help.
+
+For a useful recording, start it once the program is warmed up and keep it under load
+until the recording ends: only compiled code is analysed. The JVM must run as this user
+(or root on Linux) and, on Linux, in the same mount namespace (not in a container). On
+macOS, JDKs before 25 don't let the agent read the machine code, so methods have no rules.
 """
 
 import argparse
@@ -35,6 +40,11 @@ import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 LIB = os.environ.get("INSTRUCTIVE_LIB", os.path.join(os.path.dirname(HERE), "lib"))
+
+# Without the jars beside it (the script run from a checkout), say where they come from.
+MISSING_JARS = ("set INSTRUCTIVE_LIB to the directory holding the jars; in a checkout, "
+                "`./gradlew :cli:dist` lays the tool out in cli/build/instructive")
+ANALYSIS_COMMANDS = ("hotspots", "profile", "gantt")
 
 PREFIX = "instructive.agent."
 ATTACH_TIMEOUT = 10.0
@@ -259,7 +269,7 @@ def unescape(text):
 def agent_jar(args):
     jar = os.path.abspath(args.agent_jar or os.path.join(LIB, "agent.jar"))
     if not os.path.isfile(jar):
-        raise CliError("no agent jar at %s (set --agent-jar or INSTRUCTIVE_LIB)" % jar)
+        raise CliError("no agent jar at %s: pass --agent-jar, or %s" % (jar, MISSING_JARS))
     return jar
 
 
@@ -448,17 +458,44 @@ def do_jvms(args):
 # --- Analysis commands -----------------------------------------------------------------
 
 
-def do_analyse(args, extra):
+def do_analyse(command, extra):
     java = os.path.join(os.environ["JAVA_HOME"], "bin", "java") if os.environ.get("JAVA_HOME") else "java"
-    classpath = os.pathsep.join(os.path.join(LIB, jar) for jar in ("analyse.jar", "disassemble.jar", "recording.jar"))
-    command_line = [java, "-cp", classpath, "instructive.analyse.report.Main", args.command] + extra
+    jars = [os.path.abspath(os.path.join(LIB, jar)) for jar in ("analyse.jar", "disassemble.jar", "recording.jar")]
+    missing = [jar for jar in jars if not os.path.isfile(jar)]
+    if missing:
+        raise CliError("no %s: %s" % (", ".join(missing), MISSING_JARS))
+    command_line = [java, "-cp", os.pathsep.join(jars), "instructive.analyse.report.Main", command] + extra
     try:
         return subprocess.call(command_line)
     except OSError as e:
         raise CliError("can't run %s: %s (set JAVA_HOME)" % (java, e))
 
 
+def analysis_command(argv):
+    """The analysis command and its arguments, which go to Java as they are, or None.
+
+    argparse can't hand a leading option (`hotspots --help`) to a REMAINDER argument,
+    so these are picked out before it sees them."""
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--agent-jar":
+            i += 2
+        elif argv[i].startswith("--agent-jar="):
+            i += 1
+        else:
+            return (argv[i], argv[i + 1:]) if argv[i] in ANALYSIS_COMMANDS else None
+    return None
+
+
 def main(argv):
+    analysis = analysis_command(argv)
+    if analysis is not None:
+        try:
+            return do_analyse(*analysis)
+        except CliError as e:
+            print("instructive: %s" % e, file=sys.stderr)
+            return 1
+
     parser = argparse.ArgumentParser(prog="instructive", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--agent-jar", help="the agent jar (default: lib/agent.jar)")
@@ -482,6 +519,7 @@ def main(argv):
     with_pid("stop", "finish a recording before its time is up")
     with_pid("detach", "stop and unload everything the agent started in a JVM")
     commands.add_parser("jvms", help="list the JVMs this user can attach to")
+    # Listed in the help only: analysis_command runs them before parsing.
     for name, help_text in (("hotspots", "the hottest compiled methods in a recording, and the rules they trigger"),
                             ("profile", "one recorded method's instructions and samples"),
                             ("gantt", "an HTML Gantt chart of when a recorded method's hottest loop's instructions issue")):
@@ -490,8 +528,6 @@ def main(argv):
 
     args = parser.parse_args(argv)
     try:
-        if args.command in ("hotspots", "profile", "gantt"):
-            return do_analyse(args, args.rest)
         handler = {"attach": do_attach, "record": do_record, "status": do_status, "stop": do_stop,
                    "detach": do_detach, "jvms": do_jvms}.get(args.command)
         if handler is None:

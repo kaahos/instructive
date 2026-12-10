@@ -165,6 +165,8 @@ class MainTest {
         assertTrue(run(1, "profile", file.toString(), "NoSuchMethod").contains("no compiled method matches"));
         assertTrue(run(1, "profile", file.toString(), "9").contains("no method ranked 9"));
         assertTrue(run(2, "hotspots").contains("usage:"));
+        assertTrue(run(0, "hotspots", "--help").contains("usage:"));
+        assertTrue(run(0, "profile", file.toString(), "1", "-h").contains("usage:"));
         assertTrue(run(2, "hotspots", file.toString(), "--top", "0").contains("--top needs a positive number"));
         assertTrue(run(1, "hotspots", directory.resolve("missing.rec").toString()).startsWith("error: "));
         assertTrue(run(0, "profile", file.toString(), "4").contains("the machine code wasn't captured"));

@@ -66,6 +66,10 @@ public final class Main {
 
     /** Runs a command; returns the exit status: 0, 1 if it failed, 2 for a usage error. */
     static int run(String[] args, PrintStream out, PrintStream err) {
+        if (List.of(args).contains("-h") || List.of(args).contains("--help")) {
+            out.println(USAGE);
+            return 0;
+        }
         if (args.length < 2) {
             err.println(USAGE);
             return 2;
