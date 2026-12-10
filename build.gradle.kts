@@ -11,4 +11,11 @@ subprojects {
     tasks.withType<JavaCompile>().configureEach {
         options.release = 17
     }
+
+    // Every jar carries the licence.
+    tasks.withType<Jar>().configureEach {
+        from(rootProject.file("LICENSE")) {
+            into("META-INF")
+        }
+    }
 }

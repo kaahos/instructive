@@ -1,7 +1,7 @@
 // The command-line tool: bin/instructive (Python 3), which attaches the agent to a
 // running JVM through HotSpot's attach mechanism without starting a JVM itself, and runs
 // the analysis (instructive.analyse.report.Main) on what it records. `dist` lays it out
-// as build/instructive/{bin,lib}, the jars under fixed names the script expects.
+// as build/instructive/{bin,lib} with the LICENSE, the jars under fixed names the script expects.
 plugins {
     base
 }
@@ -30,6 +30,7 @@ dependencies {
 val dist = tasks.register<Sync>("dist") {
     description = "Lays out the command-line tool in build/instructive."
     into(layout.buildDirectory.dir("instructive"))
+    from(rootProject.file("LICENSE"))
     from("bin") {
         into("bin")
         filePermissions { unix("rwxr-xr-x") }

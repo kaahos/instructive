@@ -2714,3 +2714,7 @@ published: build it locally.
   condition flags. Their x86-64 listings were recorded under Rosetta on an Apple M2
   (SSE4.2, no AVX), so the sample shares the thresholds were calibrated with are from
   emulated x86 there.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
