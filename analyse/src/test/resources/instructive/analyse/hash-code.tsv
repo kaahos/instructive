@@ -1,0 +1,40 @@
+# Arrays.hashCode([I)I with -XX:-UseVectorizedHashCodeIntrinsic: the unrolled loop and the safepoint poll after it, from the README's profile
+# Apple M2 (the profile in the README's "Finding long dependency chains"), one second of samples, 72 in the method; the loop starts at +0xc0. Columns: bytes, samples, offset and disassembly.
+41 c9 22 8b	4	+0x0c0  add x1, x10, w2, sxtw #2
+8b 68 1b 53	0	+0x0c4  lsl w11, w4, #5
+2c 10 40 b9	0	+0x0c8  ldr w12, [x1, #0x10]
+6b 01 04 4b	0	+0x0cc  sub w11, w11, w4
+6c 01 0c 0b	0	+0x0d0  add w12, w11, w12
+8e 69 1b 53	0	+0x0d4  lsl w14, w12, #5
+2b 14 40 b9	0	+0x0d8  ldr w11, [x1, #0x14]
+cc 01 0c 4b	0	+0x0dc  sub w12, w14, w12
+8c 01 0b 0b	1	+0x0e0  add w12, w12, w11
+8e 69 1b 53	0	+0x0e4  lsl w14, w12, #5
+2b 18 40 b9	0	+0x0e8  ldr w11, [x1, #0x18]
+cc 01 0c 4b	0	+0x0ec  sub w12, w14, w12
+8c 01 0b 0b	0	+0x0f0  add w12, w12, w11
+8b 69 1b 53	0	+0x0f4  lsl w11, w12, #5
+2e 1c 40 b9	1	+0x0f8  ldr w14, [x1, #0x1c]
+6c 01 0c 4b	0	+0x0fc  sub w12, w11, w12
+8b 01 0e 0b	0	+0x100  add w11, w12, w14
+6f 69 1b 53	0	+0x104  lsl w15, w11, #5
+2c 20 40 b9	2	+0x108  ldr w12, [x1, #0x20]
+eb 01 0b 4b	0	+0x10c  sub w11, w15, w11
+6c 01 0c 0b	0	+0x110  add w12, w11, w12
+8f 69 1b 53	0	+0x114  lsl w15, w12, #5
+2b 24 40 b9	1	+0x118  ldr w11, [x1, #0x24]
+ec 01 0c 4b	0	+0x11c  sub w12, w15, w12
+8c 01 0b 0b	0	+0x120  add w12, w12, w11
+8f 69 1b 53	0	+0x124  lsl w15, w12, #5
+2b 28 40 b9	4	+0x128  ldr w11, [x1, #0x28]
+ec 01 0c 4b	0	+0x12c  sub w12, w15, w12
+8c 01 0b 0b	0	+0x130  add w12, w12, w11
+8f 69 1b 53	0	+0x134  lsl w15, w12, #5
+2b 2c 40 b9	59	+0x138  ldr w11, [x1, #0x2c]
+ec 01 0c 4b	0	+0x13c  sub w12, w15, w12
+42 20 00 11	0	+0x140  add w2, w2, #0x8
+84 01 0b 0b	0	+0x144  add w4, w12, w11
+5f 00 00 6b	0	+0x148  cmp w2, w0
+ab fb ff 54	0	+0x14c  b.lt 0x116b1a3c0 <+0xc0>
+8b 1b 40 f9	0	+0x150  ldr x11, [x28, #0x30]
+7f 01 40 b9	0	+0x154  ldr wzr, [x11]

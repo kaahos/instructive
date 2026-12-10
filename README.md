@@ -319,6 +319,23 @@ instructions per iteration, or three per element (`lsl`, `sub`, `add`), each wai
 the one before. That matches the measured speed: on an Apple M2 the loop runs at about
 0.88 ns, roughly 3 cycles, per element, whether the array fits in L1 or not.
 
+### The chain, cycle by cycle
+
+`instructive gantt` draws one iteration of the loop: each instruction is a row, starting
+in the cycle it could issue in and as wide as its latency. Bars are coloured by samples.
+The bold outline is the loop's one basic block; the fine dashed curves are data dependencies and the fainter dashed line on the right is the back-edge. The costs
+are LLVM's Neoverse N1 model: its Apple model, Cyclone's from 2013, gives a register
+`add` or `sub` 2 cycles, which would make the chain 5 cycles an element against the 3
+measured.
+
+![Gantt chart of the unrolled Arrays.hashCode loop: lsl, sub and add for each element form a staircase 3 cycles a step, while the loads run ahead](docs/images/hash-code-gantt.svg)
+
+The chain is the staircase: `lsl`, `sub`, `add`, one cycle each, eight times, so the carried
+`add w4` starts in cycle 26. The loads only need `x1`, so they have all issued by cycle 10
+and their values wait for the chain. The load at `+0x138`, with 59 of the 72 samples, has
+its value ready by cycle 14, twelve cycles before the `add` that uses it. Its samples are
+the chain's cost, attributed to the load, not the load's own.
+
 ### Delta decoding
 
 A different chain, from a different loop: delta decoding, where each value is stored as
@@ -2505,6 +2522,29 @@ $ instructive profile busy.rec 1
   +0x11c    ldr w12, [x6, #0xc]                37   15.48%
   ...
 ```
+
+`gantt` draws a method's hottest loop as a Gantt chart, an HTML page with one SVG:
+
+```
+$ instructive gantt busy.rec 2 -o sum-chars.html
+```
+
+Each instruction of one iteration is a row, and its bar starts in the cycle it could issue
+in and is as wide as its latency, on a grid of cycles, using the latency index of the
+recording's core. A bar's height is the number of 64-bit elements its widest register holds:
+1 for scalars, 2 for xmm and 128-bit AArch64 vectors (and SVE, whose length isn't
+recorded), 4 for ymm, 8 for zmm. Its colour is a heat scale of its samples. The model is
+simple: instructions dispatch in order, as many micro-ops a cycle as the core's dispatch
+width, and each starts once the registers it reads are ready and its kind's reciprocal
+throughput allows, so no bar overlaps the bar of an instruction it reads a register from. An x86 instruction with a folded load (`vpmulld zmm0, zmm0, zmmword ptr [...]`) is drawn as two bars: a dashed one for the load, which waits only for its address, then the operation, which waits for the load and for every register it reads. A conditional branch waits for the instruction that set its flags, and the loop control that closes an iteration (the back-edge's branch, its compare and the induction variable's update) starts after the rest of the iteration, so each iteration ends with its branch, though a core runs that control early. Registers are renamed and the window is unbounded. So the copies of an
+unrolled loop overlap, staggered by throughput: one a cycle at a reciprocal throughput of
+1, three in a cycle at 0.33, one every three cycles at 3. Memory dependencies and flags
+aren't modelled. Basic blocks have bold outlines. Where a branch in the loop has two arms,
+the chart forks, and the code after they join is drawn again in each arm. Each arm is in a
+dotted box, and an arm whose own code has no samples while its sibling's has some is
+greyed out as not taken. A branch out of the loop is labelled with its target. Fine dashed curves lead from each instruction back to every instruction whose result it reads (and from a branch to the instruction that set its flags): data dependencies. Fainter dashed ones, like the arms' boxes, are control flow dependencies: from each arm's first instruction back to its branch, and the back-edge from the loop's branch to its first instruction. `--loop OFFSET` picks another loop by its header,
+`--method` draws the method from its entry (loops once each). A loop with more than 16 paths
+follows only its hottest arm at forks past that.
 
 The agent commands:
 

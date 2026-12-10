@@ -1,0 +1,491 @@
+package instructive.analyse.report;
+
+import instructive.analyse.ControlFlowGraph;
+import instructive.analyse.InstructionCosts;
+import instructive.analyse.IssueSchedule;
+import instructive.parse.Instruction;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Draws an {@link IssueSchedule} as a Gantt chart in a self-contained HTML page: one row per
+ * instruction, in path order, top left to bottom right; each bar starts at the cycle the
+ * instruction starts in and is as wide as its latency (an x86 instruction with a folded load
+ * has a lighter, dashed bar for the load before it), on a grid of cycles; its height is
+ * the 64-bit elements its widest register holds (1 for scalars, 2 for 128-bit vectors, 4
+ * for ymm, 8 for zmm); its colour is a heat scale of its samples. Basic blocks are outlined
+ * in bold, each arm of a branch in a fine dotted box (grey when the samples say it wasn't
+ * taken), and back-edges are arrows to the row they return to.
+ */
+public final class GanttChart {
+    private static final int CYCLE_WIDTH = 26;
+    private static final int LANE_HEIGHT = 15;
+    private static final int ROW_GAP = 3;
+    private static final int BLOCK_GAP = 7;
+    private static final int ARM_HEADER = 20;
+    private static final int AXIS_HEIGHT = 36;
+    private static final double CHAR_WIDTH = 7.0;
+    private static final double BAR_CHAR_WIDTH = 6.4;
+    private static final int ARM_PADDING = 6;
+    private static final String FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+
+    // A heat scale, light to dark (ColorBrewer OrRd).
+    private static final String[] HEAT = {"#fee8c8", "#fdd49e", "#fdbb84", "#fc8d59", "#ef6548", "#d7301f", "#990000"};
+    private static final String UNSAMPLED = "#ffffff";
+    private static final String GREYED = "#d9d9d9";
+    private static final String INK = "#1a1a1a";
+    private static final String MUTED = "#6b6b6b";
+    private static final String DEPENDENCY = "#5a5a5a";
+
+    private final IssueSchedule schedule;
+    private final long base;
+    private final String title;
+    private final String subtitle;
+
+    /**
+     * @param schedule what to draw
+     * @param base     the address offsets are counted from: the method's first instruction
+     * @param title    the method's name
+     * @param subtitle what the region is and how it was costed, one line
+     */
+    public GanttChart(IssueSchedule schedule, long base, String title, String subtitle) {
+        this.schedule = schedule;
+        this.base = base;
+        this.title = title;
+        this.subtitle = subtitle;
+    }
+
+    /** The chart as a complete HTML page. */
+    public String html() {
+        StringBuilder page = new StringBuilder();
+        page.append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>")
+                .append(escape(title)).append("</title>\n<style>\n")
+                .append("body{margin:24px;background:#fff;color:").append(INK)
+                .append(";font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}\n")
+                .append("h1{font-size:16px;margin:0 0 4px;font-family:").append(FONT).append("}\n")
+                .append("p{margin:2px 0;color:").append(MUTED).append("}\n")
+                .append(".legend{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;margin:12px 0 16px}\n")
+                .append(".legend span{display:inline-flex;align-items:center;gap:6px}\n")
+                .append(".chart{overflow:auto}\nsvg text{font-family:").append(FONT).append("}\n")
+                .append("svg .bar:hover rect{stroke:").append(INK).append(";stroke-width:1.5}\n")
+                .append("</style>\n</head>\n<body>\n<h1>").append(escape(title)).append("</h1>\n<p>")
+                .append(escape(subtitle)).append("</p>\n");
+        legend(page);
+        page.append("<div class=\"chart\">\n");
+        svg(page);
+        page.append("</div>\n</body>\n</html>\n");
+        return page.toString();
+    }
+
+    /**
+     * The chart alone, as a standalone SVG document (for a README): the page's legend and
+     * notes aren't included, and hovering shows each bar's costs only where the viewer
+     * shows titles.
+     */
+    public String svg() {
+        StringBuilder svg = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        svg(svg);
+        return svg.toString();
+    }
+
+    private void legend(StringBuilder page) {
+        long max = maxSamples();
+        page.append("<div class=\"legend\">\n<span>samples 0 ");
+        page.append("<svg width=\"140\" height=\"12\"><defs><linearGradient id=\"heat\">");
+        for (int i = 0; i < HEAT.length; i++) {
+            page.append(String.format(Locale.ROOT, "<stop offset=\"%.3f\" stop-color=\"%s\"/>",
+                    (double) i / (HEAT.length - 1), HEAT[i]));
+        }
+        page.append("</linearGradient></defs><rect width=\"140\" height=\"12\" rx=\"2\" fill=\"url(#heat)\"/></svg> ")
+                .append(max).append("</span>\n");
+        page.append("<span><svg width=\"22\" height=\"12\"><rect x=\"0.5\" y=\"0.5\" width=\"21\" height=\"11\" rx=\"2\" fill=\"")
+                .append(UNSAMPLED).append("\" stroke=\"#999\"/></svg>no samples</span>\n");
+        page.append("<span><svg width=\"22\" height=\"12\"><rect x=\"0.5\" y=\"0.5\" width=\"21\" height=\"11\" rx=\"2\" fill=\"")
+                .append(GREYED).append("\"/></svg>arm not taken (no samples, its sibling has some)</span>\n");
+        page.append("<span><svg width=\"22\" height=\"14\"><rect x=\"1.5\" y=\"1.5\" width=\"19\" height=\"11\" fill=\"none\" ")
+                .append("stroke=\"").append(INK).append("\" stroke-width=\"2.5\"/></svg>basic block</span>\n");
+        page.append("<span><svg width=\"22\" height=\"14\"><rect x=\"1\" y=\"1\" width=\"20\" height=\"12\" fill=\"none\" ")
+                .append("stroke=\"").append(INK).append("\" stroke-dasharray=\"2 2\"/></svg>branch arm</span>\n");
+        page.append("<span><svg width=\"22\" height=\"12\"><rect x=\"0.5\" y=\"0.5\" width=\"21\" height=\"11\" rx=\"2\" ")
+                .append("fill=\"#f4f4f4\" stroke=\"#9e9e9e\" stroke-dasharray=\"3 2\"/></svg>load folded into the next bar's ")
+                .append("instruction: waits only for its address</span>\n");
+        page.append("<span><svg width=\"26\" height=\"10\"><path d=\"M25,5 H1\" stroke=\"").append(DEPENDENCY)
+                .append("\" stroke-width=\"0.8\" stroke-dasharray=\"3 2\" stroke-opacity=\"0.6\"/></svg>data: waits for a register ")
+                .append("it reads (or a branch for its flags)</span>\n");
+        page.append("<span><svg width=\"26\" height=\"10\"><path d=\"M25,5 H1\" stroke=\"").append(INK)
+                .append("\" stroke-dasharray=\"2 2\" stroke-opacity=\"0.35\"/></svg>control: an arm's first instruction on its ")
+                .append("branch, a loop's back-edge to its first instruction</span>\n");
+        page.append("<span>bar width: latency (cycles); height: 64-bit elements held (scalar 1, xmm/128-bit 2, ymm 4, zmm 8)</span>\n");
+        page.append("</div>\n");
+        page.append("<p>Model: instructions dispatch in order, ")
+                .append(schedule.costs().dispatchWidth())
+                .append(" micro-ops a cycle, and each starts once the registers it reads are ready and its kind's ")
+                .append("reciprocal throughput allows (registers renamed, unbounded window); a conditional branch waits for ")
+                .append("the instruction that set its flags, and the loop control closing an iteration (back-edge branch, ")
+                .append("compare, induction update) starts after the rest of it. Memory dependencies aren't modelled; ")
+                .append("code after a branch ")
+                .append("joins is repeated in each arm, with the instruction's samples on every copy.")
+                .append(schedule.elisions().isEmpty() ? "" : " Some forks follow only their hottest arm: the region has "
+                        + schedule.paths() + " paths, more than " + IssueSchedule.MAXIMUM_PATHS + ".")
+                .append(schedule.truncated() ? " The chart stops at " + IssueSchedule.MAXIMUM_ROWS + " rows." : "")
+                .append("</p>\n");
+    }
+
+    private void svg(StringBuilder out) {
+        List<IssueSchedule.Row> rows = schedule.rows();
+        List<Instruction> code = schedule.controlFlow().instructions();
+        int count = rows.size();
+        // Vertical layout: gaps between block spans, room above each arm for its label.
+        Map<Integer, Integer> armHeaders = new HashMap<>();
+        for (IssueSchedule.Arm arm : schedule.arms()) {
+            armHeaders.merge(arm.firstRow(), 1, Integer::sum);
+        }
+        Map<Integer, Boolean> spanStarts = new HashMap<>();
+        for (IssueSchedule.BlockSpan span : schedule.blockSpans()) {
+            spanStarts.put(span.firstRow(), true);
+        }
+        double[] top = new double[count];
+        double[] height = new double[count];
+        double y = AXIS_HEIGHT + 6;
+        for (int r = 0; r < count; r++) {
+            if (r > 0 && spanStarts.containsKey(r)) {
+                y += BLOCK_GAP;
+            }
+            y += armHeaders.getOrDefault(r, 0) * ARM_HEADER;
+            top[r] = y;
+            height[r] = rows.get(r).lanes() * LANE_HEIGHT;
+            y += height[r] + ROW_GAP;
+        }
+        double chartBottom = y + 8;
+        // Horizontal layout: the instruction column, then the cycles.
+        int textLength = 0;
+        for (IssueSchedule.Row row : rows) {
+            textLength = Math.max(textLength, label(code.get(row.instruction())).length());
+        }
+        double offsetX = 8;
+        double textX = offsetX + 8 * CHAR_WIDTH;
+        double samplesX = textX + Math.min(textLength, 56) * CHAR_WIDTH + 12 + 7 * CHAR_WIDTH;
+        int maxDepth = 0;
+        for (IssueSchedule.Arm arm : schedule.arms()) {
+            maxDepth = Math.max(maxDepth, arm.depth() + 1);
+        }
+        double plotX = samplesX + 14 + 4 * maxDepth;
+        int cycles = 1;
+        for (IssueSchedule.Row row : rows) {
+            cycles = Math.max(cycles, row.end());
+        }
+        // Room after the last cycle for bar labels that don't fit their bar, and exits.
+        double overflow = 0;
+        for (IssueSchedule.Row row : rows) {
+            Instruction instruction = code.get(row.instruction());
+            double barWidth = row.cycles() * CYCLE_WIDTH;
+            double labelWidth = barLabel(instruction, barWidth).length() * BAR_CHAR_WIDTH + 8;
+            double extra = (labelWidth > barWidth - 4 ? labelWidth : 0)
+                    + (row.exits().isEmpty() ? 0 : 12 + (7 + 8 * row.exits().size()) * 6.2);
+            overflow = Math.max(overflow, (row.end() - cycles) * CYCLE_WIDTH + extra);
+        }
+        double plotRight = plotX + cycles * CYCLE_WIDTH;
+        double gutter = plotRight + Math.max(overflow, 0) + 16;
+        double width = gutter + 14 * schedule.backEdges().size() + 80;
+        out.append(String.format(Locale.ROOT, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.0f\" height=\"%.0f\" "
+                + "viewBox=\"0 0 %.0f %.0f\" role=\"img\" font-family=\"%s\">%n", width, chartBottom, width, chartBottom,
+                FONT));
+        out.append("<defs><marker id=\"dependency\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"5\" "
+                + "markerHeight=\"5\" orient=\"auto-start-reverse\"><path d=\"M0,1 L10,5 L0,9 z\" fill=\"" + DEPENDENCY
+                + "\"/></marker></defs>\n");
+        out.append(String.format(Locale.ROOT, "<rect width=\"%.0f\" height=\"%.0f\" fill=\"#fff\"/>%n", width,
+                chartBottom));
+        // Cycle grid and axis.
+        int step = cycles > 60 ? 5 : cycles > 30 ? 2 : 1;
+        for (int c = 0; c <= cycles; c++) {
+            double x = plotX + c * CYCLE_WIDTH;
+            out.append(String.format(Locale.ROOT, "<line x1=\"%.1f\" y1=\"%d\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"%s\"/>%n",
+                    x, AXIS_HEIGHT, x, chartBottom - 4, c % 5 == 0 ? "#e2e2e2" : "#f2f2f2"));
+            if (c < cycles && c % step == 0) {
+                out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%d\" font-size=\"10\" fill=\"%s\" "
+                        + "text-anchor=\"middle\">%d</text>%n", x + CYCLE_WIDTH / 2.0, AXIS_HEIGHT - 8, MUTED, c));
+            }
+        }
+        out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"12\" font-size=\"10\" fill=\"%s\">cycle</text>%n",
+                plotX, MUTED));
+        out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%d\" font-size=\"10\" fill=\"%s\">offset</text>%n",
+                offsetX, AXIS_HEIGHT - 8, MUTED));
+        out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%d\" font-size=\"10\" fill=\"%s\">instruction</text>%n",
+                textX, AXIS_HEIGHT - 8, MUTED));
+        out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%d\" font-size=\"10\" fill=\"%s\" "
+                + "text-anchor=\"end\">samples</text>%n", samplesX, AXIS_HEIGHT - 8, MUTED));
+        // Arms, outermost first, so the inner boxes are drawn over them.
+        List<IssueSchedule.Arm> arms = new ArrayList<>(schedule.arms());
+        arms.sort(Comparator.comparingInt(IssueSchedule.Arm::depth));
+        Map<Integer, Integer> labelsAt = new HashMap<>();
+        for (IssueSchedule.Arm arm : arms) {
+            int stacked = labelsAt.merge(arm.firstRow(), 1, Integer::sum) - 1;
+            int minStart = Integer.MAX_VALUE;
+            int maxEnd = 0;
+            for (int r = arm.firstRow(); r <= arm.lastRow(); r++) {
+                minStart = Math.min(minStart, first(rows.get(r)));
+                maxEnd = Math.max(maxEnd, rows.get(r).end());
+            }
+            double pad = ARM_PADDING + 4.0 * (maxDepth - 1 - arm.depth());
+            int headers = armHeaders.getOrDefault(arm.firstRow(), 1);
+            double boxTop = top[arm.firstRow()] - (headers - stacked) * ARM_HEADER + 2;
+            double boxBottom = top[arm.lastRow()] + height[arm.lastRow()] + 3;
+            double x0 = plotX - pad;
+            double x1 = plotX + maxEnd * CYCLE_WIDTH + pad;
+            out.append(String.format(Locale.ROOT, "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" "
+                    + "fill=\"%s\" stroke=\"%s\" stroke-width=\"1\" stroke-dasharray=\"2 2\"/>%n", x0, boxTop, x1 - x0,
+                    boxBottom - boxTop, arm.greyed() ? "#f4f4f4" : "none", INK));
+            Instruction branch = code.get(arm.branch());
+            int target = schedule.controlFlow().blocks().get(arm.target()).start();
+            boolean fallThrough = target == arm.branch() + 1;
+            String armLabel = String.format(Locale.ROOT, "%s +0x%x (%s) to +0x%x: %d samples on its own code%s",
+                    fallThrough ? "falls through" : "taken", offset(branch), branch.mnemonic(),
+                    offset(code.get(target)), arm.samples(), arm.greyed() ? ", not taken" : "");
+            out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"10.5\" fill=\"%s\">%s</text>%n",
+                    x0 + 4, boxTop + 11, arm.greyed() ? MUTED : INK, escape(armLabel)));
+        }
+        // Rows: the instruction column and the bars.
+        long max = maxSamples();
+        double[] textEnd = new double[count];
+        for (int r = 0; r < count; r++) {
+            IssueSchedule.Row row = rows.get(r);
+            Instruction instruction = code.get(row.instruction());
+            double mid = top[r] + height[r] / 2.0 + 4;
+            String ink = row.greyed() ? "#9a9a9a" : INK;
+            out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"11\" fill=\"%s\">+0x%x</text>%n",
+                    offsetX, mid, row.greyed() ? "#9a9a9a" : MUTED, offset(instruction)));
+            out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"11\" fill=\"%s\">%s</text>%n",
+                    textX, mid, ink, escape(truncate(label(instruction), 56))));
+            if (row.samples() > 0) {
+                out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"11\" fill=\"%s\" "
+                        + "text-anchor=\"end\">%d</text>%n", samplesX, mid, ink, row.samples()));
+            }
+            double x = plotX + row.start() * CYCLE_WIDTH + 1;
+            double w = row.cycles() * CYCLE_WIDTH - 2;
+            String fill = row.greyed() ? GREYED : row.samples() == 0 ? UNSAMPLED : heat((double) row.samples() / max);
+            String stroke = row.greyed() ? "#bdbdbd" : row.samples() == 0 ? "#9e9e9e" : "none";
+            out.append("<g class=\"bar\"><title>").append(escape(tooltip(row, instruction))).append("</title>");
+            if (row.loadStart() >= 0) {
+                // A folded load: lighter and dashed, then a line to the operation if it waits.
+                double lx = plotX + row.loadStart() * CYCLE_WIDTH + 1;
+                double lw = row.loadCycles() * CYCLE_WIDTH - 2;
+                out.append(String.format(Locale.ROOT, "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" "
+                        + "rx=\"3\" fill=\"%s\" fill-opacity=\"0.45\" stroke=\"%s\" stroke-dasharray=\"3 2\"/>", lx,
+                        top[r], lw, height[r], fill.equals(UNSAMPLED) ? "#f4f4f4" : fill, "#9e9e9e"));
+                if (lw >= 4 * BAR_CHAR_WIDTH + 6) {
+                    out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"10\" fill=\"%s\">"
+                            + "load</text>", lx + 4, top[r] + height[r] / 2.0 + 3.5, MUTED));
+                }
+                if (x > lx + lw + 2) {
+                    out.append(String.format(Locale.ROOT, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" "
+                            + "stroke=\"#9e9e9e\" stroke-dasharray=\"2 2\"/>", lx + lw, top[r] + height[r] / 2.0, x,
+                            top[r] + height[r] / 2.0));
+                }
+            }
+            out.append(String.format(Locale.ROOT, "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" rx=\"3\" "
+                    + "fill=\"%s\" stroke=\"%s\"%s/>", x, top[r], w, height[r], fill, stroke,
+                    row.cost().isEmpty() ? " stroke-dasharray=\"3 2\"" : ""));
+            String text = barLabel(instruction, w);
+            double textWidth = text.length() * BAR_CHAR_WIDTH;
+            boolean inside = textWidth <= w - 6;
+            double level = row.samples() == 0 ? 0 : (double) row.samples() / max;
+            String textInk = row.greyed() ? "#8a8a8a" : inside && level > 0.55 ? "#ffffff" : INK;
+            out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"10.5\" fill=\"%s\"%s>%s</text>",
+                    inside ? x + 4 : x + w + 4, top[r] + height[r] / 2.0 + 3.8, textInk,
+                    row.samples() > 0 && !row.greyed() ? " font-weight=\"600\"" : "", escape(text)));
+            out.append("</g>\n");
+            textEnd[r] = inside ? x + w : x + w + 6 + textWidth;
+            if (!row.exits().isEmpty()) {
+                StringBuilder exits = new StringBuilder("→ exit");
+                for (int block : row.exits()) {
+                    exits.append(String.format(Locale.ROOT, " +0x%x",
+                            offset(code.get(schedule.controlFlow().blocks().get(block).start()))));
+                }
+                double after = textEnd[r] + 6;
+                textEnd[r] = after + exits.length() * 6.2;
+                out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"10\" fill=\"%s\">%s</text>%n",
+                        after, top[r] + height[r] / 2.0 + 3.5, MUTED, escape(exits.toString())));
+            }
+        }
+        // Dependencies: from an instruction back to every bar it waits for. Data: fine dashes;
+        // control (an arm's first instruction on the branch forking into it): faint dashes, like
+        // the arms' boxes and the back-edges.
+        for (int r = 0; r < count; r++) {
+            IssueSchedule.Row row = rows.get(r);
+            for (int producer : row.dependencies()) {
+                dependency(out, rows, top, height, plotX, r, row.start(), producer, false);
+            }
+            for (int producer : row.addressDependencies()) {
+                dependency(out, rows, top, height, plotX, r, row.loadStart(), producer, false);
+            }
+        }
+        for (IssueSchedule.Arm arm : schedule.arms()) {
+            IssueSchedule.Row first = rows.get(arm.firstRow());
+            if (first.previous() >= 0) {
+                dependency(out, rows, top, height, plotX, arm.firstRow(), first(first), first.previous(), true);
+            }
+        }
+        // Basic blocks: bold outlines.
+        for (IssueSchedule.BlockSpan span : schedule.blockSpans()) {
+            int minStart = Integer.MAX_VALUE;
+            int maxEnd = 0;
+            for (int r = span.firstRow(); r <= span.lastRow(); r++) {
+                minStart = Math.min(minStart, first(rows.get(r)));
+                maxEnd = Math.max(maxEnd, rows.get(r).end());
+            }
+            double x0 = plotX + minStart * CYCLE_WIDTH - 2;
+            double x1 = plotX + maxEnd * CYCLE_WIDTH + 2;
+            double y0 = top[span.firstRow()] - 2.5;
+            double y1 = top[span.lastRow()] + height[span.lastRow()] + 1;
+            boolean greyed = rows.get(span.firstRow()).greyed();
+            out.append(String.format(Locale.ROOT, "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" rx=\"3\" "
+                    + "fill=\"none\" stroke=\"%s\" stroke-width=\"2.5\"/>%n", x0, y0, x1 - x0, y1 - y0,
+                    greyed ? "#a8a8a8" : INK));
+        }
+        // Back-edges: from the end of the branch's row out to the gutter, up, and back to the
+        // end of the block's first row; one label per row returned to.
+        int lane = 0;
+        Map<Integer, Double> returns = new HashMap<>();
+        for (IssueSchedule.BackEdge edge : schedule.backEdges()) {
+            IssueSchedule.Row from = rows.get(edge.fromRow());
+            double gx = gutter + 14 * lane++;
+            double fy = top[edge.fromRow()] + height[edge.fromRow()] / 2.0;
+            double ty = top[edge.toRow()] + height[edge.toRow()] / 2.0;
+            double fx = Math.max(textEnd[edge.fromRow()], plotX + from.end() * CYCLE_WIDTH) + 4;
+            double tx = textEnd[edge.toRow()] + 4;
+            // A control flow dependency, drawn like the arms' first instructions on their branches.
+            out.append(String.format(Locale.ROOT, "<path d=\"M%.1f,%.1f H%.1f V%.1f H%.1f\" fill=\"none\" stroke=\"%s\" "
+                    + "stroke-width=\"1\" stroke-dasharray=\"2 2\" stroke-opacity=\"%s\" marker-end=\"url(#dependency)\"/>%n",
+                    fx, fy, gx, ty, tx, INK, from.greyed() ? "0.2" : "0.35"));
+            returns.merge(edge.toRow(), gx, Math::max);
+        }
+        returns.forEach((row, gx) -> out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" "
+                + "font-size=\"10\" fill=\"%s\">loop +0x%x</text>%n", gx + 6,
+                top[row] + height[row] / 2.0 + 3.5, MUTED,
+                offset(code.get(rows.get(row).instruction())))));
+        // Elided arms.
+        for (IssueSchedule.Elision elision : schedule.elisions()) {
+            IssueSchedule.Row row = rows.get(elision.row());
+            StringBuilder text = new StringBuilder("other arms not shown:");
+            for (int block : elision.omitted()) {
+                text.append(String.format(Locale.ROOT, " +0x%x",
+                        offset(code.get(schedule.controlFlow().blocks().get(block).start()))));
+            }
+            out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"10\" fill=\"%s\" "
+                    + "font-style=\"italic\">%s</text>%n", plotX + row.end() * CYCLE_WIDTH + 8,
+                    top[elision.row()] + height[elision.row()] + 9, MUTED, escape(text.toString())));
+        }
+        out.append("</svg>\n");
+    }
+
+    // A curve from row r's bar, starting at cycle `at`, back to the end of row producer's bar.
+    private static void dependency(StringBuilder out, List<IssueSchedule.Row> rows, double[] top, double[] height,
+            double plotX, int r, int at, int producer, boolean control) {
+        IssueSchedule.Row row = rows.get(r);
+        IssueSchedule.Row from = rows.get(producer);
+        double cx = plotX + at * CYCLE_WIDTH + 1;
+        double cy = top[r] + height[r] / 2.0;
+        double px = plotX + from.end() * CYCLE_WIDTH - 1;
+        double py = top[producer] + height[producer] / 2.0;
+        double bend = Math.max(10, Math.min(40, Math.abs(cx - px) / 2));
+        boolean greyed = row.greyed() || from.greyed();
+        out.append(String.format(Locale.ROOT, "<path d=\"M%.1f,%.1f C%.1f,%.1f %.1f,%.1f %.1f,%.1f\" fill=\"none\" "
+                        + "stroke=\"%s\" stroke-width=\"%s\" stroke-dasharray=\"%s\" stroke-opacity=\"%s\" "
+                        + "marker-end=\"url(#dependency)\"/>%n", cx, cy, cx - bend, cy, px + bend, py, px, py,
+                control ? INK : DEPENDENCY, control ? "1" : "0.8", control ? "2 2" : "3 2",
+                greyed ? "0.2" : control ? "0.35" : "0.6"));
+    }
+
+    // The cycle a row's first bar starts in: its load's, if it is split.
+    private static int first(IssueSchedule.Row row) {
+        return row.loadStart() >= 0 ? row.loadStart() : row.start();
+    }
+
+    private long maxSamples() {
+        long max = 1;
+        for (IssueSchedule.Row row : schedule.rows()) {
+            if (!row.greyed()) {
+                max = Math.max(max, row.samples());
+            }
+        }
+        return max;
+    }
+
+    // The heat colour of a share of the hottest instruction's samples.
+    static String heat(double level) {
+        double position = Math.max(0, Math.min(1, level)) * (HEAT.length - 1);
+        int low = (int) Math.floor(position);
+        int high = Math.min(HEAT.length - 1, low + 1);
+        double t = position - low;
+        int a = Integer.parseInt(HEAT[low].substring(1), 16);
+        int b = Integer.parseInt(HEAT[high].substring(1), 16);
+        int red = (int) Math.round(((a >> 16) & 0xFF) * (1 - t) + ((b >> 16) & 0xFF) * t);
+        int green = (int) Math.round(((a >> 8) & 0xFF) * (1 - t) + ((b >> 8) & 0xFF) * t);
+        int blue = (int) Math.round((a & 0xFF) * (1 - t) + (b & 0xFF) * t);
+        return String.format(Locale.ROOT, "#%02x%02x%02x", red, green, blue);
+    }
+
+    private String tooltip(IssueSchedule.Row row, Instruction instruction) {
+        StringBuilder text = new StringBuilder();
+        text.append(String.format(Locale.ROOT, "+0x%x  %s%n", offset(instruction), label(instruction)));
+        if (row.loadStart() >= 0) {
+            text.append(String.format(Locale.ROOT, "load in cycles %d-%d; operation from cycle %d, ready in cycle %d%n",
+                    row.loadStart(), row.loadStart() + row.loadCycles(), row.start(), row.end()));
+        } else {
+            text.append(String.format(Locale.ROOT, "starts in cycle %d, ready in cycle %d%n", row.start(), row.end()));
+        }
+        if (row.cost().isPresent()) {
+            InstructionCosts.Cost cost = row.cost().get();
+            text.append(String.format(Locale.ROOT, "latency %d, reciprocal throughput %.2f, %d micro-op(s)%n",
+                    cost.latency(), cost.reciprocalThroughput(), cost.microOps()));
+        } else {
+            text.append("no cost in the model: drawn as 1 cycle\n");
+        }
+        text.append(String.format(Locale.ROOT, "%d sample(s)%s", row.samples(), row.greyed() ? ", in an arm not taken" : ""));
+        return text.toString();
+    }
+
+    private int offset(Instruction instruction) {
+        return (int) (instruction.address() - base);
+    }
+
+    // The instruction's text, with a branch within the method annotated with its target's offset.
+    private String label(Instruction instruction) {
+        String text = instruction.text();
+        if (instruction.branchTarget().isPresent()) {
+            long target = instruction.branchTarget().getAsLong() - base;
+            List<Instruction> code = schedule.controlFlow().instructions();
+            long end = code.isEmpty() ? 0 : code.get(code.size() - 1).address() + code.get(code.size() - 1).length() - base;
+            if (target >= 0 && target < end) {
+                text += " <+0x" + Long.toHexString(target) + ">";
+            }
+        }
+        return text;
+    }
+
+    // The bar's label: the whole instruction if it fits, else its mnemonic.
+    private String barLabel(Instruction instruction, double width) {
+        String text = instruction.text();
+        return text.length() * BAR_CHAR_WIDTH <= width - 6 ? text : instruction.mnemonic();
+    }
+
+    private static String truncate(String text, int length) {
+        return text.length() <= length ? text : text.substring(0, length - 1) + "…";
+    }
+
+    private static String escape(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    /** Used by {@link Main}: the loop's description for a subtitle. */
+    static String describeLoop(ControlFlowGraph controlFlow, int loop, long base) {
+        ControlFlowGraph.Loop l = controlFlow.loops().get(loop);
+        Instruction header = controlFlow.instructions().get(controlFlow.blocks().get(l.header()).start());
+        return String.format(Locale.ROOT, "loop at +0x%x (%d block%s)", header.address() - base, l.size(),
+                l.size() == 1 ? "" : "s");
+    }
+}

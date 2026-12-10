@@ -233,6 +233,20 @@ public final class Aarch64RegisterModel implements RegisterModel {
         return result;
     }
 
+    @Override
+    public Set<String> addresses(Instruction instruction) {
+        Set<String> addresses = new LinkedHashSet<>();
+        if (instruction.isDecoded()) {
+            Matcher memory = MEMORY_OPERAND.matcher(instruction.operands());
+            while (memory.find()) {
+                registers(memory.group(1), addresses);
+            }
+        }
+        return addresses;
+    }
+
+    private static final Pattern MEMORY_OPERAND = Pattern.compile("\\[([^\\]]*)\\]");
+
     // Adds the canonical names of the registers in `operand` to `into`.
     private void registers(String operand, Set<String> into) {
         Matcher matcher = register.reset(operand);
