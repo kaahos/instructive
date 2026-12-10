@@ -79,9 +79,14 @@ tasks.withType<PublishToMavenRepository>().configureEach {
 // (/signingKeyId), as CI provides them; the gpg command with -Pinstructive.signing.gpg=true
 // (and signing.gnupg.keyName); otherwise Gradle's signing.keyId/password/secretKeyRingFile.
 // Signing is required by the release task; without a key anything else stages unsigned.
-val signingKey = providers.environmentVariable("SIGNING_KEY").orElse(providers.gradleProperty("signingKey"))
-val signingPassword = providers.environmentVariable("SIGNING_PASSWORD").orElse(providers.gradleProperty("signingPassword"))
-val signingKeyId = providers.environmentVariable("SIGNING_KEY_ID").orElse(providers.gradleProperty("signingKeyId"))
+// An empty variable counts as unset: GitHub Actions passes a secret that isn't defined
+// (an optional SIGNING_KEY_ID) as an empty string.
+fun setting(variable: String, property: String) =
+    providers.environmentVariable(variable).filter(String::isNotBlank)
+        .orElse(providers.gradleProperty(property).filter(String::isNotBlank))
+val signingKey = setting("SIGNING_KEY", "signingKey")
+val signingPassword = setting("SIGNING_PASSWORD", "signingPassword")
+val signingKeyId = setting("SIGNING_KEY_ID", "signingKeyId")
 
 extensions.configure<SigningExtension> {
     when {
