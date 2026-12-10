@@ -45,6 +45,24 @@ val dist = tasks.register<Sync>("dist") {
     }
 }
 
+// The same layout as a tarball for a release, instructive-<version>/ inside, so the tool
+// can be unpacked anywhere and run (bin/instructive stays executable, unlike in a zip).
+val distTar = tasks.register<Tar>("distTar") {
+    description = "Packs the command-line tool into build/distributions/instructive-<version>.tar.gz."
+    group = "distribution"
+    compression = Compression.GZIP
+    archiveFileName = provider { "instructive-${project.version}.tar.gz" }
+    destinationDirectory = layout.buildDirectory.dir("distributions")
+    into(provider { "instructive-${project.version}" })
+    from(dist) {
+        exclude("bin/**")
+    }
+    from(dist.map { it.destinationDir.resolve("bin") }) {
+        into("bin")
+        filePermissions { unix("rwxr-xr-x") }
+    }
+}
+
 tasks.named("assemble") {
     dependsOn(dist)
 }
