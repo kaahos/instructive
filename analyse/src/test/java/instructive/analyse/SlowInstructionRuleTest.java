@@ -108,6 +108,10 @@ class SlowInstructionRuleTest {
         assertFalse(findings.get(0).inLoop());
         assertEquals(-1, findings.get(0).header());
         assertEquals(3, findings.get(0).instructions().size());
+        // The bounds follow the path from the method's entry, not from the padding after
+        // its stubs (where reverse postorder starts): three sdiv, one per 10 cycles.
+        assertEquals(30, findings.get(0).unitCycles(), 0.001);
+        assertTrue(findings.get(0).busiestUnit().startsWith("CyUnitIntDiv"), findings.get(0).busiestUnit());
     }
 
     @Test

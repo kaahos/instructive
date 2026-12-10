@@ -240,7 +240,7 @@ public final class IssueSchedule {
             InstructionCosts costs, long[] samples, int sveVectorBytes) {
         BitSet all = new BitSet();
         all.set(0, controlFlow.blocks().size());
-        return build(controlFlow, registers, branches, costs, samples, all, 0, -1, sveVectorBytes);
+        return build(controlFlow, registers, branches, costs, samples, all, controlFlow.entry(), -1, sveVectorBytes);
     }
 
     /**

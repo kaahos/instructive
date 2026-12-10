@@ -26,6 +26,25 @@ class IssueScheduleTest {
                 samples);
     }
 
+    // An OSR compilation's code starts with brk #0, which nothing reaches: the method is
+    // entered at the prologue after it, and drawn from there.
+    @Test
+    void entersAnOnStackReplacementAfterItsTrap() {
+        Listing code = Listing.load("linked-list-sum-osr.tsv");
+        ControlFlowGraph controlFlow = ControlFlowGraph.of(code.code());
+        int entry = controlFlow.entry();
+        assertEquals(Listing.BASE + 0x4, code.code().get(controlFlow.blocks().get(entry).start()).address());
+        IssueSchedule schedule = IssueSchedule.ofMethod(controlFlow, Architecture.AARCH64.registers,
+                Architecture.AARCH64.branches, InstructionCosts.forCpu("apple-m2").orElseThrow(), samples(code));
+        assertEquals(entry, schedule.entry());
+        assertEquals(entry, schedule.rows().get(0).block());
+        assertTrue(schedule.rows().size() > 20, schedule.rows().toString());
+        // Other methods are entered at their first instruction, whatever the stubs after them.
+        for (String listing : List.of("linked-list-sum.tsv", "slow-remainders.tsv", "hash-code.tsv")) {
+            assertEquals(0, ControlFlowGraph.of(Listing.load(listing).code()).entry(), listing);
+        }
+    }
+
     private static long[] samples(Listing code) {
         long[] samples = new long[code.code().size()];
         for (int i = 0; i < samples.length; i++) {

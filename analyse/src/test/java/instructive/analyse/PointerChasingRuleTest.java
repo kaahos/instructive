@@ -45,6 +45,20 @@ class PointerChasingRuleTest {
     }
 
     @Test
+    void findsTheChaseInAnOnStackReplacement() {
+        // The loop inlined into main and compiled on stack replacement: the code starts with
+        // brk #0, which nothing reaches, so the body is a root of its own. The loop is
+        // rotated, entered at +0x184 from +0x218, and unrolled twice.
+        Listing method = Listing.load("linked-list-sum-osr.tsv");
+        List<PointerChase> chases = new PointerChasingRule().apply(method.code(), registers, method::count);
+        assertEquals(1, chases.size(), () -> describe(chases));
+        PointerChase chase = chases.get(0);
+        assertEquals(BASE + 0x184, chase.loopHeader());
+        assertEquals(List.of("lsl x13, x2, #3", "ldr w1, [x13, #0x10]", "lsl x15, x1, #3", "ldr w2, [x15, #0x10]"),
+                texts(chase.cycle()));
+    }
+
+    @Test
     void countsSamplesThatSkidPastTheLoads() {
         // The same loop on a different CPU: the stalled loads' samples land on the
         // instructions waiting for them (cmp w3, w13 after the class word's load, and so

@@ -288,7 +288,7 @@ public final class SlowInstructionRule {
             block = l.header();
         } else {
             allowed.set(0, blocks.size());
-            block = controlFlow.reversePostorder()[0];
+            block = controlFlow.entry();
         }
         BitSet path = new BitSet();
         while (true) {
