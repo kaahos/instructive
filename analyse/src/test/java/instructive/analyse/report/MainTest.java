@@ -24,7 +24,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.function.IntPredicate;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -218,6 +220,58 @@ class MainTest {
         String row = profile.lines().filter(line -> line.contains(aarch64 ? "sdiv" : "sqrtsd")).findFirst()
                 .orElseThrow(() -> new AssertionError(profile));
         assertTrue(row.contains(aarch64 ? "  10  10.00" : "  21   9.00"), row);
+    }
+
+    // SVE code doesn't encode its vector length: the chart takes the recording's
+    // MaxVectorSize, else infers it from the code (C2 compiled this daxpy for 256 bits,
+    // under qemu), else assumes 128 bits and warns.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "2|32|SVE vectors of 256 bits (4 64-bit elements high): MaxVectorSize=32 recorded.",
+            "2|64|SVE vectors of 512 bits (8 64-bit elements high): MaxVectorSize=64 recorded; the offsets between "
+                    + "unrolled SVE accesses suggest 256 bits.",
+            "2||SVE vectors of 256 bits (4 64-bit elements high): inferred from the offsets between unrolled SVE "
+                    + "accesses.",
+            "|32|SVE vectors of 256 bits (4 64-bit elements high): inferred from the offsets between unrolled SVE "
+                    + "accesses."})
+    void chartsSveVectorsAtTheirLength(String useSve, String maxVectorSize, String expected) throws IOException {
+        Disassembler disassembler = Disassembler.forArchitecture("aarch64").orElseThrow();
+        MethodRecord method = method("aarch64", disassembler, "sve/daxpy-usesve2.tsv", "LRuleKernels;", "daxpy",
+                "(D[D[D)V", 1, BASE, 1, index -> true);
+        List<Environment.VmFlag> flags = new ArrayList<>();
+        if (useSve != null) {
+            flags.add(new Environment.VmFlag("UseSVE", useSve));
+        }
+        if (maxVectorSize != null) {
+            flags.add(new Environment.VmFlag("MaxVectorSize", maxVectorSize));
+        }
+        Environment environment = new Environment(1_000_000_000L, "Linux", "6.1", "aarch64", "glibc 2.35", 8,
+                "OpenJDK 64-Bit Server VM", "Vendor", "25+36", 25, "G1", 1L << 30, 2, flags);
+        Path file = directory.resolve("sve-" + useSve + "-" + maxVectorSize + ".rec");
+        RecordingWriter.write(new Recording(environment, List.of(new Window(1_000_000_000L, 2_000_000_000L,
+                method.count(), 0, 0, 0, 0, List.of(method)))), file);
+        Path chart = directory.resolve("sve-" + useSve + "-" + maxVectorSize + ".html");
+        run(0, "gantt", file.toString(), "1", "-o", chart.toString());
+        String html = Files.readString(chart);
+        assertTrue(html.contains("<p class=\"model\">" + expected + "</p>"), html);
+    }
+
+    // With nothing to go on, 128 bits, with a warning.
+    @Test
+    void assumesSvesMinimumAndWarns() throws IOException {
+        // One ld1w at [x12] per iteration with no step to scale: nothing to infer from.
+        MethodRecord method = new MethodRecord(8, BASE, 1, 1, 0x80, 8, 4, "LK;", "k", "()V", false, new int[] {0},
+                new int[] {1}, HexFormat.ofDelimiter(" ").parseHex("90 bd 40 a5 c0 03 5f d6"));
+        Environment environment = new Environment(1_000_000_000L, "Linux", "6.1", "aarch64", "glibc 2.35", 8,
+                "OpenJDK 64-Bit Server VM", "Vendor", "25+36", 25, "G1", 1L << 30, 2, List.of());
+        Path file = directory.resolve("sve-unknown.rec");
+        RecordingWriter.write(new Recording(environment, List.of(new Window(1_000_000_000L, 2_000_000_000L, 1, 0, 0,
+                0, 0, List.of(method)))), file);
+        Path chart = directory.resolve("sve-unknown.html");
+        run(0, "gantt", file.toString(), "1", "-o", chart.toString());
+        String html = Files.readString(chart);
+        assertTrue(html.contains("<p class=\"warning\">&#9888; SVE vectors of 128 bits (2 64-bit elements high): "
+                + "assumed: SVE's minimum"), html);
     }
 
     // Runs the command, expecting `status`; returns what it printed.

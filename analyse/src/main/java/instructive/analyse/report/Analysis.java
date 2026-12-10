@@ -8,6 +8,7 @@ import instructive.analyse.CardMarkInLoop;
 import instructive.analyse.CardMarkModel;
 import instructive.analyse.CardMarkRule;
 import instructive.analyse.CheckModel;
+import instructive.analyse.ControlFlowGraph;
 import instructive.analyse.DependencyChain;
 import instructive.analyse.FailedCheck;
 import instructive.analyse.FailedCheckRule;
@@ -52,6 +53,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.function.Function;
 import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
@@ -76,8 +78,29 @@ public final class Analysis {
     private final AllocationModel allocation;
     private final CardMarkModel cardMarks;
     private final Microarchitecture microarchitecture;
+    // The recording's MaxVectorSize, if it has one and uses SVE: C2's SVE vector length.
+    private final OptionalInt sveVectorBytes;
+
+    /**
+     * The SVE vector length a method's code was compiled for.
+     *
+     * @param bytes  the length in bytes
+     * @param reason where it came from: the recording's {@code MaxVectorSize}, the code,
+     *               or SVE's minimum, assumed
+     */
+    public record SveVectorLength(int bytes, String reason) {
+        /** In bits, as SVE lengths are usually given. */
+        public int bits() {
+            return bytes * 8;
+        }
+    }
 
     private Analysis(String arch, Microarchitecture microarchitecture) {
+        this(arch, microarchitecture, OptionalInt.empty());
+    }
+
+    private Analysis(String arch, Microarchitecture microarchitecture, OptionalInt sveVectorBytes) {
+        this.sveVectorBytes = sveVectorBytes;
         disassembler = require(Disassembler.forArchitecture(arch), arch);
         registers = require(RegisterModel.forArchitecture(arch), arch);
         induction = require(InductionModel.forArchitecture(arch), arch);
@@ -109,7 +132,50 @@ public final class Analysis {
      */
     public static Analysis of(Environment environment) {
         String arch = environment.osArch();
-        return new Analysis(arch, require(Microarchitecture.of(environment), arch));
+        return new Analysis(arch, require(Microarchitecture.of(environment), arch), recordedSveVectorBytes(environment));
+    }
+
+    // MaxVectorSize where SVE is in use (UseSVE above 0): HotSpot sets it to the vector
+    // length, or the vector length to it if it is given smaller.
+    private static OptionalInt recordedSveVectorBytes(Environment environment) {
+        String useSve = environment.flag("UseSVE");
+        String maxVectorSize = environment.flag("MaxVectorSize");
+        if (useSve == null || maxVectorSize == null || useSve.equals("0")) {
+            return OptionalInt.empty();
+        }
+        try {
+            int bytes = Integer.parseInt(maxVectorSize);
+            return bytes >= 16 && bytes <= 256 && Integer.bitCount(bytes) == 1 ? OptionalInt.of(bytes)
+                    : OptionalInt.empty();
+        } catch (NumberFormatException e) {
+            return OptionalInt.empty();
+        }
+    }
+
+    /**
+     * The SVE vector length {@code code} was compiled for, if it uses SVE: the recording's
+     * {@code MaxVectorSize}, else what the code shows ({@link
+     * instructive.analyse.aarch64.SveVectorLength}), else 128 bits, SVE's minimum.
+     */
+    public Optional<SveVectorLength> sveVectorLength(ControlFlowGraph controlFlow) {
+        if (!instructive.analyse.aarch64.SveVectorLength.usesSve(controlFlow.instructions())) {
+            return Optional.empty();
+        }
+        Optional<instructive.analyse.aarch64.SveVectorLength.Inference> inferred =
+                instructive.analyse.aarch64.SveVectorLength.infer(controlFlow, registers);
+        if (sveVectorBytes.isPresent()) {
+            int bytes = sveVectorBytes.getAsInt();
+            String disagreement = inferred.filter(inference -> inference.bytes() != bytes)
+                    .map(inference -> String.format(Locale.ROOT, "; %s suggest %d bits",
+                            inference.method().description(), inference.bytes() * 8)).orElse("");
+            return Optional.of(new SveVectorLength(bytes, "MaxVectorSize=" + bytes + " recorded" + disagreement));
+        }
+        return Optional.of(inferred.map(inference -> new SveVectorLength(inference.bytes(),
+                        "inferred from " + inference.method().description()
+                                + (inference.others() > 0 ? String.format(Locale.ROOT, " (%d of %d votes)",
+                                        inference.votes(), inference.votes() + inference.others()) : "")))
+                .orElse(new SveVectorLength(IssueSchedule.DEFAULT_SVE_VECTOR_BYTES,
+                        "assumed: SVE's minimum, with no MaxVectorSize recorded and nothing in the code to show it")));
     }
 
     /** The microarchitecture whose instruction costs the analysis uses. */

@@ -107,6 +107,10 @@ class RecorderTest {
         assertTrue(environment.maxHeap() > 0);
         assertNotNull(environment.flag("UseCompressedOops"));
         assertNotNull(environment.flag("TieredCompilation"));
+        // C2's vector width in bytes, ergonomic: NEON and SSE 16, AVX2 32, AVX-512 64, SVE its length.
+        int maxVectorSize = Integer.parseInt(environment.flag("MaxVectorSize"));
+        assertTrue(maxVectorSize >= 8 && maxVectorSize <= 256 && Integer.bitCount(maxVectorSize) == 1,
+                "MaxVectorSize " + maxVectorSize);
         // Set on the test JVM's command line, so not at its default.
         assertEquals("true", environment.flag("UnlockDiagnosticVMOptions"));
         assertEquals("true", environment.flag("IgnoreUnrecognizedVMOptions"));

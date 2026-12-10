@@ -82,7 +82,8 @@ public final class IssueSchedule {
      *                    split
      * @param loadCycles  the split load's latency, 0 if it isn't split
      * @param lanes       the 64-bit elements its widest register holds: 1 for scalars, 2 for
-     *                    128-bit vectors (xmm, {@code v.4s}, SVE's minimum), 4 for ymm, 8 for zmm
+     *                    128-bit vectors (xmm, {@code v.4s}), 4 for ymm, 8 for zmm; an SVE
+     *                    vector's from the schedule's vector length
      * @param samples     the instruction's samples
      * @param cost        its cost, if the model has one
      * @param greyed      whether it is in an arm the samples say wasn't taken
@@ -183,12 +184,14 @@ public final class IssueSchedule {
     private boolean[] greyedBlocks = new boolean[0];
     private final Optional<InstructionCosts.Cost>[] cost;
     private final long[] paths;
+    private final int sveVectorBytes;
     private boolean truncated;
 
     @SuppressWarnings("unchecked")
     private IssueSchedule(ControlFlowGraph controlFlow, RegisterModel registers, BranchModel branches,
-            InstructionCosts costs, long[] samples, BitSet region, int entry, int loop) {
+            InstructionCosts costs, long[] samples, BitSet region, int entry, int loop, int sveVectorBytes) {
         this.controlFlow = controlFlow;
+        this.sveVectorBytes = sveVectorBytes;
         this.loop = loop;
         this.registers = registers;
         this.branches = branches;
@@ -204,19 +207,40 @@ public final class IssueSchedule {
         paths = countPaths();
     }
 
+    /**
+     * SVE's vector length when none is given, in bytes: its minimum, 128 bits, which is also
+     * every Neoverse N2's and V2's.
+     */
+    public static final int DEFAULT_SVE_VECTOR_BYTES = 16;
+
     /** One iteration of loop {@code loop} (an index in {@link ControlFlowGraph#loops()}). */
     public static IssueSchedule ofLoop(ControlFlowGraph controlFlow, int loop, RegisterModel registers,
             BranchModel branches, InstructionCosts costs, long[] samples) {
+        return ofLoop(controlFlow, loop, registers, branches, costs, samples, DEFAULT_SVE_VECTOR_BYTES);
+    }
+
+    /**
+     * One iteration of loop {@code loop}, SVE vectors {@code sveVectorBytes} long (which the
+     * code doesn't encode: see {@code SveVectorLength}).
+     */
+    public static IssueSchedule ofLoop(ControlFlowGraph controlFlow, int loop, RegisterModel registers,
+            BranchModel branches, InstructionCosts costs, long[] samples, int sveVectorBytes) {
         ControlFlowGraph.Loop l = controlFlow.loops().get(loop);
-        return build(controlFlow, registers, branches, costs, samples, l.blocks(), l.header(), loop);
+        return build(controlFlow, registers, branches, costs, samples, l.blocks(), l.header(), loop, sveVectorBytes);
     }
 
     /** The method from its entry: loops are walked once, their back-edges drawn as arrows. */
     public static IssueSchedule ofMethod(ControlFlowGraph controlFlow, RegisterModel registers, BranchModel branches,
             InstructionCosts costs, long[] samples) {
+        return ofMethod(controlFlow, registers, branches, costs, samples, DEFAULT_SVE_VECTOR_BYTES);
+    }
+
+    /** The method from its entry, SVE vectors {@code sveVectorBytes} long. */
+    public static IssueSchedule ofMethod(ControlFlowGraph controlFlow, RegisterModel registers, BranchModel branches,
+            InstructionCosts costs, long[] samples, int sveVectorBytes) {
         BitSet all = new BitSet();
         all.set(0, controlFlow.blocks().size());
-        return build(controlFlow, registers, branches, costs, samples, all, 0, -1);
+        return build(controlFlow, registers, branches, costs, samples, all, 0, -1, sveVectorBytes);
     }
 
     /**
@@ -225,9 +249,15 @@ public final class IssueSchedule {
      */
     public static IssueSchedule ofHottestRegion(ControlFlowGraph controlFlow, RegisterModel registers,
             BranchModel branches, InstructionCosts costs, long[] samples) {
+        return ofHottestRegion(controlFlow, registers, branches, costs, samples, DEFAULT_SVE_VECTOR_BYTES);
+    }
+
+    /** The hottest region, SVE vectors {@code sveVectorBytes} long. */
+    public static IssueSchedule ofHottestRegion(ControlFlowGraph controlFlow, RegisterModel registers,
+            BranchModel branches, InstructionCosts costs, long[] samples, int sveVectorBytes) {
         int loop = hottestLoop(controlFlow, samples);
-        return loop >= 0 ? ofLoop(controlFlow, loop, registers, branches, costs, samples)
-                : ofMethod(controlFlow, registers, branches, costs, samples);
+        return loop >= 0 ? ofLoop(controlFlow, loop, registers, branches, costs, samples, sveVectorBytes)
+                : ofMethod(controlFlow, registers, branches, costs, samples, sveVectorBytes);
     }
 
     /**
@@ -258,9 +288,12 @@ public final class IssueSchedule {
     }
 
     private static IssueSchedule build(ControlFlowGraph controlFlow, RegisterModel registers, BranchModel branches,
-            InstructionCosts costs, long[] samples, BitSet region, int entry, int loop) {
+            InstructionCosts costs, long[] samples, BitSet region, int entry, int loop, int sveVectorBytes) {
+        if (sveVectorBytes < 16 || sveVectorBytes > 256 || Integer.bitCount(sveVectorBytes) != 1) {
+            throw new IllegalArgumentException("SVE vectors are 16 to 256 bytes, a power of two: " + sveVectorBytes);
+        }
         IssueSchedule schedule = new IssueSchedule(controlFlow, registers, branches, costs, samples, region, entry,
-                loop);
+                loop, sveVectorBytes);
         if (!controlFlow.blocks().isEmpty()) {
             schedule.scheduleBlocks();
             for (BackEdge edge : schedule.backEdges) {
@@ -590,7 +623,13 @@ public final class IssueSchedule {
         LinkedHashSet<Integer> addressDependencies = new LinkedHashSet<>();
         if (usage.known()) {
             boolean loads = c.map(InstructionCosts.Cost::mayLoad).orElse(false);
-            Set<String> addresses = loads ? registers.addresses(instruction) : Set.of();
+            // The load's inputs: its address registers and any predicate or mask (SVE's p,
+            // AVX-512's k), which selects the lanes it loads. A predicated ld1d is one load,
+            // not a load and an operation.
+            Set<String> addresses = new java.util.HashSet<>(loads ? registers.addresses(instruction) : Set.of());
+            if (!addresses.isEmpty()) {
+                usage.reads().stream().filter(IssueSchedule::isPredicate).forEach(addresses::add);
+            }
             boolean split = loads && latency > 1 && !addresses.isEmpty()
                     && usage.reads().stream().anyMatch(read -> !addresses.contains(read));
             if (split) {
@@ -637,7 +676,7 @@ public final class IssueSchedule {
         for (String write : usage.writes()) {
             state.ready.put(write, start + cycles);
         }
-        rows.add(new Row(index, block, start, latency, cycles, loadStart, loadCycles, lanes(instruction),
+        rows.add(new Row(index, block, start, latency, cycles, loadStart, loadCycles, lanes(instruction, sveVectorBytes),
                 samples[index], c, greyed, exits, state.lastRow, List.copyOf(dependencies),
                 List.copyOf(addressDependencies)));
         state.lastRow = rows.size() - 1;
@@ -647,6 +686,12 @@ public final class IssueSchedule {
         if (branches.setsFlags(instruction)) {
             state.flagWriter = state.lastRow;
         }
+    }
+
+    private static final Pattern PREDICATE = Pattern.compile("[pk]\\d+");
+
+    private static boolean isPredicate(String register) {
+        return PREDICATE.matcher(register).matches();
     }
 
     private static boolean fits(Map<Integer, Double> used, int start, int span, double share) {
@@ -662,11 +707,19 @@ public final class IssueSchedule {
     private static final Pattern SVE = Pattern.compile("\\bz\\d+\\b|\\bz\\d+\\.[bhsdq]\\b");
 
     /**
-     * The 64-bit elements an instruction's widest register holds: 8 for zmm, 4 for ymm, 2
-     * for xmm and 128-bit AArch64 vectors (and SVE's, whose length isn't recorded: 128 bits
-     * at least), 1 for everything scalar, including scalar SSE ({@code addsd xmm0, xmm1}).
+     * The 64-bit elements an instruction's widest register holds, SVE vectors taken as 128
+     * bits: see {@link #lanes(Instruction, int)}.
      */
     public static int lanes(Instruction instruction) {
+        return lanes(instruction, DEFAULT_SVE_VECTOR_BYTES);
+    }
+
+    /**
+     * The 64-bit elements an instruction's widest register holds: 8 for zmm, 4 for ymm, 2
+     * for xmm and 128-bit AArch64 vectors, {@code sveVectorBytes / 8} for SVE's {@code z}
+     * registers, 1 for everything scalar, including scalar SSE ({@code addsd xmm0, xmm1}).
+     */
+    public static int lanes(Instruction instruction, int sveVectorBytes) {
         String operands = instruction.operands().toLowerCase(Locale.ROOT);
         String mnemonic = instruction.mnemonic().toLowerCase(Locale.ROOT);
         if (operands.contains("zmm")) {
@@ -682,7 +735,10 @@ public final class IssueSchedule {
                     || mnemonic.startsWith("cvtts") || mnemonic.startsWith("cvts");
             return scalar && !operands.contains("xmmword") ? 1 : 2;
         }
-        if (SVE.matcher(operands).find() || AARCH64_FULL_VECTOR.matcher(operands).find()) {
+        if (SVE.matcher(operands).find()) {
+            return sveVectorBytes / 8;
+        }
+        if (AARCH64_FULL_VECTOR.matcher(operands).find()) {
             return 2;
         }
         return 1;
@@ -953,7 +1009,8 @@ public final class IssueSchedule {
      * the cycle the pass's last bar ends in, at least 1.
      */
     private double steadyCycles(List<Integer> path, int iterations) {
-        IssueSchedule scratch = new IssueSchedule(controlFlow, registers, branches, costs, samples, region, entry, loop);
+        IssueSchedule scratch = new IssueSchedule(controlFlow, registers, branches, costs, samples, region, entry, loop,
+                sveVectorBytes);
         State state = new State();
         int[] completed = new int[iterations];
         int completion = 1;
