@@ -1,6 +1,9 @@
 package instructive.analyse.report;
 
+import instructive.analyse.ControlFlowGraph;
+import instructive.analyse.IssueSchedule;
 import instructive.analyse.Microarchitecture;
+import instructive.parse.Instruction;
 import instructive.recording.Environment;
 import instructive.recording.MethodRecord;
 import instructive.recording.Recording;
@@ -8,6 +11,7 @@ import instructive.recording.RecordingReader;
 import instructive.recording.Window;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -26,6 +30,8 @@ import java.util.TreeMap;
  *     the N (default 5) hottest compiled methods, and the rules each triggers
  * profile &lt;recording&gt; &lt;rank | name&gt; [--compile-id ID] [--all] [--range FROM-TO] [--bytes]
  *     one method's instructions with their samples
+ * gantt &lt;recording&gt; &lt;rank | name&gt; [--compile-id ID] [--loop OFFSET | --method] [-o FILE]
+ *     an HTML Gantt chart of when the instructions of a method's hottest loop could issue
  * </pre>
  *
  * <p>Output is kept short, for an agent reading it: one line per finding, and a method's
@@ -44,7 +50,12 @@ public final class Main {
               profile <recording> <rank|name> [--compile-id ID] [--all] [--range FROM-TO] [--bytes]
                   One method's sampled instructions: by its rank in hotspots, or the hottest whose name
                   contains <name>. --all lists every instruction, --range only offsets FROM to TO (hex,
-                  e.g. 0x80-0x120), --bytes adds the instruction bytes.""";
+                  e.g. 0x80-0x120), --bytes adds the instruction bytes.
+              gantt <recording> <rank|name> [--compile-id ID] [--loop OFFSET | --method] [-o FILE]
+                  An HTML Gantt chart of one iteration of the method's hottest innermost loop (or of the loop
+                  whose header is at OFFSET, hex, or with --method the method from its entry): when each
+                  instruction could issue, how long its latency is, its vector width and samples, with
+                  branches forked into their arms. Written to FILE, or standard output.""";
 
     private Main() {}
 
@@ -62,6 +73,7 @@ public final class Main {
             switch (args[0]) {
                 case "hotspots" -> hotspots(args, out);
                 case "profile" -> profile(args, out);
+                case "gantt" -> gantt(args, out);
                 default -> throw new UsageException("unknown command: " + args[0]);
             }
             return 0;
@@ -230,6 +242,86 @@ public final class Main {
         out.printf(Locale.ROOT, "#%d ", hotspots.rankOf(method));
         new ProfileListing(analysis.disassembler(), from, to, everything, bytes, analysis.microarchitecture())
                 .format(method, out);
+    }
+
+    private static void gantt(String[] args, PrintStream out) throws IOException {
+        if (args.length < 3) {
+            throw new UsageException("gantt needs a recording and a method");
+        }
+        String selector = args[2];
+        Integer compileId = null;
+        Integer loopOffset = null;
+        boolean wholeMethod = false;
+        Path output = null;
+        for (int i = 3; i < args.length; i++) {
+            switch (args[i]) {
+                case "--method" -> wholeMethod = true;
+                case "--compile-id", "--loop", "-o" -> {
+                    if (i + 1 == args.length) {
+                        throw new UsageException(args[i] + " needs a value");
+                    }
+                    String value = args[++i];
+                    switch (args[i - 1]) {
+                        case "--compile-id" -> compileId = Integer.parseInt(value);
+                        case "--loop" -> loopOffset = offset(value);
+                        default -> output = Path.of(value);
+                    }
+                }
+                default -> throw new UsageException("unexpected argument: " + args[i]);
+            }
+        }
+        if (wholeMethod && loopOffset != null) {
+            throw new UsageException("--loop and --method can't be combined");
+        }
+        Path file = Path.of(args[1]);
+        Hotspots hotspots = Hotspots.of(RecordingReader.read(file));
+        MethodRecord method = select(hotspots, selector, compileId, output == null ? System.err : out);
+        if (method.code() == null) {
+            throw new IllegalArgumentException("the machine code of " + method.name() + " wasn't captured");
+        }
+        Analysis analysis = Analysis.of(hotspots.recording().environment());
+        long base = method.codeBegin();
+        List<Instruction> code = analysis.disassembler().decodeAll(method.code(), base);
+        ControlFlowGraph controlFlow = ControlFlowGraph.of(code);
+        long[] samples = new long[code.size()];
+        for (int i = 0; i < code.size(); i++) {
+            Instruction instruction = code.get(i);
+            for (int b = 0; b < instruction.length(); b++) {
+                samples[i] += method.countAt((int) (instruction.address() - base) + b);
+            }
+        }
+        int loop = -1;
+        if (loopOffset != null) {
+            for (int l = 0; l < controlFlow.loops().size(); l++) {
+                int header = controlFlow.blocks().get(controlFlow.loops().get(l).header()).start();
+                if (code.get(header).address() - base == loopOffset) {
+                    loop = l;
+                }
+            }
+            if (loop < 0) {
+                throw new IllegalArgumentException(String.format(Locale.ROOT, "no loop starts at +0x%x in %s",
+                        loopOffset, method.name()));
+            }
+        } else if (!wholeMethod) {
+            loop = IssueSchedule.hottestLoop(controlFlow, samples);
+        }
+        Microarchitecture core = analysis.microarchitecture();
+        IssueSchedule schedule = loop >= 0
+                ? IssueSchedule.ofLoop(controlFlow, loop, analysis.registers(), analysis.branches(), core.costs(), samples)
+                : IssueSchedule.ofMethod(controlFlow, analysis.registers(), analysis.branches(), core.costs(),
+                        samples);
+        String region = loop >= 0 ? "one iteration of the " + GanttChart.describeLoop(controlFlow, loop, base)
+                : "the method from its entry" + (wholeMethod ? "" : " (no loop has samples)");
+        String subtitle = String.format(Locale.ROOT, "%s, compile id %d, %d samples: %s; costs of %s (%s)",
+                ProfileListing.tier(method.compLevel()), method.compileId(), method.count(), region,
+                core.costs().cpu(), core.reason());
+        String html = new GanttChart(schedule, base, method.name(), subtitle).html();
+        if (output == null) {
+            out.print(html);
+        } else {
+            Files.writeString(output, html);
+            out.printf(Locale.ROOT, "wrote %s: %s, %d rows%n", output, region, schedule.rows().size());
+        }
     }
 
     // The method a selector names: a rank, or the hottest whose name contains it.

@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -95,6 +96,27 @@ class MainTest {
             int offset = Integer.parseInt(line.trim().split(" ")[0].substring(3), 16);
             assertTrue(offset >= 0x10 && offset < 0x20, line);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aarch64", "x86_64"})
+    void drawsAGanttChartOfTheHottestLoop(String arch) throws IOException {
+        Path file = record(arch);
+        Path chart = directory.resolve(arch + ".html");
+        String written = run(0, "gantt", file.toString(), "Chase.sum", "-o", chart.toString());
+        assertTrue(written.contains("one iteration of the loop at +0x"), written);
+        String html = Files.readString(chart);
+        assertTrue(html.startsWith("<!DOCTYPE html>") && html.contains("<svg") && html.endsWith("</html>\n"), html);
+        assertTrue(html.contains("Chase.sum(Ljava/util/List;)I"), html);
+        // The loop's back-edge, and a bar per instruction with its tooltip.
+        assertTrue(html.contains("stroke-dasharray=\"2 2\" stroke-opacity=\"0.35\" marker-end=\"url(#dependency)\""), html);
+        assertTrue(html.contains("<g class=\"bar\"><title>+0x"), html);
+
+        String method = run(0, "gantt", file.toString(), "1", "--method");
+        assertTrue(method.contains("the method from its entry"), method);
+        assertTrue(run(1, "gantt", file.toString(), "1", "--loop", "0x3").contains("no loop starts at +0x3"));
+        assertTrue(run(1, "gantt", file.toString(), "4").contains("wasn't captured"));
+        assertTrue(run(2, "gantt", file.toString(), "1", "--loop", "0x3", "--method").contains("can't be combined"));
     }
 
     @ParameterizedTest

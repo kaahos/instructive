@@ -311,6 +311,26 @@ public final class X86RegisterModel implements RegisterModel {
         }
     }
 
+    @Override
+    public Set<String> addresses(Instruction instruction) {
+        Set<String> addresses = new LinkedHashSet<>();
+        if (instruction.isDecoded()) {
+            Matcher memory = MEMORY_OPERAND.matcher(instruction.operands());
+            while (memory.find()) {
+                Matcher word = WORD.matcher(memory.group(1));
+                while (word.find()) {
+                    String name = canonical(word.group());
+                    if (name != null) {
+                        addresses.add(name);
+                    }
+                }
+            }
+        }
+        return addresses;
+    }
+
+    private static final Pattern MEMORY_OPERAND = Pattern.compile("\\[([^\\]]*)\\]");
+
     /**
      * The canonical name of a register as written in an operand ({@code r10d} is
      * {@code r10}, {@code ymm3} is {@code xmm3}), or null if it isn't a register this

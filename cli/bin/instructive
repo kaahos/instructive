@@ -16,6 +16,7 @@ parse and recording jars:
 
   hotspots FILE [--top 5]      the hottest compiled methods, and the rules each triggers
   profile FILE RANK|NAME       one method's sampled instructions (--range, --all, --bytes)
+  gantt FILE RANK|NAME -o F    an HTML Gantt chart of its hottest loop (--loop OFFSET, --method)
 
 A typical investigation: `record PID -d 30s -o app.rec --detach`, then
 `hotspots app.rec`, then `profile app.rec N --range FROM-TO` only for a method whose
@@ -482,13 +483,14 @@ def main(argv):
     with_pid("detach", "stop and unload everything the agent started in a JVM")
     commands.add_parser("jvms", help="list the JVMs this user can attach to")
     for name, help_text in (("hotspots", "the hottest compiled methods in a recording, and the rules they trigger"),
-                            ("profile", "one recorded method's instructions and samples")):
+                            ("profile", "one recorded method's instructions and samples"),
+                            ("gantt", "an HTML Gantt chart of when a recorded method's hottest loop's instructions issue")):
         sub = commands.add_parser(name, help=help_text, add_help=False)
         sub.add_argument("rest", nargs=argparse.REMAINDER)
 
     args = parser.parse_args(argv)
     try:
-        if args.command in ("hotspots", "profile"):
+        if args.command in ("hotspots", "profile", "gantt"):
             return do_analyse(args, args.rest)
         handler = {"attach": do_attach, "record": do_record, "status": do_status, "stop": do_stop,
                    "detach": do_detach, "jvms": do_jvms}.get(args.command)

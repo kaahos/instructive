@@ -118,6 +118,16 @@ public final class Analysis {
         return model.orElseThrow(() -> new IllegalArgumentException("unsupported architecture: " + arch));
     }
 
+    /** The branch model for the architecture. */
+    public BranchModel branches() {
+        return branches;
+    }
+
+    /** The register model for the architecture. */
+    public RegisterModel registers() {
+        return registers;
+    }
+
     /** The disassembler for the architecture. */
     public Disassembler disassembler() {
         return disassembler;
