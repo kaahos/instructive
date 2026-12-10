@@ -125,7 +125,10 @@ public final class Main {
                 out.println("   machine code not captured: no rules applied");
                 continue;
             }
-            List<Analysis.Finding> findings = analysis.apply(method);
+            Analysis.MethodAnalysis analysed = analysis.analyse(method);
+            analysed.ipc().ifPresent(ipc -> out.printf(Locale.ROOT, "   %s%n",
+                    Analysis.describe(ipc, method.codeBegin())));
+            List<Analysis.Finding> findings = analysed.findings();
             if (findings.isEmpty()) {
                 out.println("   no rule triggered");
             }
@@ -240,8 +243,10 @@ public final class Main {
         MethodRecord method = select(hotspots, selector, compileId, out);
         Analysis analysis = Analysis.of(hotspots.recording().environment());
         out.printf(Locale.ROOT, "#%d ", hotspots.rankOf(method));
+        List<String> notes = analysis.analyse(method).ipc()
+                .map(ipc -> List.of(Analysis.describe(ipc, method.codeBegin()))).orElse(List.of());
         new ProfileListing(analysis.disassembler(), from, to, everything, bytes, analysis.microarchitecture())
-                .format(method, out);
+                .format(method, out, notes);
     }
 
     private static void gantt(String[] args, PrintStream out) throws IOException {
@@ -283,13 +288,7 @@ public final class Main {
         long base = method.codeBegin();
         List<Instruction> code = analysis.disassembler().decodeAll(method.code(), base);
         ControlFlowGraph controlFlow = ControlFlowGraph.of(code);
-        long[] samples = new long[code.size()];
-        for (int i = 0; i < code.size(); i++) {
-            Instruction instruction = code.get(i);
-            for (int b = 0; b < instruction.length(); b++) {
-                samples[i] += method.countAt((int) (instruction.address() - base) + b);
-            }
-        }
+        long[] samples = code.stream().mapToLong(Analysis.everyByte(method, base)).toArray();
         int loop = -1;
         if (loopOffset != null) {
             for (int l = 0; l < controlFlow.loops().size(); l++) {
@@ -302,25 +301,26 @@ public final class Main {
                 throw new IllegalArgumentException(String.format(Locale.ROOT, "no loop starts at +0x%x in %s",
                         loopOffset, method.name()));
             }
-        } else if (!wholeMethod) {
-            loop = IssueSchedule.hottestLoop(controlFlow, samples);
         }
         Microarchitecture core = analysis.microarchitecture();
         IssueSchedule schedule = loop >= 0
                 ? IssueSchedule.ofLoop(controlFlow, loop, analysis.registers(), analysis.branches(), core.costs(), samples)
-                : IssueSchedule.ofMethod(controlFlow, analysis.registers(), analysis.branches(), core.costs(),
+                : wholeMethod ? IssueSchedule.ofMethod(controlFlow, analysis.registers(), analysis.branches(),
+                        core.costs(), samples)
+                : IssueSchedule.ofHottestRegion(controlFlow, analysis.registers(), analysis.branches(), core.costs(),
                         samples);
+        loop = schedule.loop();
         String region = loop >= 0 ? "one iteration of the " + GanttChart.describeLoop(controlFlow, loop, base)
                 : "the method from its entry" + (wholeMethod ? "" : " (no loop has samples)");
-        String subtitle = String.format(Locale.ROOT, "%s, compile id %d, %d samples: %s; costs of %s (%s)",
-                ProfileListing.tier(method.compLevel()), method.compileId(), method.count(), region,
-                core.costs().cpu(), core.reason());
-        String html = new GanttChart(schedule, base, method.name(), subtitle).html();
+        String subtitle = String.format(Locale.ROOT, "%s, compile id %d, %d samples: %s",
+                ProfileListing.tier(method.compLevel()), method.compileId(), method.count(), region);
+        String html = new GanttChart(schedule, core, base, method.name(), subtitle).html();
         if (output == null) {
             out.print(html);
         } else {
             Files.writeString(output, html);
-            out.printf(Locale.ROOT, "wrote %s: %s, %d rows%n", output, region, schedule.rows().size());
+            out.printf(Locale.ROOT, "wrote %s: %s, %d rows%s%n", output, region, schedule.rows().size(),
+                    schedule.inferredIpc().map(ipc -> "; " + Analysis.describe(ipc, base)).orElse(""));
         }
     }
 

@@ -49,10 +49,18 @@ public record ProfileListing(Disassembler disassembler, int from, int to, boolea
     }
 
     public void format(MethodRecord method, PrintStream out) {
+        format(method, out, List.of());
+    }
+
+    /** Lists the method's instructions, with {@code notes} as lines of the header. */
+    public void format(MethodRecord method, PrintStream out, List<String> notes) {
         out.println(method.name());
         out.printf(Locale.ROOT, "  %s, compile id %d, %d bytes at 0x%x, %d samples%s%n", tier(method.compLevel()),
                 method.compileId(), method.codeSize(), method.codeBegin(), method.count(),
                 method.missingCounts() ? " (some not attributed to instructions: the agent's counters were full)" : "");
+        for (String note : notes) {
+            out.println("  " + note);
+        }
         if (method.code() == null) {
             out.println("  the machine code wasn't captured");
             return;

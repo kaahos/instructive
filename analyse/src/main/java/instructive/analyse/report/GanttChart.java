@@ -3,6 +3,7 @@ package instructive.analyse.report;
 import instructive.analyse.ControlFlowGraph;
 import instructive.analyse.InstructionCosts;
 import instructive.analyse.IssueSchedule;
+import instructive.analyse.Microarchitecture;
 import instructive.disassemble.Instruction;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -10,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Draws an {@link IssueSchedule} as a Gantt chart in a self-contained HTML page: one row per
@@ -31,6 +33,7 @@ public final class GanttChart {
     private static final double CHAR_WIDTH = 7.0;
     private static final double BAR_CHAR_WIDTH = 6.4;
     private static final int ARM_PADDING = 6;
+    private static final int LINK_LANE = 7;
     private static final String FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 
     // A heat scale, light to dark (ColorBrewer OrRd).
@@ -42,6 +45,7 @@ public final class GanttChart {
     private static final String DEPENDENCY = "#5a5a5a";
 
     private final IssueSchedule schedule;
+    private final Microarchitecture core;
     private final long base;
     private final String title;
     private final String subtitle;
@@ -53,7 +57,22 @@ public final class GanttChart {
      * @param subtitle what the region is and how it was costed, one line
      */
     public GanttChart(IssueSchedule schedule, long base, String title, String subtitle) {
+        this(schedule, null, base, title, subtitle);
+    }
+
+    /**
+     * @param schedule what to draw
+     * @param core     how the schedule's costs were chosen: identified from the recording's
+     *                 CPU, or assumed; null if they were chosen by name, in which case
+     *                 {@linkplain Microarchitecture#DEFAULT_AARCH64 the defaults} count as
+     *                 assumed
+     * @param base     the address offsets are counted from: the method's first instruction
+     * @param title    the method's name
+     * @param subtitle what the region is, one line
+     */
+    public GanttChart(IssueSchedule schedule, Microarchitecture core, long base, String title, String subtitle) {
         this.schedule = schedule;
+        this.core = core;
         this.base = base;
         this.title = title;
         this.subtitle = subtitle;
@@ -70,13 +89,22 @@ public final class GanttChart {
                 .append("p{margin:2px 0;color:").append(MUTED).append("}\n")
                 .append(".legend{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;margin:12px 0 16px}\n")
                 .append(".legend span{display:inline-flex;align-items:center;gap:6px}\n")
+                .append(".model{font-size:11px}\n")
+                .append(".warning{color:#8a4b00;background:#fff4e0;border:1px solid #f0c27a;border-radius:3px;")
+                .append("padding:4px 8px;margin:6px 0;display:inline-block}\n")
                 .append(".chart{overflow:auto}\nsvg text{font-family:").append(FONT).append("}\n")
                 .append("svg .bar:hover rect{stroke:").append(INK).append(";stroke-width:1.5}\n")
                 .append("</style>\n</head>\n<body>\n<h1>").append(escape(title)).append("</h1>\n<p>")
                 .append(escape(subtitle)).append("</p>\n");
+        page.append("<p style=\"color:").append(INK).append("\">");
+        ipc().ifPresent(ipc -> page.append("<b>").append(escape(ipc)).append("</b>, "));
+        page.append(escape(costsUsed())).append("</p>\n");
+        if (assumed()) {
+            page.append("<p class=\"warning\">&#9888; ").append(escape(assumedWarning())).append("</p>\n");
+        }
         legend(page);
         page.append("<div class=\"chart\">\n");
-        svg(page);
+        svg(page, false);
         page.append("</div>\n</body>\n</html>\n");
         return page.toString();
     }
@@ -88,8 +116,39 @@ public final class GanttChart {
      */
     public String svg() {
         StringBuilder svg = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-        svg(svg);
+        svg(svg, true);
         return svg.toString();
+    }
+
+    // The LLVM scheduling model the costs come from, and the CPU and architecture they are for.
+    private String costsUsed() {
+        InstructionCosts costs = schedule.costs();
+        String model = costs.model().equals(costs.cpu()) ? "LLVM's " + costs.cpu() + " scheduling model"
+                : "LLVM's " + costs.model() + " scheduling model, which it uses for " + costs.cpu();
+        return "on " + model + " (" + costs.architecture() + ", dispatching " + costs.dispatchWidth()
+                + " micro-ops a cycle)" + (core == null || core.assumed() ? "" : ": " + core.reason());
+    }
+
+    // Whether the costs are a default core's rather than the recording's.
+    private boolean assumed() {
+        if (core != null) {
+            return core.assumed();
+        }
+        String cpu = schedule.costs().cpu();
+        return cpu.equals(Microarchitecture.DEFAULT_AARCH64) || cpu.equals(Microarchitecture.DEFAULT_X86);
+    }
+
+    private String assumedWarning() {
+        String cpu = schedule.costs().cpu();
+        return "These are the costs of " + cpu + ", the default for " + schedule.costs().architecture()
+                + (core != null ? " (" + core.reason() + ")" : "")
+                + ", not of the core the code ran on: latencies, throughputs and the dispatch width may differ, "
+                + "and with them the chart and the inferred IPC.";
+    }
+
+    // The schedule's inferred IPC in a line, with offsets from the method's start.
+    private Optional<String> ipc() {
+        return schedule.inferredIpc().map(ipc -> Analysis.describe(ipc, base));
     }
 
     private void legend(StringBuilder page) {
@@ -117,25 +176,26 @@ public final class GanttChart {
                 .append("\" stroke-width=\"0.8\" stroke-dasharray=\"3 2\" stroke-opacity=\"0.6\"/></svg>data: waits for a register ")
                 .append("it reads (or a branch for its flags)</span>\n");
         page.append("<span><svg width=\"26\" height=\"10\"><path d=\"M25,5 H1\" stroke=\"").append(INK)
-                .append("\" stroke-dasharray=\"2 2\" stroke-opacity=\"0.35\"/></svg>control: an arm's first instruction on its ")
-                .append("branch, a loop's back-edge to its first instruction</span>\n");
+                .append("\" stroke-dasharray=\"2 2\" stroke-opacity=\"0.35\"/></svg>a loop's back-edge to its first ")
+                .append("instruction</span>\n");
+        page.append("<span><svg width=\"26\" height=\"10\"><path d=\"M1,5 H19\" stroke=\"").append(INK)
+                .append("\" stroke-width=\"2\" stroke-opacity=\"0.8\"/><path d=\"M18,1 L25,5 L18,9 z\" fill=\"").append(INK)
+                .append("\"/></svg>control flow from a basic block to the next</span>\n");
         page.append("<span>bar width: latency (cycles); height: 64-bit elements held (scalar 1, xmm/128-bit 2, ymm 4, zmm 8)</span>\n");
         page.append("</div>\n");
-        page.append("<p>Model: instructions dispatch in order, ")
+        page.append("<p class=\"model\">Model: instructions dispatch in order, ")
                 .append(schedule.costs().dispatchWidth())
                 .append(" micro-ops a cycle, and each starts once the registers it reads are ready and its kind's ")
                 .append("reciprocal throughput allows (registers renamed, unbounded window); a conditional branch waits for ")
                 .append("the instruction that set its flags, and the loop control closing an iteration (back-edge branch, ")
-                .append("compare, induction update) starts after the rest of it. Memory dependencies aren't modelled; ")
-                .append("code after a branch ")
-                .append("joins is repeated in each arm, with the instruction's samples on every copy.")
-                .append(schedule.elisions().isEmpty() ? "" : " Some forks follow only their hottest arm: the region has "
-                        + schedule.paths() + " paths, more than " + IssueSchedule.MAXIMUM_PATHS + ".")
+                .append("compare, induction update) starts after the rest of it. Memory dependencies aren't modelled. ")
+                .append("Each basic block is drawn once: code after a branch's arms join starts as if the hottest arm ")
+                .append("(the way in with most samples) had been taken, and waits only for its producers.")
                 .append(schedule.truncated() ? " The chart stops at " + IssueSchedule.MAXIMUM_ROWS + " rows." : "")
                 .append("</p>\n");
     }
 
-    private void svg(StringBuilder out) {
+    private void svg(StringBuilder out, boolean standalone) {
         List<IssueSchedule.Row> rows = schedule.rows();
         List<Instruction> code = schedule.controlFlow().instructions();
         int count = rows.size();
@@ -173,11 +233,35 @@ public final class GanttChart {
         for (IssueSchedule.Arm arm : schedule.arms()) {
             maxDepth = Math.max(maxDepth, arm.depth() + 1);
         }
-        double plotX = samplesX + 14 + 4 * maxDepth;
-        int cycles = 1;
-        for (IssueSchedule.Row row : rows) {
-            cycles = Math.max(cycles, row.end());
+        // Links between blocks that aren't next to each other, or into an arm (whose label is
+        // above it), run down lanes left of the chart: one per link overlapping another.
+        List<IssueSchedule.Link> links = schedule.links();
+        int[] linkLane = new int[links.size()];
+        List<Integer> laneEnds = new ArrayList<>();
+        for (int l = 0; l < links.size(); l++) {
+            IssueSchedule.Link link = links.get(l);
+            linkLane[l] = -1;
+            if (link.toRow() == link.fromRow() + 1 && !armHeaders.containsKey(link.toRow())) {
+                continue;
+            }
+            int low = Math.min(link.fromRow(), link.toRow());
+            int high = Math.max(link.fromRow(), link.toRow());
+            int chosen = -1;
+            for (int lane = 0; lane < laneEnds.size() && chosen < 0; lane++) {
+                if (laneEnds.get(lane) < low) {
+                    chosen = lane;
+                }
+            }
+            if (chosen < 0) {
+                chosen = laneEnds.size();
+                laneEnds.add(high);
+            } else {
+                laneEnds.set(chosen, high);
+            }
+            linkLane[l] = chosen;
         }
+        double plotX = samplesX + 14 + 4 * maxDepth + (laneEnds.isEmpty() ? 0 : 6 + LINK_LANE * laneEnds.size());
+        int cycles = IssueSchedule.width(rows);
         // Room after the last cycle for bar labels that don't fit their bar, and exits.
         double overflow = 0;
         for (IssueSchedule.Row row : rows) {
@@ -196,7 +280,10 @@ public final class GanttChart {
                 FONT));
         out.append("<defs><marker id=\"dependency\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"5\" "
                 + "markerHeight=\"5\" orient=\"auto-start-reverse\"><path d=\"M0,1 L10,5 L0,9 z\" fill=\"" + DEPENDENCY
-                + "\"/></marker></defs>\n");
+                + "\"/></marker><marker id=\"link\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"4\" "
+                + "markerHeight=\"4\" orient=\"auto\"><path d=\"M0,0 L10,5 L0,10 z\" fill=\"" + INK + "\"/></marker>"
+                + "<marker id=\"link-greyed\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"4\" "
+                + "markerHeight=\"4\" orient=\"auto\"><path d=\"M0,0 L10,5 L0,10 z\" fill=\"#a8a8a8\"/></marker></defs>\n");
         out.append(String.format(Locale.ROOT, "<rect width=\"%.0f\" height=\"%.0f\" fill=\"#fff\"/>%n", width,
                 chartBottom));
         // Cycle grid and axis.
@@ -212,6 +299,11 @@ public final class GanttChart {
         }
         out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"12\" font-size=\"10\" fill=\"%s\">cycle</text>%n",
                 plotX, MUTED));
+        if (standalone) {
+            // The page says it above the chart.
+            ipc().ifPresent(ipc -> out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"12\" font-size=\"10\" "
+                    + "font-weight=\"600\" fill=\"%s\">%s</text>%n", plotX + 8 * CHAR_WIDTH, INK, escape(ipc))));
+        }
         out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%d\" font-size=\"10\" fill=\"%s\">offset</text>%n",
                 offsetX, AXIS_HEIGHT - 8, MUTED));
         out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%d\" font-size=\"10\" fill=\"%s\">instruction</text>%n",
@@ -311,9 +403,7 @@ public final class GanttChart {
                         after, top[r] + height[r] / 2.0 + 3.5, MUTED, escape(exits.toString())));
             }
         }
-        // Dependencies: from an instruction back to every bar it waits for. Data: fine dashes;
-        // control (an arm's first instruction on the branch forking into it): faint dashes, like
-        // the arms' boxes and the back-edges.
+        // Dependencies: from an instruction back to every bar it waits for, in fine dashes.
         for (int r = 0; r < count; r++) {
             IssueSchedule.Row row = rows.get(r);
             for (int producer : row.dependencies()) {
@@ -323,13 +413,8 @@ public final class GanttChart {
                 dependency(out, rows, top, height, plotX, r, row.loadStart(), producer, false);
             }
         }
-        for (IssueSchedule.Arm arm : schedule.arms()) {
-            IssueSchedule.Row first = rows.get(arm.firstRow());
-            if (first.previous() >= 0) {
-                dependency(out, rows, top, height, plotX, arm.firstRow(), first(first), first.previous(), true);
-            }
-        }
         // Basic blocks: bold outlines.
+        Map<Integer, double[]> boxes = new HashMap<>();
         for (IssueSchedule.BlockSpan span : schedule.blockSpans()) {
             int minStart = Integer.MAX_VALUE;
             int maxEnd = 0;
@@ -345,6 +430,36 @@ public final class GanttChart {
             out.append(String.format(Locale.ROOT, "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" rx=\"3\" "
                     + "fill=\"none\" stroke=\"%s\" stroke-width=\"2.5\"/>%n", x0, y0, x1 - x0, y1 - y0,
                     greyed ? "#a8a8a8" : INK));
+            double[] box = {x0, y0, x1, y1};
+            for (int r = span.firstRow(); r <= span.lastRow(); r++) {
+                boxes.put(r, box);
+            }
+        }
+        // Control flow between blocks: bold arrows. Next to each other, straight down from the
+        // block's bottom to the next one's top; otherwise from the left of the block's last row
+        // along a lane to the left of the next block's first row.
+        for (int l = 0; l < links.size(); l++) {
+            IssueSchedule.Link link = links.get(l);
+            double[] from = boxes.get(link.fromRow());
+            double[] to = boxes.get(link.toRow());
+            boolean greyed = rows.get(link.fromRow()).greyed() || rows.get(link.toRow()).greyed();
+            String path;
+            if (linkLane[l] < 0) {
+                double fx = from[0] + 8;
+                double tx = to[0] + 8;
+                double mid = (from[3] + to[1]) / 2;
+                path = fx == tx ? String.format(Locale.ROOT, "M%.1f,%.1f V%.1f", fx, from[3], to[1])
+                        : String.format(Locale.ROOT, "M%.1f,%.1f C%.1f,%.1f %.1f,%.1f %.1f,%.1f", fx, from[3], fx, mid,
+                                tx, mid, tx, to[1]);
+            } else {
+                double laneX = plotX - ARM_PADDING - 4 * maxDepth - 4 - LINK_LANE * linkLane[l];
+                double fy = top[link.fromRow()] + height[link.fromRow()] / 2.0;
+                double ty = top[link.toRow()] + height[link.toRow()] / 2.0;
+                path = String.format(Locale.ROOT, "M%.1f,%.1f H%.1f V%.1f H%.1f", from[0], fy, laneX, ty, to[0]);
+            }
+            out.append(String.format(Locale.ROOT, "<path class=\"link\" d=\"%s\" fill=\"none\" stroke=\"%s\" "
+                    + "stroke-width=\"2\" stroke-opacity=\"0.8\" stroke-linejoin=\"round\" marker-end=\"url(#%s)\"/>%n",
+                    path, greyed ? "#a8a8a8" : INK, greyed ? "link-greyed" : "link"));
         }
         // Back-edges: from the end of the branch's row out to the gutter, up, and back to the
         // end of the block's first row; one label per row returned to.
@@ -367,18 +482,6 @@ public final class GanttChart {
                 + "font-size=\"10\" fill=\"%s\">loop +0x%x</text>%n", gx + 6,
                 top[row] + height[row] / 2.0 + 3.5, MUTED,
                 offset(code.get(rows.get(row).instruction())))));
-        // Elided arms.
-        for (IssueSchedule.Elision elision : schedule.elisions()) {
-            IssueSchedule.Row row = rows.get(elision.row());
-            StringBuilder text = new StringBuilder("other arms not shown:");
-            for (int block : elision.omitted()) {
-                text.append(String.format(Locale.ROOT, " +0x%x",
-                        offset(code.get(schedule.controlFlow().blocks().get(block).start()))));
-            }
-            out.append(String.format(Locale.ROOT, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"10\" fill=\"%s\" "
-                    + "font-style=\"italic\">%s</text>%n", plotX + row.end() * CYCLE_WIDTH + 8,
-                    top[elision.row()] + height[elision.row()] + 9, MUTED, escape(text.toString())));
-        }
         out.append("</svg>\n");
     }
 

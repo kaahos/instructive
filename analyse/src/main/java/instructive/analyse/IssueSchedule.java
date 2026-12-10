@@ -7,6 +7,8 @@ import instructive.disassemble.RegisterUsage;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Comparator;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,14 +23,17 @@ import java.util.regex.Pattern;
  * entry) could start, in whole cycles, on a simple model of a core: what a Gantt chart of
  * the region draws.
  *
- * <p>The region is walked from its entry along forward edges (retreating edges are
- * back-edges, drawn as arrows to the row they return to). Where a block branches to two
- * or more blocks inside the region, the walk forks: each arm continues with its own copy
- * of the schedule, so the code after the arms join appears once per arm. An arm whose own
- * instructions (the blocks reachable from it but from no sibling) have no samples while a
- * sibling's have some is {@linkplain Arm#greyed() greyed}: the samples say it wasn't
- * taken. A region with more than {@link #MAXIMUM_PATHS} paths follows only the arm with
- * most samples at forks where expanding them all would exceed it.
+ * <p>Each basic block of the region reachable from its entry along forward edges is
+ * scheduled once, in a topological order of those edges (retreating edges are back-edges,
+ * drawn as arrows to the block they return to), depth first, so the blocks of a branch's
+ * arm follow one another. A block starts from the schedule at the end of its hottest
+ * predecessor: the one whose way in has most samples, first of equals. So where a branch's
+ * arms join, the code after them is drawn once, timed as if the hottest arm had been
+ * taken; it doesn't depend on the other arms' producers. Every forward edge between two
+ * scheduled blocks is a {@link Link}. An arm whose own blocks (reachable from it but from no
+ * sibling) have no samples while a sibling's have some is {@linkplain Arm#greyed()
+ * greyed}, its blocks too: the samples say it wasn't taken. The code after a join isn't
+ * greyed unless only greyed arms reach it.
  *
  * <p>Instructions dispatch in order, as many a cycle as the core's dispatch width has
  * micro-ops for, and each starts at its dispatch or later: once the registers it reads
@@ -52,7 +57,10 @@ import java.util.regex.Pattern;
  * LLVM's ({@link InstructionCosts}); an instruction without one counts as 1 cycle.
  */
 public final class IssueSchedule {
-    /** The most paths a region is expanded into: beyond, forks follow their hottest arm only. */
+    /**
+     * The most taken paths the inferred IPC is a range over: with more, it is the hottest
+     * path's alone.
+     */
     public static final int MAXIMUM_PATHS = 16;
 
     /** The most rows a schedule has, whatever the paths. */
@@ -75,12 +83,13 @@ public final class IssueSchedule {
      * @param loadCycles  the split load's latency, 0 if it isn't split
      * @param lanes       the 64-bit elements its widest register holds: 1 for scalars, 2 for
      *                    128-bit vectors (xmm, {@code v.4s}, SVE's minimum), 4 for ymm, 8 for zmm
-     * @param samples     the instruction's samples (the same on every path it is on)
+     * @param samples     the instruction's samples
      * @param cost        its cost, if the model has one
      * @param greyed      whether it is in an arm the samples say wasn't taken
      * @param exits       blocks outside the region it may branch to
-     * @param previous    the row before it on its path, -1 for the first
-     * @param dependencies the rows on its path that wrote the registers it reads (for a split
+     * @param previous    the row before it on the way in: within its block the row above, for
+     *                    a block's first row its hottest predecessor's last; -1 for the first
+     * @param dependencies the rows on its way in (through hottest predecessors) that wrote the registers it reads (for a split
      *                     instruction, its operation's) and, for a conditional branch on the
      *                     flags, the row that set them; each once, in no particular order;
      *                     values carried round the loop or from before the region have none
@@ -117,18 +126,36 @@ public final class IssueSchedule {
     public record BlockSpan(int block, int firstRow, int lastRow) {}
 
     /**
-     * One arm of a branch: the rows of the path through it, to the end of the region.
+     * One arm of a branch: its own blocks, reachable from its first block but from no
+     * sibling's, which the rows {@code firstRow..lastRow} hold (with any blocks a
+     * depth-first order puts between them).
      *
      * @param branch   the index of the branch instruction
      * @param target   the block the arm starts at
-     * @param firstRow the arm's first row, inclusive
-     * @param lastRow  its last row, inclusive
+     * @param blocks   its own blocks that were scheduled
+     * @param firstRow the first row of its blocks, inclusive
+     * @param lastRow  the last row of its blocks, inclusive
      * @param samples  the samples on the arm's own instructions, not on code shared with its
      *                 siblings
-     * @param greyed   whether it has none while a sibling has some
+     * @param greyed   whether it has none while a sibling has some, or is inside an arm
+     *                 that is greyed
      * @param depth    how many arms contain it
      */
-    public record Arm(int branch, int target, int firstRow, int lastRow, long samples, boolean greyed, int depth) {}
+    public record Arm(int branch, int target, List<Integer> blocks, int firstRow, int lastRow, long samples,
+            boolean greyed, int depth) {
+        public Arm {
+            blocks = List.copyOf(blocks);
+        }
+    }
+
+    /**
+     * Control flow from one scheduled block to another along a forward edge: drawn as a
+     * bold arrow.
+     *
+     * @param fromRow the last row of the block it leaves
+     * @param toRow   the first row of the block it enters
+     */
+    public record Link(int fromRow, int toRow) {}
 
     /**
      * A branch back to an earlier row of the same path: a loop's back-edge.
@@ -138,18 +165,6 @@ public final class IssueSchedule {
      */
     public record BackEdge(int fromRow, int toRow) {}
 
-    /**
-     * Where a fork followed only its hottest arm, because the region has too many paths.
-     *
-     * @param row     the branch's row
-     * @param omitted the blocks of the arms not followed
-     */
-    public record Elision(int row, List<Integer> omitted) {
-        public Elision {
-            omitted = List.copyOf(omitted);
-        }
-    }
-
     private final ControlFlowGraph controlFlow;
     private final RegisterModel registers;
     private final BranchModel branches;
@@ -157,19 +172,24 @@ public final class IssueSchedule {
     private final long[] samples;
     private final BitSet region;
     private final int entry;
+    private final int loop;
     private final List<Row> rows = new ArrayList<>();
     private final List<BlockSpan> spans = new ArrayList<>();
     private final List<Arm> arms = new ArrayList<>();
     private final List<BackEdge> backEdges = new ArrayList<>();
-    private final List<Elision> elisions = new ArrayList<>();
+    private final List<Link> links = new ArrayList<>();
+    private final Map<Integer, Integer> firstRows = new HashMap<>();
+    private final Map<Integer, Integer> lastRows = new HashMap<>();
+    private boolean[] greyedBlocks = new boolean[0];
     private final Optional<InstructionCosts.Cost>[] cost;
     private final long[] paths;
     private boolean truncated;
 
     @SuppressWarnings("unchecked")
     private IssueSchedule(ControlFlowGraph controlFlow, RegisterModel registers, BranchModel branches,
-            InstructionCosts costs, long[] samples, BitSet region, int entry) {
+            InstructionCosts costs, long[] samples, BitSet region, int entry, int loop) {
         this.controlFlow = controlFlow;
+        this.loop = loop;
         this.registers = registers;
         this.branches = branches;
         this.costs = costs;
@@ -188,7 +208,7 @@ public final class IssueSchedule {
     public static IssueSchedule ofLoop(ControlFlowGraph controlFlow, int loop, RegisterModel registers,
             BranchModel branches, InstructionCosts costs, long[] samples) {
         ControlFlowGraph.Loop l = controlFlow.loops().get(loop);
-        return build(controlFlow, registers, branches, costs, samples, l.blocks(), l.header());
+        return build(controlFlow, registers, branches, costs, samples, l.blocks(), l.header(), loop);
     }
 
     /** The method from its entry: loops are walked once, their back-edges drawn as arrows. */
@@ -196,7 +216,18 @@ public final class IssueSchedule {
             InstructionCosts costs, long[] samples) {
         BitSet all = new BitSet();
         all.set(0, controlFlow.blocks().size());
-        return build(controlFlow, registers, branches, costs, samples, all, 0);
+        return build(controlFlow, registers, branches, costs, samples, all, 0, -1);
+    }
+
+    /**
+     * What {@code gantt} draws by default: one iteration of the {@linkplain #hottestLoop
+     * hottest innermost loop}, or the method from its entry if no loop has samples.
+     */
+    public static IssueSchedule ofHottestRegion(ControlFlowGraph controlFlow, RegisterModel registers,
+            BranchModel branches, InstructionCosts costs, long[] samples) {
+        int loop = hottestLoop(controlFlow, samples);
+        return loop >= 0 ? ofLoop(controlFlow, loop, registers, branches, costs, samples)
+                : ofMethod(controlFlow, registers, branches, costs, samples);
     }
 
     /**
@@ -227,10 +258,11 @@ public final class IssueSchedule {
     }
 
     private static IssueSchedule build(ControlFlowGraph controlFlow, RegisterModel registers, BranchModel branches,
-            InstructionCosts costs, long[] samples, BitSet region, int entry) {
-        IssueSchedule schedule = new IssueSchedule(controlFlow, registers, branches, costs, samples, region, entry);
+            InstructionCosts costs, long[] samples, BitSet region, int entry, int loop) {
+        IssueSchedule schedule = new IssueSchedule(controlFlow, registers, branches, costs, samples, region, entry,
+                loop);
         if (!controlFlow.blocks().isEmpty()) {
-            schedule.walk(entry, new State(), new HashMap<>(), MAXIMUM_PATHS, false, 0);
+            schedule.scheduleBlocks();
             for (BackEdge edge : schedule.backEdges) {
                 schedule.closeIteration(edge);
             }
@@ -328,7 +360,7 @@ public final class IssueSchedule {
         return fits(used, start, span, share);
     }
 
-    // The scheduling state of one path, copied at forks.
+    // The scheduling state at the end of a block, copied by each block it leads to.
     private static final class State {
         final Map<String, Integer> ready = new HashMap<>();
         // The row on this path that last wrote each register, and the condition flags.
@@ -353,118 +385,188 @@ public final class IssueSchedule {
         }
     }
 
-    // Schedules the path from {@code block}; firstRows maps blocks already on the path to
-    // their first row, for back-edges.
-    private void walk(int block, State state, Map<Integer, Integer> firstRows, long budget, boolean greyed, int depth) {
-        while (true) {
-            if (rows.size() >= MAXIMUM_ROWS) {
-                truncated = true;
-                return;
+    // The region's forward successors of a block, by index.
+    private List<Integer> forwardSuccessors(int block) {
+        List<Integer> next = new ArrayList<>();
+        for (int successor : controlFlow.blocks().get(block).successors()) {
+            if (region.get(successor) && !controlFlow.isRetreating(block, successor) && !next.contains(successor)) {
+                next.add(successor);
             }
-            ControlFlowGraph.BasicBlock current = controlFlow.blocks().get(block);
-            int first = rows.size();
-            firstRows.put(block, first);
-            List<Integer> next = new ArrayList<>();
-            List<Integer> exits = new ArrayList<>();
-            List<Integer> back = new ArrayList<>();
-            for (int successor : current.successors()) {
-                if (!region.get(successor)) {
-                    exits.add(successor);
-                } else if (controlFlow.isRetreating(block, successor)) {
-                    back.add(successor);
-                } else {
-                    next.add(successor);
-                }
-            }
-            for (int i = current.start(); i < current.end(); i++) {
-                schedule(i, block, state, greyed, i == current.end() - 1 ? exits : List.of());
-            }
-            int last = rows.size() - 1;
-            if (last < first) {
-                return;
-            }
-            spans.add(new BlockSpan(block, first, last));
-            for (int target : back) {
-                Integer to = firstRows.get(target);
-                if (to != null) {
-                    backEdges.add(new BackEdge(last, to));
-                }
-            }
-            if (next.isEmpty()) {
-                return;
-            }
-            if (next.size() == 1) {
-                block = next.get(0);
-                continue;
-            }
-            next.sort(Integer::compare);
-            fork(current, next, state, firstRows, budget, greyed, depth, last);
-            return;
         }
+        next.sort(Integer::compare);
+        return next;
     }
 
-    private void fork(ControlFlowGraph.BasicBlock branch, List<Integer> next, State state,
-            Map<Integer, Integer> firstRows, long budget, boolean greyed, int depth, int branchRow) {
+    private long blockSamples(int block) {
+        ControlFlowGraph.BasicBlock b = controlFlow.blocks().get(block);
+        long total = 0;
+        for (int i = b.start(); i < b.end(); i++) {
+            total += samples[i];
+        }
+        return total;
+    }
+
+    // Schedules each block reachable from the entry once, in a depth-first topological order
+    // of the forward edges, each from its hottest predecessor's state; then the arms and links.
+    private void scheduleBlocks() {
+        int count = controlFlow.blocks().size();
+        BitSet reachable = forwardReach(entry);
+        greyedBlocks = greyedBlocks(reachable);
+        int[] waiting = new int[count];
+        List<List<Integer>> predecessors = new ArrayList<>();
+        for (int b = 0; b < count; b++) {
+            predecessors.add(new ArrayList<>());
+        }
+        for (int b = reachable.nextSetBit(0); b >= 0; b = reachable.nextSetBit(b + 1)) {
+            for (int successor : forwardSuccessors(b)) {
+                waiting[successor]++;
+                predecessors.get(successor).add(b);
+            }
+        }
+        Map<Integer, State> ends = new HashMap<>();
+        long[] heat = new long[count];
+        ArrayDeque<Integer> ready = new ArrayDeque<>();
+        ready.push(entry);
+        while (!ready.isEmpty()) {
+            if (rows.size() >= MAXIMUM_ROWS) {
+                truncated = true;
+                break;
+            }
+            int block = ready.pop();
+            // The hottest way in: most samples, then not greyed, then the first.
+            int from = -1;
+            for (int predecessor : predecessors.get(block)) {
+                if (from < 0 || heat[predecessor] > heat[from]
+                        || heat[predecessor] == heat[from] && greyedBlocks[from] && !greyedBlocks[predecessor]) {
+                    from = predecessor;
+                }
+            }
+            State state = from < 0 ? new State() : ends.get(from).copy();
+            heat[block] = (from < 0 ? 0 : heat[from]) + blockSamples(block);
+            ControlFlowGraph.BasicBlock current = controlFlow.blocks().get(block);
+            List<Integer> exits = new ArrayList<>();
+            for (int successor : current.successors()) {
+                if (!region.get(successor) && !exits.contains(successor)) {
+                    exits.add(successor);
+                }
+            }
+            int first = rows.size();
+            for (int i = current.start(); i < current.end(); i++) {
+                schedule(i, block, state, greyedBlocks[block], i == current.end() - 1 ? exits : List.of());
+            }
+            int last = rows.size() - 1;
+            firstRows.put(block, first);
+            lastRows.put(block, last);
+            spans.add(new BlockSpan(block, first, last));
+            for (int successor : current.successors()) {
+                if (region.get(successor) && controlFlow.isRetreating(block, successor)
+                        && firstRows.containsKey(successor)) {
+                    backEdges.add(new BackEdge(last, firstRows.get(successor)));
+                }
+            }
+            ends.put(block, state);
+            List<Integer> next = forwardSuccessors(block);
+            for (int s = next.size() - 1; s >= 0; s--) {
+                if (--waiting[next.get(s)] == 0) {
+                    ready.push(next.get(s));
+                }
+            }
+        }
+        for (int block : firstRows.keySet()) {
+            for (int successor : forwardSuccessors(block)) {
+                if (firstRows.containsKey(successor)) {
+                    links.add(new Link(lastRows.get(block), firstRows.get(successor)));
+                }
+            }
+        }
+        links.sort(Comparator.comparingInt(Link::fromRow).thenComparingInt(Link::toRow));
+        buildArms(reachable);
+    }
+
+    // Each arm's own blocks: reachable from it along forward edges, from no sibling.
+    private List<BitSet> ownBlocks(List<Integer> next) {
         List<BitSet> reached = new ArrayList<>();
         for (int successor : next) {
             reached.add(forwardReach(successor));
         }
-        long[] armSamples = new long[next.size()];
-        int[] armInstructions = new int[next.size()];
-        long armPaths = 0;
+        List<BitSet> own = new ArrayList<>();
         for (int s = 0; s < next.size(); s++) {
-            BitSet own = (BitSet) reached.get(s).clone();
+            BitSet mine = (BitSet) reached.get(s).clone();
             for (int other = 0; other < next.size(); other++) {
                 if (other != s) {
-                    own.andNot(reached.get(other));
+                    mine.andNot(reached.get(other));
                 }
             }
-            for (int b = own.nextSetBit(0); b >= 0; b = own.nextSetBit(b + 1)) {
-                ControlFlowGraph.BasicBlock block = controlFlow.blocks().get(b);
-                for (int i = block.start(); i < block.end(); i++) {
-                    armSamples[s] += samples[i];
-                    armInstructions[s]++;
+            own.add(mine);
+        }
+        return own;
+    }
+
+    private long samplesOf(BitSet blocks) {
+        long total = 0;
+        for (int b = blocks.nextSetBit(0); b >= 0; b = blocks.nextSetBit(b + 1)) {
+            total += blockSamples(b);
+        }
+        return total;
+    }
+
+    // The blocks of arms without samples whose siblings have some.
+    private boolean[] greyedBlocks(BitSet reachable) {
+        boolean[] greyed = new boolean[controlFlow.blocks().size()];
+        for (int fork = reachable.nextSetBit(0); fork >= 0; fork = reachable.nextSetBit(fork + 1)) {
+            List<Integer> next = forwardSuccessors(fork);
+            if (next.size() < 2) {
+                continue;
+            }
+            List<BitSet> own = ownBlocks(next);
+            boolean anySampled = own.stream().anyMatch(blocks -> samplesOf(blocks) > 0);
+            for (BitSet blocks : own) {
+                if (anySampled && !blocks.isEmpty() && samplesOf(blocks) == 0) {
+                    blocks.stream().forEach(b -> greyed[b] = true);
                 }
             }
-            armPaths = saturatingAdd(armPaths, paths[next.get(s)]);
         }
-        boolean anySampled = false;
-        for (long armSample : armSamples) {
-            anySampled |= armSample > 0;
-        }
-        List<Integer> followed = new ArrayList<>();
-        if (armPaths <= budget) {
+        return greyed;
+    }
+
+    private void buildArms(BitSet reachable) {
+        List<Arm> found = new ArrayList<>();
+        for (int fork = reachable.nextSetBit(0); fork >= 0; fork = reachable.nextSetBit(fork + 1)) {
+            List<Integer> next = forwardSuccessors(fork);
+            if (next.size() < 2 || !firstRows.containsKey(fork)) {
+                continue;
+            }
+            List<BitSet> own = ownBlocks(next);
             for (int s = 0; s < next.size(); s++) {
-                followed.add(s);
-            }
-        } else {
-            int hottest = 0;
-            for (int s = 1; s < next.size(); s++) {
-                if (armSamples[s] > armSamples[hottest]) {
-                    hottest = s;
+                List<Integer> blocks = new ArrayList<>();
+                int firstRow = Integer.MAX_VALUE;
+                int lastRow = -1;
+                for (int b = own.get(s).nextSetBit(0); b >= 0; b = own.get(s).nextSetBit(b + 1)) {
+                    if (firstRows.containsKey(b)) {
+                        blocks.add(b);
+                        firstRow = Math.min(firstRow, firstRows.get(b));
+                        lastRow = Math.max(lastRow, lastRows.get(b));
+                    }
                 }
-            }
-            followed.add(hottest);
-            List<Integer> omitted = new ArrayList<>();
-            for (int s = 0; s < next.size(); s++) {
-                if (s != hottest) {
-                    omitted.add(next.get(s));
+                if (blocks.isEmpty()) {
+                    continue;
                 }
-            }
-            elisions.add(new Elision(branchRow, omitted));
-        }
-        for (int s : followed) {
-            // Expanding every arm fits the budget, so each gets all its paths; a lone arm the rest.
-            long armBudget = followed.size() == 1 ? budget : paths[next.get(s)];
-            boolean armGreyed = greyed
-                    || (anySampled && armSamples[s] == 0 && armInstructions[s] > 0 && followed.size() > 1);
-            int firstRow = rows.size();
-            walk(next.get(s), state.copy(), new HashMap<>(firstRows), armBudget, armGreyed, depth + 1);
-            int lastRow = rows.size() - 1;
-            if (followed.size() > 1 && lastRow >= firstRow) {
-                arms.add(new Arm(branch.end() - 1, next.get(s), firstRow, lastRow, armSamples[s], armGreyed, depth));
+                found.add(new Arm(controlFlow.blocks().get(fork).end() - 1, next.get(s), blocks, firstRow, lastRow,
+                        samplesOf(own.get(s)), greyedBlocks[next.get(s)], 0));
             }
         }
+        // Depth: the arms whose own blocks contain this arm's first block.
+        for (Arm arm : found) {
+            int depth = 0;
+            for (Arm other : found) {
+                if (other != arm && other.blocks().contains(arm.target())) {
+                    depth++;
+                }
+            }
+            arms.add(new Arm(arm.branch(), arm.target(), arm.blocks(), arm.firstRow(), arm.lastRow(), arm.samples(),
+                    arm.greyed(), depth));
+        }
+        arms.sort(Comparator.comparingInt(Arm::depth).reversed().thenComparingInt(Arm::firstRow));
     }
 
     private void schedule(int index, int block, State state, boolean greyed, List<Integer> exits) {
@@ -637,12 +739,252 @@ public final class IssueSchedule {
         return entry;
     }
 
+    /** The loop the region is one iteration of (an index in {@link ControlFlowGraph#loops()}), or -1 for the method. */
+    public int loop() {
+        return loop;
+    }
+
+    /**
+     * The width of the chart of these rows, in cycles: the latest cycle a bar ends in, at
+     * least 1.
+     */
+    public static int width(List<Row> rows) {
+        int cycles = 1;
+        for (Row row : rows) {
+            cycles = Math.max(cycles, row.end());
+        }
+        return cycles;
+    }
+
+    /**
+     * The paths through the scheduled blocks, from the entry to a block with no scheduled
+     * forward successor, each as its rows; at most {@code limit} of them.
+     */
+    public List<List<Integer>> pathRows(int limit) {
+        List<List<Integer>> paths = new ArrayList<>();
+        if (!firstRows.containsKey(entry)) {
+            return paths;
+        }
+        enumerate(entry, new ArrayList<>(), block -> true, block -> scheduledSuccessors(block).isEmpty(), paths, limit);
+        return paths;
+    }
+
+    private List<Integer> scheduledSuccessors(int block) {
+        List<Integer> next = new ArrayList<>();
+        for (int successor : forwardSuccessors(block)) {
+            if (firstRows.containsKey(successor)) {
+                next.add(successor);
+            }
+        }
+        return next;
+    }
+
+    // Depth-first: every path from `block` through blocks `allowed` accepts to one `isEnd` accepts.
+    private void enumerate(int block, List<Integer> blocks, java.util.function.IntPredicate allowed,
+            java.util.function.IntPredicate isEnd, List<List<Integer>> paths, int limit) {
+        if (paths.size() >= limit) {
+            return;
+        }
+        blocks.add(block);
+        if (isEnd.test(block)) {
+            paths.add(rowsOf(blocks));
+        } else {
+            for (int successor : scheduledSuccessors(block)) {
+                if (allowed.test(successor)) {
+                    enumerate(successor, blocks, allowed, isEnd, paths, limit);
+                }
+            }
+        }
+        blocks.remove(blocks.size() - 1);
+    }
+
+    private List<Integer> rowsOf(List<Integer> blocks) {
+        List<Integer> path = new ArrayList<>();
+        for (int b : blocks) {
+            for (int r = firstRows.get(b); r <= lastRows.get(b); r++) {
+                path.add(r);
+            }
+        }
+        return path;
+    }
+
+    // Whether a block ends an iteration: it branches back to the region's entry.
+    private boolean isLatch(int block) {
+        int last = lastRows.get(block);
+        for (BackEdge edge : backEdges) {
+            if (edge.fromRow() == last && edge.toRow() == firstRows.get(entry)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The instructions per cycle the schedule infers, for each path the samples say is taken:
+     * a path's instructions over the cycles it takes in a steady state ({@link
+     * #steadyCycles}), iterations overlapped and control flow latency hidden, unlike the
+     * chart, which draws one iteration on its own. A path is a walk through the scheduled
+     * blocks from the entry: blocks of {@linkplain Row#greyed() greyed} arms (no samples,
+     * while a sibling has some) aren't taken. In a loop, a path ends at a block branching
+     * back to the loop's first block, if any taken path does; else at a block with no
+     * successor. With more than {@link #MAXIMUM_PATHS} taken paths, the range is the hottest
+     * path's alone. Empty if there are no rows.
+     */
+    public Optional<InferredIpc> inferredIpc() {
+        if (rows.isEmpty() || !firstRows.containsKey(entry)) {
+            return Optional.empty();
+        }
+        java.util.function.IntPredicate taken = block -> !greyedBlocks[block];
+        java.util.function.IntPredicate latch = this::isLatch;
+        java.util.function.IntPredicate sink = block -> scheduledSuccessors(block).stream().noneMatch(taken::test);
+        java.util.function.IntPredicate isEnd = loop >= 0 && count(taken, latch) > 0 ? latch : sink;
+        long takenPaths = count(taken, isEnd);
+        List<List<Integer>> paths = new ArrayList<>();
+        if (takenPaths <= MAXIMUM_PATHS) {
+            enumerate(entry, new ArrayList<>(), taken, isEnd, paths, MAXIMUM_PATHS);
+        } else {
+            paths.add(rowsOf(hottestPath(taken, isEnd)));
+        }
+        List<InferredIpc.Path> measured = new ArrayList<>();
+        for (List<Integer> path : paths) {
+            List<Row> pathRows = new ArrayList<>(path.size());
+            long pathSamples = 0;
+            for (int r : path) {
+                pathRows.add(rows.get(r));
+                pathSamples += rows.get(r).samples();
+            }
+            boolean iterates = iterates(path);
+            int iterations = iterates ? Math.max(MINIMUM_ITERATIONS, Math.min(MAXIMUM_ITERATIONS,
+                    SIMULATED_ROWS / path.size())) & ~1 : 1;
+            measured.add(new InferredIpc.Path(path, steadyCycles(path, iterations), width(pathRows), iterates,
+                    pathSamples));
+        }
+        long regionSamples = 0;
+        for (int b : firstRows.keySet()) {
+            regionSamples += blockSamples(b);
+        }
+        Instruction first = controlFlow.instructions().get(controlFlow.blocks().get(entry).start());
+        return Optional.of(new InferredIpc(loop >= 0, first.address(), measured, takenPaths, paths(), regionSamples,
+                Math.max(1, costs.dispatchWidth())));
+    }
+
+    // The paths from the entry through `allowed` blocks to an `isEnd` block, saturating;
+    // blocks in the reverse of the order they were scheduled in, which is topological.
+    private long count(java.util.function.IntPredicate allowed, java.util.function.IntPredicate isEnd) {
+        Map<Integer, Long> counts = new HashMap<>();
+        for (int i = spans.size() - 1; i >= 0; i--) {
+            int block = spans.get(i).block();
+            long total = 0;
+            if (allowed.test(block)) {
+                if (isEnd.test(block)) {
+                    total = 1;
+                } else {
+                    for (int successor : scheduledSuccessors(block)) {
+                        total = saturatingAdd(total, counts.getOrDefault(successor, 0L));
+                    }
+                }
+            }
+            counts.put(block, total);
+        }
+        return counts.getOrDefault(entry, 0L);
+    }
+
+    // The path through `allowed` blocks to an `isEnd` block with most samples.
+    private List<Integer> hottestPath(java.util.function.IntPredicate allowed, java.util.function.IntPredicate isEnd) {
+        Map<Integer, Long> best = new HashMap<>();
+        Map<Integer, Integer> next = new HashMap<>();
+        for (int i = spans.size() - 1; i >= 0; i--) {
+            int block = spans.get(i).block();
+            if (!allowed.test(block)) {
+                continue;
+            }
+            if (isEnd.test(block)) {
+                best.put(block, blockSamples(block));
+                continue;
+            }
+            for (int successor : scheduledSuccessors(block)) {
+                if (best.containsKey(successor)
+                        && (!next.containsKey(block) || best.get(successor) > best.get(next.get(block)))) {
+                    next.put(block, successor);
+                }
+            }
+            if (next.containsKey(block)) {
+                best.put(block, blockSamples(block) + best.get(next.get(block)));
+            }
+        }
+        List<Integer> blocks = new ArrayList<>();
+        for (Integer block = entry; block != null; block = next.get(block)) {
+            blocks.add(block);
+        }
+        return blocks;
+    }
+
+    // Whether a path is one iteration of the region's loop: it ends with a back-edge to its start.
+    private boolean iterates(List<Integer> path) {
+        if (loop < 0) {
+            return false;
+        }
+        int last = path.get(path.size() - 1);
+        for (BackEdge edge : backEdges) {
+            if (edge.fromRow() == last && edge.toRow() == path.get(0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Iterations simulated to measure a loop's steady state: as many as fit in
+    // SIMULATED_ROWS rows, within these bounds.
+    private static final int MINIMUM_ITERATIONS = 4;
+    private static final int MAXIMUM_ITERATIONS = 32;
+    private static final int SIMULATED_ROWS = 8192;
+
+    /**
+     * The cycles a path takes per pass when passes follow one another, as a loop's
+     * iterations do: the path's instructions are scheduled {@code iterations} times in a row
+     * by the chart's model (in-order dispatch at the core's width, each kind's throughput,
+     * registers ready when their writer's bar ends), with the registers an iteration writes
+     * read by the next, so iterations overlap as far as their dependencies, the dispatch
+     * width and the units allow. Control flow latency is hidden: a branch holds nothing up
+     * (no instruction waits for one, as if predicted correctly), and the loop control isn't
+     * moved after the rest of the iteration as in the chart. The result is the rate at which
+     * iterations complete (the latest bar end of each, never decreasing) over the second
+     * half of them, past the start-up; with one iteration (a region that isn't a loop) it is
+     * the cycle the pass's last bar ends in, at least 1.
+     */
+    private double steadyCycles(List<Integer> path, int iterations) {
+        IssueSchedule scratch = new IssueSchedule(controlFlow, registers, branches, costs, samples, region, entry, loop);
+        State state = new State();
+        int[] completed = new int[iterations];
+        int completion = 1;
+        for (int iteration = 0; iteration < iterations; iteration++) {
+            for (int r : path) {
+                Row row = rows.get(r);
+                scratch.schedule(row.instruction(), row.block(), state, false, List.of());
+                completion = Math.max(completion, scratch.rows.get(scratch.rows.size() - 1).end());
+            }
+            completed[iteration] = completion;
+        }
+        if (iterations == 1) {
+            return completion;
+        }
+        int half = iterations / 2;
+        double rate = (double) (completed[iterations - 1] - completed[half - 1]) / (iterations - half);
+        // An iteration can't complete faster than its micro-ops dispatch (the measurement's
+        // whole cycles can make the rate look a little faster).
+        int microOps = 0;
+        for (int r : path) {
+            microOps += Math.max(1, rows.get(r).cost().map(InstructionCosts.Cost::microOps).orElse(1));
+        }
+        return Math.max(rate, (double) microOps / Math.max(1, costs.dispatchWidth()));
+    }
+
     /** The region's blocks. */
     public BitSet region() {
         return (BitSet) region.clone();
     }
 
-    /** The rows, path by path: a fork's arms follow one another. */
+    /** The rows, one per instruction of each scheduled block, block by block. */
     public List<Row> rows() {
         return rows;
     }
@@ -660,8 +1002,9 @@ public final class IssueSchedule {
         return backEdges;
     }
 
-    public List<Elision> elisions() {
-        return elisions;
+    /** Control flow between scheduled blocks, along forward edges, by row. */
+    public List<Link> links() {
+        return links;
     }
 
     /** Whether the walk stopped at {@link #MAXIMUM_ROWS}. */

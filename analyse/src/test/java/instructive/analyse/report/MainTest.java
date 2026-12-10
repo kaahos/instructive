@@ -54,7 +54,7 @@ class MainTest {
         assertTrue(output.contains("#4 NoCode.run()V"), output);
         assertTrue(output.contains("machine code not captured: no rules applied"), output);
         // Each triggered rule is explained once.
-        assertTrue(output.contains("Rules:\n  PointerChasing: "), output);
+        assertTrue(output.substring(output.indexOf("Rules:\n")).contains("\n  PointerChasing: "), output);
         assertEquals(output.indexOf("  MegamorphicCall: a virtual"), output.lastIndexOf("  MegamorphicCall: a virtual"));
         // Both windows' samples of the chase, as one method.
         assertTrue(output.contains("2.0 s in 2 window(s)"), output);
@@ -119,6 +119,43 @@ class MainTest {
         assertTrue(run(2, "gantt", file.toString(), "1", "--loop", "0x3", "--method").contains("can't be combined"));
     }
 
+    // The chase is 20 instructions per iteration, which the model completes every 8 cycles
+    // (neoverse-n1: two dependent 4-cycle loads) or 10 (skylake), iterations overlapped: not
+    // under 2 a cycle, and nor are the other methods, so LowIpc isn't reported. The same line
+    // is in hotspots, profile and the Gantt chart.
+    @ParameterizedTest
+    @ValueSource(strings = {"aarch64", "x86_64"})
+    void infersEachMethodsIpcWithIterationsOverlapped(String arch) throws IOException {
+        Path file = record(arch);
+        String hotspots = run(0, "hotspots", file.toString());
+        int chase = hotspots.indexOf("#1 Chase.sum");
+        int call = hotspots.indexOf("#2 Shapes.sumAreas");
+        String chaseSection = hotspots.substring(chase, call);
+        String ipc = chaseSection.lines().filter(line -> line.startsWith("   inferred IPC ")).findFirst()
+                .orElseThrow(() -> new AssertionError(hotspots)).trim();
+        boolean aarch64 = arch.equals("aarch64");
+        assertTrue(ipc.matches("inferred IPC " + (aarch64 ? "2\\.50: 20 instructions in 8" : "2\\.00: 20 instructions in 10")
+                + " cycles per iteration of loop \\+0x[0-9a-f]+, iterations overlapped"), ipc);
+        assertFalse(hotspots.contains("LowIpc"), hotspots);
+        // Every method with code has one, none without.
+        assertEquals(3, hotspots.lines().filter(line -> line.startsWith("   inferred IPC ")).count(), hotspots);
+
+        String profile = run(0, "profile", file.toString(), "1");
+        assertTrue(profile.lines().limit(4).anyMatch(line -> line.equals("  " + ipc)), profile);
+
+        Path chart = directory.resolve(arch + "-ipc.html");
+        String written = run(0, "gantt", file.toString(), "1", "-o", chart.toString());
+        assertTrue(written.endsWith("; " + ipc + "\n"), written);
+        String html = Files.readString(chart);
+        assertTrue(html.contains("<b>" + ipc + "</b>, on LLVM's " + (aarch64 ? "neoverse-n1" : "skylake")
+                + " scheduling model (" + (aarch64 ? "aarch64" : "x86_64") + ", dispatching "), html);
+        // The recording names no CPU, so the costs are a default's: the page warns.
+        assertTrue(html.contains("<p class=\"warning\">&#9888; These are the costs of "
+                + (aarch64 ? "neoverse-n1, the default for aarch64 (assumed neoverse-n1: CPU not recorded)"
+                        : "skylake, the default for x86_64 (assumed skylake: CPU not recorded)")), html);
+        assertTrue(html.contains("<p class=\"model\">Model: instructions dispatch in order"), html);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"aarch64"})
     void reportsWhatItCantDo(String arch) throws IOException {
@@ -157,9 +194,27 @@ class MainTest {
         assertTrue(finding.contains("throughput-bound: " + (aarch64 ? "CyUnitIntDiv is busy 40 cycles per iteration, "
                 + "40 of them for slow instructions" : "Zn3FP")), finding);
         assertTrue(hotspots.contains("  SlowInstruction: instructions costing far more"), hotspots);
+        // The divider (or square root unit) bounds the loop: few instructions a cycle.
+        String lowIpc = hotspots.lines().filter(line -> line.contains("LowIpc: loop +0x")).findFirst()
+                .orElseThrow(() -> new AssertionError(hotspots));
+        assertTrue(lowIpc.contains("iterations overlapped"), lowIpc);
+        if (aarch64) {
+            assertTrue(lowIpc.contains("(84 samples): inferred IPC 0.60: 24 instructions in 40 cycles per iteration, "
+                    + "iterations overlapped"), lowIpc);
+        }
+        assertTrue(hotspots.contains("  LowIpc: the method's hot code"), hotspots);
 
         String profile = run(0, "profile", file.toString(), "1");
         assertTrue(profile.contains("lat, rtput: latency and reciprocal throughput in cycles on " + cpu), profile);
+
+        // An identified core: its model named, no warning.
+        Path chart = directory.resolve(arch + "-slow.html");
+        run(0, "gantt", file.toString(), "1", "-o", chart.toString());
+        String html = Files.readString(chart);
+        assertTrue(html.contains(aarch64 ? "on LLVM's apple-m1 scheduling model, which it uses for apple-m2 (aarch64, "
+                : "on LLVM's znver3 scheduling model (x86_64, "), html);
+        assertTrue(html.contains("micro-ops a cycle): identified as " + cpu), html);
+        assertFalse(html.contains("class=\"warning\">"), html);
         String row = profile.lines().filter(line -> line.contains(aarch64 ? "sdiv" : "sqrtsd")).findFirst()
                 .orElseThrow(() -> new AssertionError(profile));
         assertTrue(row.contains(aarch64 ? "  10  10.00" : "  21   9.00"), row);
