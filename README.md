@@ -162,6 +162,7 @@ model and the samples per instruction, and returns its findings hottest first.
 | `CardMarkRule` | hot loops storing references with the Serial and Parallel collectors' card-marking barrier, unconditional or with `-XX:+UseCondCardMark` | [Finding card-marking store barriers](#finding-card-marking-store-barriers) |
 | `G1PostBarrierRule` | hot loops where G1's post-barrier has a large share of the samples: references to young objects stored into old ones | [Finding expensive G1 write barriers](#finding-expensive-g1-write-barriers) |
 | `SlowInstructionRule` | instructions that cost far more than those around them on the core the profile was taken on (division, square roots, some shuffles), and whether they bound their loop by latency or by throughput | [Finding slow instructions](#finding-slow-instructions) |
+| `LowIpcRule` | methods whose hot code (the region `gantt` draws) issues fewer than 2 instructions a cycle on a model of the core the profile was taken on | [Finding low IPC](#finding-low-ipc) |
 
 ## Finding long dependency chains
 
@@ -2456,6 +2457,82 @@ throughput-bound (`x86/slow-multiply-avx512.tsv`).
 Under Rosetta, where samples land in the translated code rather than where an x86 core's
 would, it doesn't require the slow instructions to have a share of the samples.
 
+## Finding low IPC
+
+Timer samples say where a method spends its time, not how well the core runs it: a loop
+can be hot because it does a lot of work at 4 instructions a cycle, or a little at 0.5. The
+agent has no performance counters to measure instructions per cycle, so `analyse` infers it
+from the code and the core's costs. It takes the instructions in the Gantt chart `gantt`
+draws by default (one iteration of the hottest innermost loop, or the method from its entry
+if no loop has samples) and counts the cycles an iteration takes once iterations overlap,
+as they do on an out-of-order core. The chart's model schedules the iteration again and
+again, back to back: instructions dispatch in order at the core's width, each kind within
+its throughput, and each waits for the registers it reads, including those the previous
+iteration wrote. Control flow latency is hidden: no instruction waits for a branch (as if
+predicted correctly), and the loop control isn't held back until the iteration ends, as it
+is in the chart. The cycles per iteration are the rate at which iterations complete, past
+the start-up. That is whichever bound is tightest: the loop's carried chain, its busiest
+kind of instruction, or its dispatch. Where a loop branches, there is a path per way
+through its blocks, from the loop's first block to its back-edge. Each path counts its own
+instructions once and runs back to back, on its own timing (the chart times the code after
+a join from its hottest way in). The IPC is then a range over the paths the samples say are taken. A
+path through an arm the chart greys out (no samples where its sibling has some) is left
+out, as if only the sampled arm were taken. So are paths that leave the loop, if any path
+goes round it. A method without a sampled loop is one pass, with the same rules.
+
+`hotspots` prints the IPC under each method, `profile` prints it in its header, and the
+chart prints it above itself. The chart itself is unchanged: one iteration on its own. The
+hashCode chart in [The chain, cycle by cycle](#the-chain-cycle-by-cycle), which has one path, is 31 cycles wide,
+but overlapped, an iteration takes 24 cycles: the carried `lsl`, `sub` and `add` of 8
+elements. That is an IPC of 1.50 on Neoverse N1's costs (0.90 on the M2 model, whose
+register `add` and `sub` take 2 cycles).
+
+### Some recorded loops
+
+The rules' listings were recorded on an M2 (macOS, or Linux in Docker), whose LLVM model
+dispatches 6 micro-ops a cycle; Neoverse N1's dispatches 3:
+
+| listing | what it does | instructions | cycles (M2 model) | IPC (M2 model) | IPC (Neoverse N1 model) |
+|---|---|---|---|---|---|
+| `daxpy.tsv` | `y[i] += a * x[i]`, vectorised | 46 | 8 | 5.75 | 1.53 |
+| `intersect.tsv` | `c[i] = a[i] & b[i]` on `long[]`, vectorised | 39 | 8 | 4.88 | 1.39 |
+| `store-ints.tsv` | `array[offset + (i & 7)] = values[i & 15]`, unrolled, independent | 54 | 16 | 3.38 | 2.70 |
+| `linked-list-sum.tsv` | summing a `LinkedList<Integer>`: two dependent loads per element | 20 | 8 | 2.50 | 2.50 |
+| `sum.tsv` | `sum += data[i]`, unrolled into one accumulator | 35 | 32 | 1.09 | 2.19 |
+| `slow-divide.tsv` | `sum += a[i] / b[i]`: the divider takes one every 10 cycles | 24 | 40 | 0.60 | 1.20 |
+| `slow-remainder-chain.tsv` | `r = (r * 31 + a[i]) % modulus` | 52 | 152 | 0.34 | 0.38 |
+
+With branches, the range shows what the data does. `if-else-random.tsv` (a four-way
+if/else chain over random values) takes all 16 of its paths: 1.86-2.36 on Neoverse N1. Its
+sorted twin `if-else-sorted.tsv` takes one: the other arms have no samples, so it is 2.21.
+
+The core matters. On the M2 model the vectorised loops are bound only by their loads and
+stores. Neoverse N1's model counts a `ldr q` as 2 micro-ops and a `str q` as 4, so its 3-wide
+dispatch bounds `daxpy` at 30 cycles an iteration. The model is the Gantt chart's:
+registers renamed, LLVM's latencies and throughputs, every load hitting the first-level
+cache. So the IPC is what the instructions allow, not what was measured: the linked list's
+cache misses and the divider's real speed (see [Finding slow
+instructions](#finding-slow-instructions)) aren't in it.
+
+### The rule
+
+`LowIpcRule` reports a method whose inferred IPC is below 2 (`DEFAULT_MAXIMUM_IPC`) on every
+taken path, with the region, its instructions and cycles (ranges, with several paths), its
+samples and the core's dispatch width. A two-way branch over random data is reported on
+AArch64 (1.57-1.71 on N1) but not on x86 (1.93-2.07 on Skylake). For `slow-divide` on
+the M2:
+
+```
+LowIpc: loop +0x90 (84 samples): inferred IPC 0.60: 24 instructions in 40 cycles per iteration, iterations overlapped, on a core dispatching 6 a cycle
+```
+
+The finding says the instructions wait, for each other across iterations or for a busy unit,
+and other rules usually say why: the chain, the division, the pointer chase. `gantt` shows
+one iteration's dependencies. Of the recorded listings, 22 of the 89 on AArch64 (Neoverse
+N1's model) and 13 of the 81 on x86-64 (Skylake's) are under 2 on every taken path. They are divisions, chains
+of remainders and square roots, sums carried in one register (hashCode, `long` counters), a
+branch on every element, and on N1 the vectorised loops.
+
 ## Using it
 
 ### From the command line
@@ -2478,7 +2555,8 @@ Next: instructive hotspots /tmp/busy.rec
 
 `hotspots` ranks the compiled methods by samples, applies every rule to the five hottest
 (`--top N` for more or fewer) and gives one line per finding, with what it found and where,
-as offsets from the method's first instruction. Findings covering under 1% of a method's
+as offsets from the method's first instruction. Under each method is its inferred IPC (see
+[Finding low IPC](#finding-low-ipc)). Findings covering under 1% of a method's
 samples are only counted (`--all-findings` lists them). The machine code itself isn't shown, so
 the output stays short:
 
@@ -2539,12 +2617,14 @@ width, and each starts once the registers it reads are ready and its kind's reci
 throughput allows, so no bar overlaps the bar of an instruction it reads a register from. An x86 instruction with a folded load (`vpmulld zmm0, zmm0, zmmword ptr [...]`) is drawn as two bars: a dashed one for the load, which waits only for its address, then the operation, which waits for the load and for every register it reads. A conditional branch waits for the instruction that set its flags, and the loop control that closes an iteration (the back-edge's branch, its compare and the induction variable's update) starts after the rest of the iteration, so each iteration ends with its branch, though a core runs that control early. Registers are renamed and the window is unbounded. So the copies of an
 unrolled loop overlap, staggered by throughput: one a cycle at a reciprocal throughput of
 1, three in a cycle at 0.33, one every three cycles at 3. Memory dependencies and flags
-aren't modelled. Basic blocks have bold outlines. Where a branch in the loop has two arms,
-the chart forks, and the code after they join is drawn again in each arm. Each arm is in a
-dotted box, and an arm whose own code has no samples while its sibling's has some is
-greyed out as not taken. A branch out of the loop is labelled with its target. Fine dashed curves lead from each instruction back to every instruction whose result it reads (and from a branch to the instruction that set its flags): data dependencies. Fainter dashed ones, like the arms' boxes, are control flow dependencies: from each arm's first instruction back to its branch, and the back-edge from the loop's branch to its first instruction. `--loop OFFSET` picks another loop by its header,
-`--method` draws the method from its entry (loops once each). A loop with more than 16 paths
-follows only its hottest arm at forks past that.
+aren't modelled. Basic blocks have bold outlines, and bold arrows lead from each block to
+the blocks it can go to next. Each block is drawn once: where a branch's arms join, the code
+after them starts as if the hottest arm (the way in with most samples) had been taken, and
+waits only for that arm's producers. Each arm's own blocks (those its siblings can't reach)
+are in a dotted box, and an arm whose own code has no samples while its sibling's has some
+is greyed out as not taken; the code after the join isn't, unless only greyed arms lead to it. A branch out of the loop is labelled with its target. Fine dashed curves lead from each instruction back to every instruction whose result it reads (and from a branch to the instruction that set its flags): data dependencies. A fainter dashed one, like the arms' boxes, is the back-edge from the loop's branch to its first instruction. `--loop OFFSET` picks another loop by its header,
+`--method` draws the method from its entry (loops once each). With more than 16 taken
+paths, the IPC is the hottest path's alone.
 
 The agent commands:
 

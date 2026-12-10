@@ -54,11 +54,21 @@ class SveListingsTest {
         assertEquals(vectorised, sveInstructions > 0, kernel + ": " + sveInstructions + " SVE instructions");
         assertEquals(expected, rules(analysis.apply(neon)), kernel + " without SVE");
         assertEquals(expected, rules(analysis.apply(sve)), kernel + " with SVE");
+        if (!vectorised) {
+            // The same scalar code either way, so the same inferred IPC.
+            assertEquals(analysis.analyse(neon).ipc().orElseThrow().hottest().ipc(), analysis.analyse(sve).ipc().orElseThrow().hottest().ipc(),
+                    kernel);
+        }
     }
 
+    // LowIpc isn't compared: it is a cost, and a loop's costs differ between SVE and Advanced
+    // SIMD code. On neoverse-n1 add's loop is inferred at 1.48 instructions a cycle with
+    // Advanced SIMD, whose q-register loads and stores LLVM's model counts as 2 and 4
+    // micro-ops, so 3-wide dispatch bounds it, and at 3.00 with SVE.
     private static Set<String> rules(List<Analysis.Finding> findings) {
         Set<String> rules = new TreeSet<>();
         findings.forEach(finding -> rules.add(finding.rule()));
+        rules.remove("LowIpc");
         return rules;
     }
 

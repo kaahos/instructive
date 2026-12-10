@@ -34,7 +34,8 @@ class IssueScheduleTest {
         return samples;
     }
 
-    // The rows of each path, first to last.
+    // The rows of each way through the schedule as it was timed: from each row nothing
+    // follows back through `previous` (the hottest predecessor at a join).
     static List<List<IssueSchedule.Row>> paths(IssueSchedule schedule) {
         List<IssueSchedule.Row> rows = schedule.rows();
         boolean[] hasNext = new boolean[rows.size()];
@@ -235,32 +236,103 @@ class IssueScheduleTest {
         assertTrue(last.start() >= flags.end());
     }
 
+    // Four-way if/else chain over random data: every arm is sampled, and each instruction of
+    // the loop is drawn once, the code after the arms join too.
     @Test
-    void forksBranchesInTheLoopAndRepeatsTheCodeAfterThem() {
-        // Four-way if/else chain over random data: every arm is sampled.
+    void drawsEachBlockOnceWithLinksBetweenThem() {
         IssueSchedule random = hottestLoop(Architecture.AARCH64, "if-else-random.tsv", "apple-m1");
         assertTrue(random.arms().size() >= 4, random.arms().toString());
         assertTrue(random.arms().stream().noneMatch(IssueSchedule.Arm::greyed), random.arms().toString());
-        assertEquals(random.paths(), paths(random).size());
-        // The loop's latch is on every path: one back-edge per path.
-        assertEquals(random.paths(), random.backEdges().size());
-        for (IssueSchedule.BackEdge edge : random.backEdges()) {
-            assertEquals(0, edge.toRow());
+        ControlFlowGraph controlFlow = random.controlFlow();
+        ControlFlowGraph.Loop loop = controlFlow.loops().get(random.loop());
+        int instructions = 0;
+        for (int b = loop.blocks().nextSetBit(0); b >= 0; b = loop.blocks().nextSetBit(b + 1)) {
+            instructions += controlFlow.blocks().get(b).end() - controlFlow.blocks().get(b).start();
         }
+        assertEquals(instructions, random.rows().size());
+        assertEquals(instructions, random.rows().stream().map(IssueSchedule.Row::instruction).distinct().count());
+        assertEquals(loop.size(), random.blockSpans().size());
+        // A link for every forward edge between the loop's blocks, from a block's last row to
+        // the next's first, which comes later.
+        Map<Integer, IssueSchedule.BlockSpan> spans = new HashMap<>();
+        random.blockSpans().forEach(span -> spans.put(span.block(), span));
+        int edges = 0;
+        for (IssueSchedule.BlockSpan span : random.blockSpans()) {
+            for (int successor : controlFlow.blocks().get(span.block()).successors()) {
+                if (loop.contains(successor) && !controlFlow.isRetreating(span.block(), successor)) {
+                    edges++;
+                    assertTrue(random.links().contains(new IssueSchedule.Link(span.lastRow(),
+                            spans.get(successor).firstRow())), span + " to " + successor);
+                    assertTrue(spans.get(successor).firstRow() > span.lastRow());
+                }
+            }
+        }
+        assertEquals(edges, random.links().size());
+        // One latch, one back-edge, to the loop's first row.
+        assertEquals(1, random.backEdges().size());
+        assertEquals(0, random.backEdges().get(0).toRow());
+        assertTrue(random.paths() > 1);
     }
 
+    // A join starts from its hottest predecessor: its first row follows that block's last.
     @Test
-    void greysArmsWithoutSamplesWhenASiblingHasSome() {
-        IssueSchedule sorted = hottestLoop(Architecture.AARCH64, "if-else-two-way.tsv", "apple-m1");
-        assertFalse(sorted.arms().isEmpty());
-        for (IssueSchedule.Arm arm : sorted.arms()) {
-            boolean siblingSampled = sorted.arms().stream()
-                    .anyMatch(other -> other != arm && other.branch() == arm.branch() && other.samples() > 0);
-            if (arm.samples() > 0 || !siblingSampled) {
-                assertFalse(arm.greyed(), arm.toString());
+    void aJoinIsTimedFromItsHottestWayIn() {
+        IssueSchedule random = hottestLoop(Architecture.AARCH64, "if-else-random.tsv", "apple-m1");
+        ControlFlowGraph controlFlow = random.controlFlow();
+        Map<Integer, IssueSchedule.BlockSpan> byFirstRow = new HashMap<>();
+        random.blockSpans().forEach(span -> byFirstRow.put(span.firstRow(), span));
+        int joins = 0;
+        for (IssueSchedule.BlockSpan span : random.blockSpans()) {
+            List<IssueSchedule.Link> in = random.links().stream().filter(link -> link.toRow() == span.firstRow()).toList();
+            if (in.size() < 2) {
+                continue;
             }
-            for (int r = arm.firstRow(); r <= arm.lastRow(); r++) {
-                assertEquals(arm.greyed() || sorted.rows().get(r).greyed(), sorted.rows().get(r).greyed());
+            joins++;
+            int previous = random.rows().get(span.firstRow()).previous();
+            assertTrue(in.stream().anyMatch(link -> link.fromRow() == previous), span.toString());
+            long chosen = heat(random, previous);
+            for (IssueSchedule.Link link : in) {
+                assertTrue(heat(random, link.fromRow()) <= chosen, span + " from " + link);
+            }
+        }
+        assertTrue(joins > 0);
+    }
+
+    // The samples on the way into a row through `previous`.
+    private static long heat(IssueSchedule schedule, int row) {
+        long total = 0;
+        for (int r = row; r >= 0; r = schedule.rows().get(r).previous()) {
+            total += schedule.rows().get(r).samples();
+        }
+        return total;
+    }
+
+    // Sorted data: arms without samples are greyed, their blocks alone. No sampled
+    // instruction is grey, and the code after the arms join, drawn once, isn't.
+    @ParameterizedTest
+    @CsvSource({"AARCH64, if-else-sorted.tsv", "AARCH64, if-else-two-way.tsv", "X86, if-else-sorted.tsv",
+            "AARCH64, switch-sorted.tsv", "AARCH64, g1-old-to-young.tsv"})
+    void greysOnlyTheBlocksOfArmsNotTaken(Architecture architecture, String listing) {
+        Listing code = Listing.load(architecture.directory + listing, architecture.disassembler);
+        IssueSchedule schedule = IssueSchedule.ofHottestRegion(ControlFlowGraph.of(code.code()), architecture.registers,
+                architecture.branches, InstructionCosts.forCpu(architecture == Architecture.X86 ? "skylake" : "apple-m1")
+                        .orElseThrow(), samples(code));
+        java.util.Set<Integer> greyedBlocks = new java.util.HashSet<>();
+        for (IssueSchedule.Arm arm : schedule.arms()) {
+            boolean siblingSampled = schedule.arms().stream()
+                    .anyMatch(other -> other != arm && other.branch() == arm.branch() && other.samples() > 0);
+            if (arm.greyed()) {
+                greyedBlocks.addAll(arm.blocks());
+            } else {
+                assertTrue(arm.samples() > 0 || !siblingSampled
+                        || schedule.arms().stream().anyMatch(outer -> outer.greyed() && outer.blocks().contains(arm.target())),
+                        arm.toString());
+            }
+        }
+        for (IssueSchedule.Row row : schedule.rows()) {
+            assertEquals(greyedBlocks.contains(row.block()), row.greyed(), row.toString());
+            if (row.samples() > 0) {
+                assertFalse(row.greyed(), "a sampled row is grey: " + row);
             }
         }
     }

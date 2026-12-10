@@ -16,8 +16,11 @@ import instructive.analyse.FetchInLoopRule;
 import instructive.analyse.G1PostBarrierInLoop;
 import instructive.analyse.G1PostBarrierRule;
 import instructive.analyse.InductionModel;
+import instructive.analyse.InferredIpc;
+import instructive.analyse.IssueSchedule;
 import instructive.analyse.InlineCacheModel;
 import instructive.analyse.LongDependencyChainRule;
+import instructive.analyse.LowIpcRule;
 import instructive.analyse.MegamorphicCall;
 import instructive.analyse.MegamorphicCallRule;
 import instructive.analyse.MemoryOrderingModel;
@@ -143,18 +146,40 @@ public final class Analysis {
     public record Finding(String rule, long samples, String summary) {}
 
     /**
+     * What the analysis found in one method.
+     *
+     * @param findings every rule's findings, the ones covering most samples first
+     * @param ipc      the inferred IPC of its hot region, as {@code gantt} draws it by
+     *                 default; empty without code
+     */
+    public record MethodAnalysis(List<Finding> findings, Optional<InferredIpc> ipc) {
+        public MethodAnalysis {
+            findings = List.copyOf(findings);
+        }
+    }
+
+    /**
      * Every rule's findings in {@code method}, the ones covering most samples first; empty
      * if its code wasn't captured.
      */
     public List<Finding> apply(MethodRecord method) {
+        return analyse(method).findings();
+    }
+
+    /** Every rule's findings in {@code method}, and its inferred IPC. */
+    public MethodAnalysis analyse(MethodRecord method) {
         if (method.code() == null) {
-            return List.of();
+            return new MethodAnalysis(List.of(), Optional.empty());
         }
         long base = method.codeBegin();
         List<Instruction> code = disassembler.decodeAll(method.code(), base);
         ToLongFunction<Instruction> samples = instruction -> method.countAt((int) (instruction.address() - base));
         Describer describe = new Describer(base);
         List<Finding> findings = new ArrayList<>();
+        LowIpcRule lowIpc = new LowIpcRule(microarchitecture.costs(), branches);
+        Optional<InferredIpc> ipc = lowIpc.infer(code, registers, everyByte(method, base));
+        add(findings, "LowIpc", ipc.filter(found -> found.maximumIpc() < LowIpcRule.DEFAULT_MAXIMUM_IPC).stream().toList(),
+                InferredIpc::samples, describe::lowIpc);
         add(findings, "LongDependencyChain", new LongDependencyChainRule().apply(code, registers, samples),
                 DependencyChain::samples, describe::chain);
         add(findings, "NotUnrolledLoop", new NotUnrolledLoopRule(induction).apply(code, registers, samples),
@@ -183,8 +208,74 @@ public final class Analysis {
         add(findings, "SlowInstruction", new SlowInstructionRule(microarchitecture.costs()).apply(code, registers,
                 samples), SlowInstructions::slowSamples, describe::slow);
         findings.sort(Comparator.comparingLong(Finding::samples).reversed());
-        return findings;
+        return new MethodAnalysis(findings, ipc);
     }
+
+    /**
+     * The samples on each instruction counting every byte of it, as {@code gantt} counts
+     * them (counters are per byte on x86, though samples land on instruction starts).
+     */
+    static ToLongFunction<Instruction> everyByte(MethodRecord method, long base) {
+        return instruction -> {
+            long total = 0;
+            for (int b = 0; b < instruction.length(); b++) {
+                total += method.countAt((int) (instruction.address() - base) + b);
+            }
+            return total;
+        };
+    }
+
+    /**
+     * The inferred IPC in a line: "inferred IPC 1.50: 36 instructions in 24 cycles per
+     * iteration of loop +0xc0, iterations overlapped", or with several taken paths "inferred
+     * IPC 2.21-2.57 over 4 taken paths of 16: 28-36 instructions in 12-14 cycles per ...".
+     */
+    public static String describe(InferredIpc ipc, long base) {
+        return "inferred IPC " + amounts(ipc) + " " + region(ipc, base);
+    }
+
+    // "1.50: 36 instructions in 24 cycles", or ranges over the taken paths.
+    private static String amounts(InferredIpc ipc) {
+        if (ipc.taken().size() == 1) {
+            InferredIpc.Path path = ipc.taken().get(0);
+            String which = ipc.takenPaths() > 1
+                    ? String.format(Locale.ROOT, " on the hottest of %d taken paths (more than %d) of %d",
+                            ipc.takenPaths(), IssueSchedule.MAXIMUM_PATHS, ipc.paths())
+                    : ipc.paths() > 1 ? " on the 1 taken path of " + ipc.paths() : "";
+            return String.format(Locale.ROOT, "%.2f%s: %d instructions in %s cycles", path.ipc(), which,
+                    path.instructions(), cycles(path.cycles()));
+        }
+        String ipcs = range(String.format(Locale.ROOT, "%.2f", ipc.minimumIpc()),
+                String.format(Locale.ROOT, "%.2f", ipc.maximumIpc()));
+        String instructions = range(Integer.toString(ipc.taken().stream().mapToInt(InferredIpc.Path::instructions)
+                .min().orElseThrow()), Integer.toString(ipc.taken().stream().mapToInt(InferredIpc.Path::instructions)
+                .max().orElseThrow()));
+        String cycles = range(cycles(ipc.taken().stream().mapToDouble(InferredIpc.Path::cycles).min().orElseThrow()),
+                cycles(ipc.taken().stream().mapToDouble(InferredIpc.Path::cycles).max().orElseThrow()));
+        return String.format(Locale.ROOT, "%s over %d taken paths of %d: %s instructions in %s cycles", ipcs,
+                ipc.taken().size(), ipc.paths(), instructions, cycles);
+    }
+
+    private static String range(String low, String high) {
+        return low.equals(high) ? low : low + "-" + high;
+    }
+
+    private static String region(InferredIpc ipc, long base) {
+        if (!ipc.inLoop()) {
+            return "through the method from its entry";
+        }
+        return ipc.overlapped()
+                ? String.format(Locale.ROOT, "per iteration of loop +0x%x, iterations overlapped", ipc.header() - base)
+                : String.format(Locale.ROOT, "through loop +0x%x once (no taken path goes round it)",
+                        ipc.header() - base);
+    }
+
+    // Whole cycles without decimals.
+    private static String cycles(double cycles) {
+        return Math.abs(cycles - Math.rint(cycles)) < 0.005 ? Long.toString(Math.round(cycles))
+                : String.format(Locale.ROOT, "%.2f", cycles);
+    }
+
 
     private static <T> void add(List<Finding> findings, String rule, List<T> found, ToLongFunction<T> samples,
             Function<T, String> summary) {
@@ -220,6 +311,10 @@ public final class Analysis {
                 + "card table that threads storing nearby share");
         rules.put("G1PostBarrier", "G1's post-write barrier running past its region filter (references stored "
                 + "across regions, old to young): a fence and card work per store");
+        rules.put("LowIpc", "the method's hot code (its hottest innermost loop, or the method from its entry) "
+                + "issues fewer than 2 instructions a cycle, whichever sampled path it takes, on a model of the recording's core (LLVM's costs, every "
+                + "load hitting L1, a loop's iterations overlapped, branches predicted): its instructions wait for "
+                + "one another, across iterations too, or for a busy unit; `gantt` shows one iteration");
         rules.put("SlowInstruction", "instructions costing far more than those around them on the recording's core "
                 + "(division, square root, some shuffles), with where their samples land and what bounds the loop: "
                 + "its carried cycle's latency, or the execution unit they occupy (LLVM's model of the core)");
@@ -371,6 +466,12 @@ public final class Analysis {
                     offset(loop.header()), loop.samples(), loop.barriers().size(),
                     list(loop.barriers().stream().map(G1PostBarrierInLoop.Barrier::referenceStore).toList(), 4),
                     regions, loop.barrierSamples(), percent(loop.barrierSamples(), loop.samples()));
+        }
+
+        String lowIpc(InferredIpc ipc) {
+            return String.format(Locale.ROOT, "%s (%d samples): inferred IPC %s%s, on a core dispatching %d a cycle",
+                    ipc.inLoop() ? "loop " + offset(ipc.header()) : "the method from its entry", ipc.samples(),
+                    amounts(ipc), ipc.overlapped() ? " per iteration, iterations overlapped" : "", ipc.dispatchWidth());
         }
 
         String slow(SlowInstructions found) {

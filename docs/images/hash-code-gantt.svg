@@ -51,6 +51,7 @@
 <text x="1100.0" y="28" font-size="10" fill="#6b6b6b" text-anchor="middle">30</text>
 <line x1="1113.0" y1="36" x2="1113.0" y2="694.0" stroke="#f2f2f2"/>
 <text x="307.0" y="12" font-size="10" fill="#6b6b6b">cycle</text>
+<text x="363.0" y="12" font-size="10" font-weight="600" fill="#1a1a1a">inferred IPC 1.50: 36 instructions in 24 cycles per iteration of loop +0xc0, iterations overlapped</text>
 <text x="8.0" y="28" font-size="10" fill="#6b6b6b">offset</text>
 <text x="64.0" y="28" font-size="10" fill="#6b6b6b">instruction</text>
 <text x="293.0" y="28" font-size="10" fill="#6b6b6b" text-anchor="end">samples</text>
