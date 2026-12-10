@@ -82,6 +82,8 @@ class CommandLineToolTest {
         String listing = tool(0, "profile", recording.toString(), "CliTarget.sum");
         assertTrue(listing.startsWith("#1 " + METHOD), listing);
         assertTrue(listing.contains("%"), listing);
+        // An option first reaches the analysis, not the script's own parser.
+        assertTrue(tool(0, "hotspots", "--help").contains("profile <recording>"));
 
         assertTrue(tool(0, "detach", pid).contains("detached"));
         assertDetached(before);
