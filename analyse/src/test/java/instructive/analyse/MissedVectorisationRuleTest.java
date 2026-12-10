@@ -4,7 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;

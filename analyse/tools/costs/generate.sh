@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")/../../.."
 WORK=${WORK:-$(mktemp -d)}
-VECTORS=parse/src/test/resources/instructive/parse
+VECTORS=disassemble/src/test/resources/instructive/disassemble
 LISTINGS=analyse/src/test/resources/instructive/analyse
 . analyse/tools/costs/cpus.sh
 

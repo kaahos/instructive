@@ -1,8 +1,8 @@
 package instructive.analyse.x86;
 
 import instructive.analyse.AllocationModel;
-import instructive.parse.Instruction;
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -11,7 +11,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@link AllocationModel} for x86-64, over {@link instructive.parse.x86.X86Disassembler}'s
+ * {@link AllocationModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
  * Intel syntax. HotSpot keeps the current thread in {@code r15}. C2's TLAB allocation is:
  * <pre>
  * mov rax, qword ptr [r15 + 0x1c8]     // the TLAB's top

@@ -1,7 +1,7 @@
 package instructive.analyse.aarch64;
 
 import instructive.analyse.AllocationModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -9,7 +9,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@link AllocationModel} for AArch64, over {@link instructive.parse.aarch64.Aarch64Disassembler}'s
+ * {@link AllocationModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
  * text. HotSpot keeps the current thread in {@code x28}. C2's TLAB allocation is:
  * <pre>
  * ldr x0, [x28, #0x1c8]      // the TLAB's top

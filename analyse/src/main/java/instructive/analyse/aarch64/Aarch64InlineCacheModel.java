@@ -1,12 +1,12 @@
 package instructive.analyse.aarch64;
 
 import instructive.analyse.InlineCacheModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * {@link InlineCacheModel} for AArch64, over {@link instructive.parse.aarch64.Aarch64Disassembler}'s
+ * {@link InlineCacheModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
  * text. HotSpot's inline cache register is {@code rscratch2}, {@code x9}, and C2 builds
  * the cache's data in it 16 bits at a time:
  * <pre>

@@ -1,12 +1,12 @@
 package instructive.analyse.x86;
 
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * A memory operand in {@link instructive.parse.x86.X86Disassembler}'s Intel syntax,
+ * A memory operand in {@link instructive.disassemble.x86.X86Disassembler}'s Intel syntax,
  * {@code dword ptr [rsi + 4*rcx + 0x10]}: its registers by canonical name.
  *
  * @param base  the base register, or null if there is none ({@code [8*r11 + 0xc]})

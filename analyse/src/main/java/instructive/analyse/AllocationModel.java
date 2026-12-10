@@ -2,7 +2,7 @@ package instructive.analyse;
 
 import instructive.analyse.aarch64.Aarch64AllocationModel;
 import instructive.analyse.x86.X86AllocationModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -16,7 +16,7 @@ import java.util.OptionalLong;
  * of the thread), and if it fits, stores it back as the new top. The thread is in a
  * register of its own ({@code x28} on AArch64, {@code r15} on x86-64), so these are
  * accesses at fixed offsets from it. Registers are named canonically, as the
- * architecture's {@link instructive.parse.RegisterModel} names them.
+ * architecture's {@link instructive.disassemble.RegisterModel} names them.
  */
 public interface AllocationModel {
 

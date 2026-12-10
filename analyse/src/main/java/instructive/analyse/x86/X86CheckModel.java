@@ -1,9 +1,9 @@
 package instructive.analyse.x86;
 
 import instructive.analyse.CheckModel;
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -11,7 +11,7 @@ import java.util.OptionalInt;
 import java.util.Set;
 
 /**
- * {@link CheckModel} for x86-64, over {@link instructive.parse.x86.X86Disassembler}'s
+ * {@link CheckModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
  * Intel syntax. C2's checks and failure paths:
  * <pre>
  * test edx, edx                  // null check

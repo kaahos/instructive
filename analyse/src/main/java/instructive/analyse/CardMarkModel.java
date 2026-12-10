@@ -2,7 +2,7 @@ package instructive.analyse;
 
 import instructive.analyse.aarch64.Aarch64CardMarkModel;
 import instructive.analyse.x86.X86CardMarkModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -17,7 +17,7 @@ import java.util.OptionalLong;
  * {@code -XX:GCCardSizeInBytes}), adds the card table's base, and stores a zero byte there.
  * With {@code -XX:+UseCondCardMark} it first loads the card and skips the store if it is
  * already dirty. Registers are named canonically, as the architecture's
- * {@link instructive.parse.RegisterModel} names them.
+ * {@link instructive.disassemble.RegisterModel} names them.
  */
 public interface CardMarkModel {
 

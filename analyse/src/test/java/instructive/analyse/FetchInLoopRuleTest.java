@@ -6,8 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import instructive.analyse.MemoryOrderingModel.Ordering;
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;

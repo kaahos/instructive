@@ -1,14 +1,14 @@
 package instructive.analyse.x86;
 
 import instructive.analyse.MemoryOrderingModel;
-import instructive.parse.Instruction;
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * {@link MemoryOrderingModel} for x86-64, over {@link instructive.parse.x86.X86Disassembler}'s
+ * {@link MemoryOrderingModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
  * Intel syntax.
  *
  * <ul>

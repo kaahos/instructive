@@ -3,8 +3,8 @@ package instructive.analyse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64RegisterModel;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;

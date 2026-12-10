@@ -1,13 +1,13 @@
 package instructive.analyse.aarch64;
 
 import instructive.analyse.MemoryOrderingModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * {@link MemoryOrderingModel} for AArch64, over {@link instructive.parse.aarch64.Aarch64Disassembler}'s
+ * {@link MemoryOrderingModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
  * mnemonics.
  *
  * <ul>

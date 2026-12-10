@@ -77,10 +77,10 @@ public class Example {
 }
 ```
 
-Run with the agent jar (and the `parse` jar, which has the disassembler) on the class path:
+Run with the agent jar (and the `disassemble` jar, which has the disassembler) on the class path:
 
 ```
-java --enable-native-access=ALL-UNNAMED -javaagent:agent.jar -cp agent.jar:parse.jar:. Example
+java --enable-native-access=ALL-UNNAMED -javaagent:agent.jar -cp agent.jar:disassemble.jar:. Example
 ```
 
 The output, on an Apple Silicon Mac, abridged around the inner loop:
@@ -2464,7 +2464,7 @@ would, it doesn't require the slow instructions to have a share of the samples.
 `cli/build/instructive`) investigates a JVM that is already running, without restarting
 it, and is written to be driven by an agent as much as by a person. Attaching speaks
 HotSpot's attach protocol directly, so it needs only Python 3 and the agent jar, never a
-JVM of its own; analysing a recording needs a JVM (17+) and the `analyse`, `parse` and
+JVM of its own; analysing a recording needs a JVM (17+) and the `analyse`, `disassemble` and
 `recording` jars, and can happen anywhere.
 
 ```
@@ -2675,7 +2675,7 @@ schedule the caller chooses. `RecordingReader` and `RecordingWriter` are in the
   code cache, using layout information from HotSpot's VMStructs. It only does so
   after checking that the nmethod found there has exactly the profile's address, size
   and compile id.
-- **Disassembly:** the `parse` module has AArch64 and x86-64 decoders, written in Java,
+- **Disassembly:** the `disassemble` module has AArch64 and x86-64 decoders, written in Java,
   whose output matches `llvm-objdump` (Intel syntax on x86-64). The x86-64 one covers
   the general purpose, x87, SSE, AVX and AVX-512 instructions; its vector instruction
   table is generated from LLVM. `InstructionProfileFormatter` uses them to print the
@@ -2696,6 +2696,49 @@ Alpine (musl), on JDK 17, 21 and 25, on x86-64 and AArch64. It publishes a jar w
 Linux libraries for all four combinations of libc and architecture. macOS isn't
 published: build it locally.
 
+### Releasing
+
+The `agent`, `disassemble` and `analyse` jars are published to Maven Central as
+`io.github.richardstartin:instructive-<module>`. The agent jar bundles the `recording`
+module's classes, so `instructive-agent` needs only `instructive-disassemble` beside it;
+`instructive-recording` is published for `analyse`, which depends on it. The agent jar
+must embed the four Linux libraries, built on their own platforms, so a release is
+packaged from them:
+
+```
+OUT=native JDK=17 scripts/test-linux.sh all :agent:nativeLibs               # glibc, both architectures
+OUT=native JDK=17 DISTRO=alpine scripts/test-linux.sh all :agent:nativeLibs # musl
+./gradlew releaseDryRun -Pinstructive.version=1.0.0 \
+    -Pinstructive.buildNative=false -Pinstructive.nativeLibs=$PWD/native
+./gradlew release -Pinstructive.version=1.0.0 \
+    -Pinstructive.buildNative=false -Pinstructive.nativeLibs=$PWD/native
+```
+
+Both stage the modules into `build/release/staging`, check that each has its jar, sources,
+javadoc, POM, checksums and signatures and that the agent jar embeds exactly
+`linux-{x86_64,aarch64}` and `linux-musl-{x86_64,aarch64}`, and zip them into
+`build/release/instructive-<version>-bundle.zip`. Only `release` uploads the bundle to the
+Central Portal. It waits until the bundle is validated, and the deployment is then
+published from the Portal (`-Pinstructive.release.publishingType=AUTOMATIC` publishes it
+straight away). The dry run accepts a snapshot version and a missing signing key, with
+a warning. On a Mac, `-Pinstructive.release.nativePlatforms=macos-aarch64` lets it check a
+jar holding only the host's library.
+
+| Credential | Environment (or Gradle property) |
+|---|---|
+| Portal user token | `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` (`mavenCentralUsername`, `mavenCentralPassword`) |
+| Signing key, ASCII-armoured | `SIGNING_KEY`, `SIGNING_PASSWORD`, optionally `SIGNING_KEY_ID` (`signingKey`, `signingPassword`, `signingKeyId`) |
+
+CI runs the dry run on every build, from libraries its test matrix built (one per
+platform, from any of the three JDKs' jobs). To release, run the CI workflow by hand
+(Actions, CI, Run workflow) with a version and "publish" ticked: its `release` job
+uploads from the same libraries, with the secrets above set in a `maven-central`
+environment.
+
+Instead of an in-memory key, `-Pinstructive.signing.gpg=true` signs with the `gpg`
+command (`signing.gnupg.keyName`), and Gradle's `signing.keyId`/`signing.password`/
+`signing.secretKeyRingFile` properties work too.
+
 ## Status and limitations
 
 
@@ -2714,3 +2757,7 @@ published: build it locally.
   condition flags. Their x86-64 listings were recorded under Rosetta on an Apple M2
   (SSE4.2, no AVX), so the sample shares the thresholds were calibrated with are from
   emulated x86 there.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

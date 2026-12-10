@@ -2,7 +2,7 @@ package instructive.analyse;
 
 import instructive.analyse.aarch64.Aarch64InlineCacheModel;
 import instructive.analyse.x86.X86InlineCacheModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.Locale;
 import java.util.Optional;
 

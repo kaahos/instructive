@@ -8,9 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import instructive.analyse.InstructionCosts;
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.x86.X86Disassembler;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
+import instructive.disassemble.x86.X86Disassembler;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;

@@ -1,6 +1,6 @@
 package instructive.analyse.ilx;
 
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;

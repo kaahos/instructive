@@ -1,8 +1,8 @@
 package instructive.analyse.aarch64;
 
 import instructive.analyse.InductionModel;
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
@@ -10,7 +10,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@link InductionModel} for AArch64, over {@link instructive.parse.aarch64.Aarch64Disassembler}'s
+ * {@link InductionModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
  * text. A loop steps its index with {@code add w1, w1, #0x1}, or a pointer by an
  * element's size, and reaches elements through an extended or shifted index
  * ({@code add x10, x11, w13, sxtw #2}, {@code [x1, x2, lsl #2]}), an index scaled by an

@@ -465,7 +465,7 @@ Complexity:
 
 The builder turns each source into a pattern set `(mask, value, form)` over the key space (§3), together with per-(form, model, plane) cells. Each input's provenance is recorded in `PROV`.
 
-(amended) The files built now come from LLVM's scheduling models alone: `analyse/tools/costs/mca.py` runs `llvm-mca --instruction-tables=full` per LLVM CPU over every distinct instruction text of `parse`'s test vectors and `analyse`'s recorded listings, and `BuildTables.java` builds forms and rows from those by shape (§8.5). The A64 encodings come from `parse`'s `Aarch64Disassembler` rather than Arm's XML: the DAG is derived by enumeration (§8.6), so it agrees with the shape lookup on every word, needs no external data and no pattern sets. uops.info and XED tables remain the x86 sources for a future `TREE`; their licences haven't been checked.
+(amended) The files built now come from LLVM's scheduling models alone: `analyse/tools/costs/mca.py` runs `llvm-mca --instruction-tables=full` per LLVM CPU over every distinct instruction text of `disassemble`'s test vectors and `analyse`'s recorded listings, and `BuildTables.java` builds forms and rows from those by shape (§8.5). The A64 encodings come from `disassemble`'s `Aarch64Disassembler` rather than Arm's XML: the DAG is derived by enumeration (§8.6), so it agrees with the shape lookup on every word, needs no external data and no pattern sets. uops.info and XED tables remain the x86 sources for a future `TREE`; their licences haven't been checked.
 
 ### 8.5 Shape-keyed build (amended)
 
@@ -582,7 +582,7 @@ public final class LatencyIndex {
     public List<String> units(int model);
     public Map<String, Integer> cpus();                      // CPUN
 
-    public int form(Instruction instruction);                // from parse's decoding; UNKNOWN if undecoded
+    public int form(Instruction instruction);                // from disassemble's decoding; UNKNOWN if undecoded
     public int formA64(int word);                            // AArch64
     public int formX86(long low, long high, int length);     // x86-64: the instruction's bytes, little-endian
     public String formName(int form);
@@ -601,7 +601,7 @@ public final class LatencyIndex {
 }
 ```
 
-`LatencyIndexWriter` writes such files, given a `DecodeTree` (`tree`), for x86 the `MRMP` bitmap (`modRmPresence`) and the alternates (`alternates`). `form(Instruction)` takes the word or bytes from `Instruction.word()`/`encodingLow()`/`encodingHigh()`, which `parse`'s decoders fill in. `InstructionCosts` reads `aarch64.ilx` and `x86_64.ilx` from the classpath once and makes each row's `Cost` the first time a model needs it.
+`LatencyIndexWriter` writes such files, given a `DecodeTree` (`tree`), for x86 the `MRMP` bitmap (`modRmPresence`) and the alternates (`alternates`). `form(Instruction)` takes the word or bytes from `Instruction.word()`/`encodingLow()`/`encodingHigh()`, which `disassemble`'s decoders fill in. `InstructionCosts` reads `aarch64.ilx` and `x86_64.ilx` from the classpath once and makes each row's `Cost` the first time a model needs it.
 
 The draft's binding, for files with a DAG:
 

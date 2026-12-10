@@ -1,14 +1,14 @@
 package instructive.analyse.x86;
 
 import instructive.analyse.BranchModel;
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.List;
 import java.util.Set;
 
 /**
- * {@link BranchModel} for x86-64, over {@link instructive.parse.x86.X86Disassembler}'s
+ * {@link BranchModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
  * Intel syntax. Every {@code jcc} tests the flags, which compares, tests and most
  * arithmetic set; moves, {@code lea}, {@code cmov} and {@code setcc} leave them alone.
  * Loads are often folded into other instructions ({@code cmp ecx, dword ptr [...]},

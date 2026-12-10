@@ -3,7 +3,7 @@ package instructive.analyse.report;
 import instructive.analyse.ControlFlowGraph;
 import instructive.analyse.InstructionCosts;
 import instructive.analyse.IssueSchedule;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;

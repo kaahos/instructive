@@ -1,9 +1,9 @@
 package instructive.analyse.x86;
 
 import instructive.analyse.VectorisationModel;
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -12,7 +12,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@link VectorisationModel} for x86-64, over {@link instructive.parse.x86.X86Disassembler}'s
+ * {@link VectorisationModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
  * Intel syntax and {@link X86RegisterModel}'s register names.
  *
  * <p>Operations with an SSE or AVX equivalent: scalar floating-point arithmetic, fused

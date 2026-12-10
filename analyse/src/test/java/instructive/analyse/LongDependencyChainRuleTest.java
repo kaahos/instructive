@@ -6,10 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.aarch64.Aarch64RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
+import instructive.disassemble.aarch64.Aarch64RegisterModel;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;

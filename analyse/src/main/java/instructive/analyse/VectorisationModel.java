@@ -2,7 +2,7 @@ package instructive.analyse;
 
 import instructive.analyse.aarch64.Aarch64VectorisationModel;
 import instructive.analyse.x86.X86VectorisationModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -14,7 +14,7 @@ import java.util.Optional;
  * it, which move a value between registers, which compute with an operation that has a
  * vector equivalent, and which of those combine values associatively, as a reduction
  * does. Registers are named canonically, as the architecture's
- * {@link instructive.parse.RegisterModel} names them.
+ * {@link instructive.disassemble.RegisterModel} names them.
  */
 public interface VectorisationModel {
 

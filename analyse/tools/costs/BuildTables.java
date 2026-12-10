@@ -3,9 +3,9 @@ import instructive.analyse.InstructionShapes;
 import instructive.analyse.ilx.DecodeTree;
 import instructive.analyse.ilx.LatencyIndexWriter;
 import instructive.analyse.ilx.X86Key;
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.x86.X86Disassembler;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
+import instructive.disassemble.x86.X86Disassembler;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * instruction shapes (see {@code InstructionShapes}) found by a decode tree over the
  * instruction's encoding. Why a tree, and why these layouts: {@code analyse/FORM-LOOKUP.md}.
  *
- *     java -cp analyse/build/classes/java/main:parse/build/classes/java/main:parse/build/resources/main \
+ *     java -cp analyse/build/classes/java/main:disassemble/build/classes/java/main:disassemble/build/resources/main \
  *         BuildTables.java OUT_DIR MCA_OUTPUT...
  *
  * Each MCA_OUTPUT is named ARCH-CPU.tsv. Texts are grouped by generic shape, whose cost
@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * tables come out identical (LLVM gives several CPUs one model) share a model, named
  * after the first CPU given. LLVM_VERSION, if set, goes into the files' provenance.
  *
- * AArch64 (ILX.md §8.6): every one of the 2^32 words is decoded with parse's
+ * AArch64 (ILX.md §8.6): every one of the 2^32 words is decoded with disassemble's
  * Aarch64Disassembler, and its form is its specific shape's if that is a form, else its
  * generic shape's, else UNKNOWN (a word that doesn't decode is a don't-care). That takes
  * TREE_THREADS threads (default 4) about 25 minutes.

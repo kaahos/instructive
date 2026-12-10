@@ -3,7 +3,7 @@ package instructive.agenttest;
 import instructive.agent.InstructionProfileFormatter;
 import instructive.agent.Recorder;
 import instructive.agent.Sampler;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import instructive.recording.MethodRecord;
 import instructive.recording.RecordingReader;
 import instructive.recording.Window;

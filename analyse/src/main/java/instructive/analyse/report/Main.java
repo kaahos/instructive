@@ -3,7 +3,7 @@ package instructive.analyse.report;
 import instructive.analyse.ControlFlowGraph;
 import instructive.analyse.IssueSchedule;
 import instructive.analyse.Microarchitecture;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import instructive.recording.Environment;
 import instructive.recording.MethodRecord;
 import instructive.recording.Recording;
@@ -23,7 +23,7 @@ import java.util.TreeMap;
 
 /**
  * The analysis half of the command-line tool, run on a recording wherever there is a
- * JVM and the {@code analyse}, {@code parse} and {@code recording} jars:
+ * JVM and the {@code analyse}, {@code disassemble} and {@code recording} jars:
  *
  * <pre>
  * hotspots &lt;recording&gt; [--top N]

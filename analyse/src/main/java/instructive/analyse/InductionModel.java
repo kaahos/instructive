@@ -2,7 +2,7 @@ package instructive.analyse;
 
 import instructive.analyse.aarch64.Aarch64InductionModel;
 import instructive.analyse.x86.X86InductionModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -11,7 +11,7 @@ import java.util.Set;
  * The instructions of one architecture that step a loop's induction variables and use
  * them to reach the elements of arrays, as {@link NotUnrolledLoopRule} needs to know
  * them. Registers are named canonically, as the architecture's
- * {@link instructive.parse.RegisterModel} names them.
+ * {@link instructive.disassemble.RegisterModel} names them.
  */
 public interface InductionModel {
 

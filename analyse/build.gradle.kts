@@ -1,11 +1,14 @@
 plugins {
     `java-library`
+    id("instructive.publishing")
     id("me.champeau.jmh") version "0.7.3"
 }
 
+description = "Analysis of sampled JIT-compiled machine code: control flow, dependencies and rules that explain hot code."
+
 dependencies {
-    // Analysis works on decoded instructions, so parse's types are part of this API.
-    api(project(":parse"))
+    // Analysis works on decoded instructions, so disassemble's types are part of this API.
+    api(project(":disassemble"))
     // The report (instructive.analyse.report) reads recordings, and exposes them.
     api(project(":recording"))
 

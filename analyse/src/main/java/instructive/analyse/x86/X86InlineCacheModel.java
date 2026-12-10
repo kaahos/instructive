@@ -1,11 +1,11 @@
 package instructive.analyse.x86;
 
 import instructive.analyse.InlineCacheModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.regex.Pattern;
 
 /**
- * {@link InlineCacheModel} for x86-64, over {@link instructive.parse.x86.X86Disassembler}'s
+ * {@link InlineCacheModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
  * Intel syntax. HotSpot's inline cache register is {@code rax}, loaded with a 64-bit
  * immediate so it can be patched:
  * <pre>
