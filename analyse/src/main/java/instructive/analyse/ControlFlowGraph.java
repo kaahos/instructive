@@ -27,6 +27,13 @@ import java.util.Map;
  * <p>Blocks are numbered in address order. {@link #reversePostorder()} orders them so
  * that, apart from loop back-edges, control only flows forward. Loops are the natural
  * loops of back-edges: edges to a block that dominates the edge's source.
+ *
+ * <p>Blocks the entry can't reach are roots of their own, in address order, since code is
+ * entered from outside too: stubs, handlers, and an OSR compilation's body, whose code
+ * starts with a trap ({@code brk #0}) because nothing enters there ({@link #entry()} is
+ * the body's root). Dominance is within each root's tree, so loops are found in all of
+ * them; edges from a later tree into an earlier one are ignored, which leaves the entry's
+ * tree as if the others weren't there.
  */
 public final class ControlFlowGraph {
 
@@ -73,6 +80,8 @@ public final class ControlFlowGraph {
     private final int[] blockOf;
     private final int[] reversePostorder;
     private final int[] orderOf;
+    private final int[] rootOf;
+    private final int entry;
     private final List<Loop> loops;
     private final int[] innermostLoop;
 
@@ -80,11 +89,13 @@ public final class ControlFlowGraph {
         this.instructions = instructions;
         this.blocks = blocks;
         this.blockOf = blockOf;
-        this.reversePostorder = computeReversePostorder(blocks);
+        this.rootOf = new int[blocks.size()];
+        this.reversePostorder = computeReversePostorder(blocks, rootOf);
         this.orderOf = new int[blocks.size()];
         for (int i = 0; i < reversePostorder.length; i++) {
             orderOf[reversePostorder[i]] = i;
         }
+        this.entry = findEntry();
         this.loops = findLoops();
         this.innermostLoop = new int[blocks.size()];
         Arrays.fill(innermostLoop, -1);
@@ -182,8 +193,9 @@ public final class ControlFlowGraph {
         };
     }
 
-    // Depth-first from the entry; blocks it can't reach follow, as further roots.
-    private static int[] computeReversePostorder(List<BasicBlock> blocks) {
+    // Depth-first from the entry; blocks it can't reach follow, as further roots. Fills in
+    // each block's root.
+    private static int[] computeReversePostorder(List<BasicBlock> blocks, int[] rootOf) {
         int size = blocks.size();
         boolean[] visited = new boolean[size];
         List<Integer> postorder = new ArrayList<>(size);
@@ -194,6 +206,7 @@ public final class ControlFlowGraph {
             Deque<int[]> stack = new ArrayDeque<>();
             stack.push(new int[] {root, 0});
             visited[root] = true;
+            rootOf[root] = root;
             while (!stack.isEmpty()) {
                 int[] frame = stack.peek();
                 List<Integer> successors = blocks.get(frame[0]).successors();
@@ -201,6 +214,7 @@ public final class ControlFlowGraph {
                     int next = successors.get(frame[1]++);
                     if (!visited[next]) {
                         visited[next] = true;
+                        rootOf[next] = rootOf[frame[0]];
                         stack.push(new int[] {next, 0});
                     }
                 } else {
@@ -212,25 +226,47 @@ public final class ControlFlowGraph {
         return postorder.stream().mapToInt(Integer::intValue).toArray();
     }
 
-    // Dominators (Cooper, Harvey and Kennedy) over the blocks reachable from the entry.
+    // Block 0, unless it is a trap nothing reaches and that leads nowhere (an OSR
+    // compilation's brk #0): then the next root in address order.
+    private int findEntry() {
+        if (blocks.isEmpty()) {
+            return 0;
+        }
+        BasicBlock first = blocks.get(0);
+        boolean deadTrap = first.predecessors().isEmpty() && first.successors().isEmpty()
+                && instructions.subList(first.start(), first.end()).stream()
+                        .allMatch(instruction -> instruction.kind() == InstructionKind.EXCEPTION);
+        if (deadTrap) {
+            for (int block = 1; block < blocks.size(); block++) {
+                if (rootOf[block] == block) {
+                    return block;
+                }
+            }
+        }
+        return 0;
+    }
+
+    // Dominators (Cooper, Harvey and Kennedy) within each root's tree: a root dominates
+    // itself, and only predecessors in the block's own tree count.
     private int[] dominators() {
         int size = blocks.size();
         int[] dominator = new int[size];
         Arrays.fill(dominator, -1);
-        if (size == 0) {
-            return dominator;
+        for (int block = 0; block < size; block++) {
+            if (rootOf[block] == block) {
+                dominator[block] = block;
+            }
         }
-        dominator[0] = 0;
         boolean changed = true;
         while (changed) {
             changed = false;
             for (int block : reversePostorder) {
-                if (block == 0) {
+                if (rootOf[block] == block) {
                     continue;
                 }
                 int idom = -1;
                 for (int predecessor : blocks.get(block).predecessors()) {
-                    if (dominator[predecessor] >= 0) {
+                    if (dominator[predecessor] >= 0 && rootOf[predecessor] == rootOf[block]) {
                         idom = idom < 0 ? predecessor : intersect(dominator, predecessor, idom);
                     }
                 }
@@ -263,7 +299,7 @@ public final class ControlFlowGraph {
             if (block == a) {
                 return true;
             }
-            if (block == 0 || dominator[block] == block) {
+            if (dominator[block] == block) {
                 return false;
             }
         }
@@ -318,9 +354,21 @@ public final class ControlFlowGraph {
         return blockOf[index];
     }
 
-    /** The blocks in reverse postorder, the entry first. */
+    /**
+     * The blocks in reverse postorder. Each root's tree is in reverse postorder, the trees
+     * of later roots first, so the entry isn't first when the method has blocks it can't
+     * reach (stubs, padding): use {@link #entry()} for that.
+     */
     public int[] reversePostorder() {
         return reversePostorder.clone();
+    }
+
+    /**
+     * The block the method is entered at: block 0, or for an OSR compilation, whose code
+     * starts with a trap nothing reaches, the first block after it that is a root.
+     */
+    public int entry() {
+        return entry;
     }
 
     /** The position of {@code block} in {@link #reversePostorder()}. */
