@@ -2696,6 +2696,43 @@ Alpine (musl), on JDK 17, 21 and 25, on x86-64 and AArch64. It publishes a jar w
 Linux libraries for all four combinations of libc and architecture. macOS isn't
 published: build it locally.
 
+### Releasing
+
+The `agent`, `disassemble` and `analyse` jars are published to Maven Central as
+`io.github.richardstartin:instructive-<module>`. The agent jar bundles the `recording`
+module's classes, so `instructive-agent` needs only `instructive-disassemble` beside it;
+`instructive-recording` is published for `analyse`, which depends on it. The agent jar
+must embed the four Linux libraries, built on their own platforms, so a release is
+packaged from them:
+
+```
+OUT=native JDK=17 scripts/test-linux.sh all :agent:nativeLibs               # glibc, both architectures
+OUT=native JDK=17 DISTRO=alpine scripts/test-linux.sh all :agent:nativeLibs # musl
+./gradlew releaseDryRun -Pinstructive.version=1.0.0 \
+    -Pinstructive.buildNative=false -Pinstructive.nativeLibs=$PWD/native
+./gradlew release -Pinstructive.version=1.0.0 \
+    -Pinstructive.buildNative=false -Pinstructive.nativeLibs=$PWD/native
+```
+
+Both stage the modules into `build/release/staging`, check that each has its jar, sources,
+javadoc, POM, checksums and signatures and that the agent jar embeds exactly
+`linux-{x86_64,aarch64}` and `linux-musl-{x86_64,aarch64}`, and zip them into
+`build/release/instructive-<version>-bundle.zip`. Only `release` uploads the bundle to the
+Central Portal. It waits until the bundle is validated, and the deployment is then
+published from the Portal (`-Pinstructive.release.publishingType=AUTOMATIC` publishes it
+straight away). The dry run accepts a snapshot version and a missing signing key, with
+a warning. On a Mac, `-Pinstructive.release.nativePlatforms=macos-aarch64` lets it check a
+jar holding only the host's library.
+
+| Credential | Environment (or Gradle property) |
+|---|---|
+| Portal user token | `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` (`mavenCentralUsername`, `mavenCentralPassword`) |
+| Signing key, ASCII-armoured | `SIGNING_KEY`, `SIGNING_PASSWORD`, optionally `SIGNING_KEY_ID` (`signingKey`, `signingPassword`, `signingKeyId`) |
+
+Instead of an in-memory key, `-Pinstructive.signing.gpg=true` signs with the `gpg`
+command (`signing.gnupg.keyName`), and Gradle's `signing.keyId`/`signing.password`/
+`signing.secretKeyRingFile` properties work too.
+
 ## Status and limitations
 
 

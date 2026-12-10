@@ -4,7 +4,10 @@
 plugins {
     `cpp-library`
     `java-base`
+    id("instructive.publishing")
 }
+
+description = "A JVM agent sampling program counters in JIT-compiled code, with native libraries for Linux on x86-64 and AArch64 (glibc and musl)."
 
 // JNI and JVMTI headers come from the JDK running Gradle.
 val javaHome: String = System.getProperty("java.home")
@@ -207,4 +210,43 @@ dependencies {
 
 artifacts {
     add(agentJar.name, jvmJar)
+}
+
+// Published as a library: the agent jar (with whatever native libraries it was built
+// with; a release checks it has them all), its sources and javadoc, and a POM naming the
+// disassemble module, which the agent jar doesn't bundle (recording is inside it).
+val jvmSourcesJar = tasks.register<Jar>("jvmSourcesJar") {
+    archiveBaseName = "agent"
+    archiveClassifier = "sources"
+    from(jvm.allSource)
+}
+
+val jvmJavadoc = tasks.register<Javadoc>("jvmJavadoc") {
+    source = jvm.allJava
+    classpath = jvm.compileClasspath
+    destinationDir = layout.buildDirectory.dir("docs/jvmJavadoc").get().asFile
+}
+
+val jvmJavadocJar = tasks.register<Jar>("jvmJavadocJar") {
+    archiveBaseName = "agent"
+    archiveClassifier = "javadoc"
+    from(jvmJavadoc)
+}
+
+publishing {
+    publications {
+        create<MavenPublication>("maven") {
+            artifact(jvmJar)
+            artifact(jvmSourcesJar)
+            artifact(jvmJavadocJar)
+            val disassemble = project(":disassemble")
+            pom.withXml {
+                val dependency = asNode().appendNode("dependencies").appendNode("dependency")
+                dependency.appendNode("groupId", disassemble.group.toString())
+                dependency.appendNode("artifactId", instructive.release.Release.artifactId(disassemble.name))
+                dependency.appendNode("version", disassemble.version.toString())
+                dependency.appendNode("scope", "compile")
+            }
+        }
+    }
 }
