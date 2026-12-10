@@ -71,6 +71,8 @@ tasks.withType<Test>().configureEach {
             // loop is profiled as a method of its own.
             "-XX:CompileCommand=dontinline,instructive.agenttest.NotUnrolledLoopTest::*",
             "-XX:CompileCommand=dontinline,instructive.agenttest.PointerChasingTest::sum*",
+            // HottestMethodsTest's mixed work as four compiled methods, whatever C2 inlines.
+            "-XX:CompileCommand=dontinline,instructive.agenttest.HottestMethodsTest::work*",
             "-XX:CompileCommand=dontinline,instructive.agenttest.FailedCheckTest::sum*",
             "-XX:CompileCommand=dontinline,instructive.agenttest.UnpredictableBranchTest::dispatchRandom",
             "-XX:CompileCommand=dontinline,instructive.agenttest.UnpredictableBranchTest::chainRandom",

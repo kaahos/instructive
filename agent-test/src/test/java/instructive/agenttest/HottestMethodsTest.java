@@ -37,17 +37,22 @@ class HottestMethodsTest {
     @Test
     void matchesAFullSortForEveryK() {
         Sampler.resetCounts();
-        sample(HottestMethodsTest::mixedWork);
-        // Stopped, so totals don't change between passes.
+        // A few sampled methods are enough to exercise every k from none to more than there
+        // are. The work methods are kept out of line (dontinline in the build), so each is
+        // an nmethod of its own; on a slow runner a round may still leave fewer than three
+        // with samples (2 once in CI), so sample more rounds, counts accumulating.
         List<Long> expected = new ArrayList<>();
-        Sampler.forEachMethod(profile -> {
-            if (profile.total() > 0) {
-                expected.add(profile.total());
-            }
-        });
+        for (int round = 0; round < 5 && expected.size() < 3; round++) {
+            sample(HottestMethodsTest::mixedWork);
+            // Stopped, so totals don't change between passes.
+            expected.clear();
+            Sampler.forEachMethod(profile -> {
+                if (profile.total() > 0) {
+                    expected.add(profile.total());
+                }
+            });
+        }
         expected.sort(Comparator.reverseOrder());
-        // How many nmethods get samples depends on inlining; a few are enough to exercise
-        // every k from none to more than there are.
         assertTrue(expected.size() >= 3, () -> "only " + expected.size() + " sampled methods");
         for (int k = 0; k <= expected.size() + 1; k++) {
             List<InstructionProfile> hottest = hottest(k);
@@ -118,25 +123,49 @@ class HottestMethodsTest {
         }
     }
 
-    // Spreads samples over many methods: arithmetic, sorting, hashing and strings.
+    // Spreads samples over many methods: arithmetic, sorting, hashing and strings, each in
+    // a method C2 doesn't inline into the loop (dontinline in the build).
     private static void mixedWork() {
         Random random = new Random(42);
         long deadline = System.nanoTime() + 800_000_000L;
         long sink = 0;
         while (System.nanoTime() < deadline) {
             sink += CodeCacheTest.compiledLoop(2);
-            int[] values = random.ints(5_000).toArray();
-            Arrays.sort(values);
-            sink += values[0];
-            Map<String, Integer> map = new HashMap<>();
-            for (int i = 0; i < 2_000; i++) {
-                map.merge("key" + (i % 300), i, Integer::sum);
-            }
+            sink += workSort(random);
+            Map<String, Integer> map = workMap();
             sink += map.size();
-            sink += String.join(",", map.keySet()).hashCode();
+            sink += workJoin(map);
+            sink += workArithmetic(sink);
         }
         if (sink == 42) {
             System.out.println(sink);
         }
+    }
+
+    private static long workSort(Random random) {
+        int[] values = random.ints(5_000).toArray();
+        Arrays.sort(values);
+        return values[0];
+    }
+
+    private static Map<String, Integer> workMap() {
+        Map<String, Integer> map = new HashMap<>();
+        for (int i = 0; i < 2_000; i++) {
+            map.merge("key" + (i % 300), i, Integer::sum);
+        }
+        return map;
+    }
+
+    private static long workJoin(Map<String, Integer> map) {
+        return String.join(",", map.keySet()).hashCode();
+    }
+
+    private static long workArithmetic(long seed) {
+        long x = seed | 1;
+        for (int i = 0; i < 20_000; i++) {
+            x = x * 6364136223846793005L + 1442695040888963407L;
+            x ^= x >>> 29;
+        }
+        return x;
     }
 }
