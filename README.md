@@ -1804,7 +1804,9 @@ Each such instruction belongs to the smallest loop containing it, skipping the r
 of a load/store-exclusive pair. A loop is reported if it has at least 10% of the method's
 samples (or always, without samples). The finding lists the accesses with their kind and
 samples, counting the instruction after each one too, since that's where a stalled
-access's samples land. For the AArch64 profile above:
+access's samples land, or after an atomic update, whose result the next instructions
+wait for, the three after it in its block (on a GitHub Actions arm64 runner a `casal`'s
+samples land two instructions later, on the `cset` after its `cmp`). For the AArch64 profile above:
 
 ```java
 List<Instruction> code = new Aarch64Disassembler().decodeAll(profile.machineCode().orElseThrow(), profile.address());
@@ -1820,7 +1822,7 @@ loop.accessSamples();                         // 72, on the ldaddal and the inst
 
 Findings are ranked by `accessSamples`. Uncontended, acquire loads and release stores
 have few of their loop's samples (`AtomicInteger.get()`: 45 of 97; `AtomicBoolean.set`:
-21 of 95) and atomic updates most of them (`AtomicLong.incrementAndGet()`: 95 of 99),
+21 of 95) and atomic updates most of them (`AtomicLong.incrementAndGet()`: 99 of 99),
 so a loop with an atomic update ranks above one that only reads a volatile field. An
 atomic updated once after the loop isn't reported.
 

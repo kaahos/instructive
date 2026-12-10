@@ -25,23 +25,26 @@ class FetchInLoopRuleTest {
     static Stream<Arguments> reported() {
         // listing, the loop header, the accesses' orderings in address order (Acquire,
         // Release, Update, Fence), samples in the loop, on the accesses and the
-        // instructions after them
+        // instructions after them (three after an update, one after anything else)
         return Stream.of(
                 // s += a.addAndGet(d[i]): ldaddal and lock xadd, one per unrolled copy
                 arguments(Architecture.AARCH64, "atomic-long-add-and-get.tsv", 0x90, "UUUU", 82, 72),
-                arguments(Architecture.X86, "atomic-long-add-and-get.tsv", 0x90, "UUUU", 99, 78),
+                arguments(Architecture.X86, "atomic-long-add-and-get.tsv", 0x90, "UUUU", 99, 93),
                 // a.incrementAndGet(), the result unused: ldaddal into xzr, lock add
-                arguments(Architecture.AARCH64, "atomic-long-increment.tsv", 0x80, "UUUU", 99, 95),
+                arguments(Architecture.AARCH64, "atomic-long-increment.tsv", 0x80, "UUUU", 99, 99),
                 arguments(Architecture.X86, "atomic-long-increment.tsv", 0x71, "UUUU", 98, 98),
                 // s += a.getAndAdd(d[i]) on an AtomicInteger
                 arguments(Architecture.AARCH64, "atomic-integer-get-and-add.tsv", 0x90, "UUUU", 98, 80),
-                arguments(Architecture.X86, "atomic-integer-get-and-add.tsv", 0x80, "UUUU", 99, 88),
+                arguments(Architecture.X86, "atomic-integer-get-and-add.tsv", 0x80, "UUUU", 99, 93),
                 // a.compareAndSet(i - 1, i): casal and lock cmpxchg
                 arguments(Architecture.AARCH64, "atomic-integer-cas.tsv", 0xa0, "UUUU", 99, 80),
                 arguments(Architecture.X86, "atomic-integer-cas.tsv", 0x90, "UUUU", 97, 65),
                 // b.compareAndSet(...) on an AtomicBoolean
                 arguments(Architecture.AARCH64, "atomic-boolean-cas.tsv", 0x84, "UUUU", 98, 97),
                 arguments(Architecture.X86, "atomic-boolean-cas.tsv", 0x83, "UUUU", 98, 23),
+                // The same, unrolled 16 times, on a GitHub Actions arm64 runner: samples two
+                // after each casal (on the cset after the cmp), none on the casal or the cmp
+                arguments(Architecture.AARCH64, "atomic-boolean-cas-ci.tsv", 0xb4, "U".repeat(16), 98, 79),
                 // s += a.get() ^ d[i]: an ldar per element, unrolled 16 times. x86's
                 // volatile loads are plain movs.
                 arguments(Architecture.AARCH64, "atomic-integer-get.tsv", 0x90, "A".repeat(16), 97, 45),
@@ -57,7 +60,7 @@ class FetchInLoopRuleTest {
                 // Without LSE, each update is an ldaxr/stlxr retry loop of its own: the
                 // accesses belong to the program's loop around them.
                 arguments(Architecture.AARCH64, "atomic-long-add-and-get-no-lse.tsv", 0xa0, "UUUUUUUU", 88, 40),
-                arguments(Architecture.AARCH64, "atomic-integer-cas-no-lse.tsv", 0xb0, "UUUUUUUU", 90, 28));
+                arguments(Architecture.AARCH64, "atomic-integer-cas-no-lse.tsv", 0xb0, "UUUUUUUU", 90, 32));
     }
 
     @ParameterizedTest(name = "{0} {1}")

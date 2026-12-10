@@ -16,9 +16,10 @@ import java.util.List;
  * @param instructions   the loop's instructions, in address order
  * @param samples        the samples taken on them
  * @param accesses       the atomic and ordered accesses in the loop, in address order
- * @param accessSamples  the samples on the accesses and on the instructions just after
- *                       them, each counted once: a stalled instruction's samples often
- *                       land on the next one
+ * @param accessSamples  the samples on the accesses and on the instructions after each in
+ *                       its block where a stalled access's samples land (one, or {@link
+ *                       FetchInLoopRule#UPDATE_LANDING_INSTRUCTIONS} after an atomic
+ *                       update), each counted once
  */
 public record FetchInLoop(
         long header, List<Instruction> instructions, long samples, List<Access> accesses, long accessSamples) {
@@ -28,7 +29,7 @@ public record FetchInLoop(
      *
      * @param instruction the instruction
      * @param ordering    what it does to memory ordering
-     * @param samples     the samples on it and on the instruction after it
+     * @param samples     the samples on it and on the few instructions after it in its block
      */
     public record Access(Instruction instruction, Ordering ordering, long samples) {}
 
