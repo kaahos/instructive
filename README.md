@@ -2822,9 +2822,15 @@ jar holding only the host's library.
 
 CI runs the dry run on every build, from libraries its test matrix built (one per
 platform, from any of the three JDKs' jobs). To release, run the CI workflow by hand
-(Actions, CI, Run workflow) with a version and "publish" ticked: its `release` job
-uploads from the same libraries, with the secrets above set in a `maven-central`
-environment. It also creates a draft GitHub release, `v<version>`, holding the
+(Actions, CI, Run workflow) with a version and "publish" ticked, with the secrets above
+set in a `maven-central` environment. A `release-preflight` job starts at once and runs
+`scripts/release-preflight.sh`, which checks, before anything is built: that the version
+isn't a snapshot and its tag `v<version>` is free (or already on the commit, for a re-run);
+that the signing key unlocks, signs, hasn't expired and has its public key on
+keyserver.ubuntu.com or keys.openpgp.org, where Maven Central looks for it; and that the
+Portal accepts the token and the version isn't published yet. It lists every problem it
+finds, and runs locally with the same variables. After the tests, the `release` job checks
+again, tags the commit `v<version>`, and uploads from the same libraries. It also creates a draft GitHub release, `v<version>`, holding the
 command-line tool as `instructive-<version>.tar.gz` (the `instructive` script and all four
 jars, as `./gradlew :cli:distTar` packs them) with its SHA-256, for analysis without
 Maven: publish the draft once the Maven Central deployment is published.

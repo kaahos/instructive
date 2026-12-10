@@ -24,6 +24,26 @@ permissions:
   contents: read
 
 jobs:
+  # Before anything is built, when releasing: checks the version and its tag, the signing
+  # key (unlocks, signs, public key on a keyserver) and the Maven Central token, with
+  # scripts/release-preflight.sh, so a bad secret fails now instead of after the matrix.
+  release-preflight:
+    name: release preflight
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-24.04
+    environment: maven-central
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the release can be made
+        env:
+          VERSION: ${{ inputs.version }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+        run: scripts/release-preflight.sh
+
   # The disassembler and analysis are plain Java: one quick job, and a gate for the
   # expensive matrix.
   disassemble-and-analyse:
@@ -166,17 +186,19 @@ jobs:
   # Its secrets live in the maven-central environment (which can require approval):
   # MAVEN_CENTRAL_USERNAME and MAVEN_CENTRAL_PASSWORD (a Central Portal user token),
   # SIGNING_KEY (ASCII-armoured private key) and SIGNING_PASSWORD. The deployment is
-  # left validated, to be published from the Portal. The command-line tool's tarball,
-  # as the package job built it, goes to a draft GitHub release v<version>, for ad hoc
-  # analysis without Maven: unpack it and run bin/instructive.
+  # left validated, to be published from the Portal. The checks of release-preflight are
+  # repeated just before the commit is tagged v<version> (kept if it's already there, as
+  # on a re-run) and the release is uploaded. The command-line tool's tarball, as the
+  # package job built it, goes to a draft GitHub release of that tag, for ad hoc analysis
+  # without Maven: unpack it and run bin/instructive.
   release:
     name: release to Maven Central
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: package
+    needs: [release-preflight, package]
     runs-on: ubuntu-24.04
     environment: maven-central
     permissions:
-      contents: write # the GitHub release
+      contents: write # the tag and the GitHub release
     env:
       VERSION: ${{ inputs.version }}
     steps:
@@ -190,14 +212,35 @@ jobs:
         with:
           name: release-native-libs
           path: native
+      - name: Check the release can be made
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+        run: scripts/release-preflight.sh
+      # An annotated tag of the commit released, pushed before the upload; the preflight
+      # has checked it is either absent or already on this commit.
+      - name: Tag v${{ inputs.version }}
+        run: |
+          tag="v$VERSION"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "$tag is already on $GITHUB_SHA"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" -m "instructive $VERSION" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
       - name: Release
         env:
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
         run: |
-          if [ -z "$VERSION" ]; then echo "::error::a release needs a version"; exit 1; fi
           ./gradlew release -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native" "-Pinstructive.version=$VERSION"
       - uses: actions/download-artifact@v8
         with:
