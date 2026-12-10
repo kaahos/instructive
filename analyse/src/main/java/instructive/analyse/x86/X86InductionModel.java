@@ -1,16 +1,16 @@
 package instructive.analyse.x86;
 
 import instructive.analyse.InductionModel;
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
 /**
- * {@link InductionModel} for x86-64, over {@link instructive.parse.x86.X86Disassembler}'s
+ * {@link InductionModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
  * Intel syntax. A loop steps its index with {@code inc ecx} or {@code add ecx, 0x10}
  * ({@code lea ecx, [rcx + 0x10]} too), and reaches elements through the index of a
  * memory operand ({@code add eax, dword ptr [rsi + 4*rcx + 0x10]}, loads often folded

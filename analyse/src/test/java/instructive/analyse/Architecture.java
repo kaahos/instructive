@@ -16,12 +16,12 @@ import instructive.analyse.x86.X86InductionModel;
 import instructive.analyse.x86.X86InlineCacheModel;
 import instructive.analyse.x86.X86MemoryOrderingModel;
 import instructive.analyse.x86.X86VectorisationModel;
-import instructive.parse.Disassembler;
-import instructive.parse.RegisterModel;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.aarch64.Aarch64RegisterModel;
-import instructive.parse.x86.X86Disassembler;
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.Disassembler;
+import instructive.disassemble.RegisterModel;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
+import instructive.disassemble.aarch64.Aarch64RegisterModel;
+import instructive.disassemble.x86.X86Disassembler;
+import instructive.disassemble.x86.X86RegisterModel;
 
 /** An architecture's decoder and models, and where its listings are, for rules tested on both. */
 enum Architecture {

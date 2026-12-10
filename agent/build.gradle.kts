@@ -195,13 +195,13 @@ val agentJar = configurations.create("agentJar") {
     isCanBeResolved = false
 }
 
-// The Java side uses the parse module's disassembler (InstructionProfileFormatter) and
-// the recording module's writer (Recorder). Declaring parse on agentJar too passes it on
+// The Java side uses the disassemble module's disassembler (InstructionProfileFormatter) and
+// the recording module's writer (Recorder). Declaring disassemble on agentJar too passes it on
 // to projects that consume the agent jar; recording's classes are in the jar itself.
 dependencies {
-    "jvmImplementation"(project(":parse"))
+    "jvmImplementation"(project(":disassemble"))
     "jvmImplementation"(project(":recording"))
-    agentJar(project(":parse"))
+    agentJar(project(":disassemble"))
     bundled(project(":recording"))
 }
 

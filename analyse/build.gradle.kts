@@ -4,8 +4,8 @@ plugins {
 }
 
 dependencies {
-    // Analysis works on decoded instructions, so parse's types are part of this API.
-    api(project(":parse"))
+    // Analysis works on decoded instructions, so disassemble's types are part of this API.
+    api(project(":disassemble"))
     // The report (instructive.analyse.report) reads recordings, and exposes them.
     api(project(":recording"))
 

@@ -12,7 +12,7 @@ directly (no JVM is started for them), and need only Python 3 and the agent jar:
   attach PID                   load the agent without sampling
 
 Analysis commands read a recording anywhere there is a JVM (17+) and the analyse,
-parse and recording jars:
+disassemble and recording jars:
 
   hotspots FILE [--top 5]      the hottest compiled methods, and the rules each triggers
   profile FILE RANK|NAME       one method's sampled instructions (--range, --all, --bytes)
@@ -450,7 +450,7 @@ def do_jvms(args):
 
 def do_analyse(args, extra):
     java = os.path.join(os.environ["JAVA_HOME"], "bin", "java") if os.environ.get("JAVA_HOME") else "java"
-    classpath = os.pathsep.join(os.path.join(LIB, jar) for jar in ("analyse.jar", "parse.jar", "recording.jar"))
+    classpath = os.pathsep.join(os.path.join(LIB, jar) for jar in ("analyse.jar", "disassemble.jar", "recording.jar"))
     command_line = [java, "-cp", classpath, "instructive.analyse.report.Main", args.command] + extra
     try:
         return subprocess.call(command_line)

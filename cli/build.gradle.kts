@@ -23,7 +23,7 @@ val analysis = configurations.create("analysis") {
 dependencies {
     agent(project(path = ":agent", configuration = "agentJar"))
     analysis(project(":analyse"))
-    analysis(project(":parse"))
+    analysis(project(":disassemble"))
     analysis(project(":recording"))
 }
 
@@ -40,7 +40,7 @@ val dist = tasks.register<Sync>("dist") {
     }
     from(analysis) {
         into("lib")
-        rename("(analyse|parse|recording)-.*\\.jar", "$1.jar")
+        rename("(analyse|disassemble|recording)-.*\\.jar", "$1.jar")
     }
 }
 

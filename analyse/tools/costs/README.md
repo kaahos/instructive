@@ -10,7 +10,7 @@ WORK=dir analyse/tools/costs/build.sh    # only the tables, from llvm-mca output
 ```
 
 - **`mca.py ARCH CPU OUT INPUT...`** feeds every distinct instruction text of the inputs
-  (`parse`'s LLVM test vectors and `analyse`'s recorded listings) to `llvm-mca
+  (`disassemble`'s LLVM test vectors and `analyse`'s recorded listings) to `llvm-mca
   --instruction-tables=full --json`, 1000 at a time, and writes one line per text it could
   schedule. Each text is followed by a numbered marker instruction, because `llvm-mca`
   skips lines it can't schedule without saying which.

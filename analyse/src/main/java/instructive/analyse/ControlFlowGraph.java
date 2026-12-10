@@ -1,7 +1,7 @@
 package instructive.analyse;
 
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;

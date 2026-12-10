@@ -13,4 +13,4 @@ MCA=${MCA:-/opt/homebrew/opt/llvm/bin/llvm-mca}
 LLVM_VERSION=$("$MCA" --version | sed -n 's/.*LLVM version \([^ ]*\).*/\1/p' | head -1)
 export LLVM_VERSION
 # shellcheck disable=SC2086
-java -Xmx2g -cp analyse/build/classes/java/main:parse/build/classes/java/main:parse/build/resources/main analyse/tools/costs/BuildTables.java "$OUT" $inputs
+java -Xmx2g -cp analyse/build/classes/java/main:disassemble/build/classes/java/main:disassemble/build/resources/main analyse/tools/costs/BuildTables.java "$OUT" $inputs

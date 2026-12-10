@@ -1,9 +1,9 @@
 package instructive.analyse;
 
 import instructive.analyse.ilx.LatencyIndex;
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.x86.X86Disassembler;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
+import instructive.disassemble.x86.X86Disassembler;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;

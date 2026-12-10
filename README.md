@@ -77,10 +77,10 @@ public class Example {
 }
 ```
 
-Run with the agent jar (and the `parse` jar, which has the disassembler) on the class path:
+Run with the agent jar (and the `disassemble` jar, which has the disassembler) on the class path:
 
 ```
-java --enable-native-access=ALL-UNNAMED -javaagent:agent.jar -cp agent.jar:parse.jar:. Example
+java --enable-native-access=ALL-UNNAMED -javaagent:agent.jar -cp agent.jar:disassemble.jar:. Example
 ```
 
 The output, on an Apple Silicon Mac, abridged around the inner loop:
@@ -2464,7 +2464,7 @@ would, it doesn't require the slow instructions to have a share of the samples.
 `cli/build/instructive`) investigates a JVM that is already running, without restarting
 it, and is written to be driven by an agent as much as by a person. Attaching speaks
 HotSpot's attach protocol directly, so it needs only Python 3 and the agent jar, never a
-JVM of its own; analysing a recording needs a JVM (17+) and the `analyse`, `parse` and
+JVM of its own; analysing a recording needs a JVM (17+) and the `analyse`, `disassemble` and
 `recording` jars, and can happen anywhere.
 
 ```
@@ -2675,7 +2675,7 @@ schedule the caller chooses. `RecordingReader` and `RecordingWriter` are in the
   code cache, using layout information from HotSpot's VMStructs. It only does so
   after checking that the nmethod found there has exactly the profile's address, size
   and compile id.
-- **Disassembly:** the `parse` module has AArch64 and x86-64 decoders, written in Java,
+- **Disassembly:** the `disassemble` module has AArch64 and x86-64 decoders, written in Java,
   whose output matches `llvm-objdump` (Intel syntax on x86-64). The x86-64 one covers
   the general purpose, x87, SSE, AVX and AVX-512 instructions; its vector instruction
   table is generated from LLVM. `InstructionProfileFormatter` uses them to print the

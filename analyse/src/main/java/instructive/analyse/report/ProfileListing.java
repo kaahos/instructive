@@ -2,8 +2,8 @@ package instructive.analyse.report;
 
 import instructive.analyse.InstructionCosts;
 import instructive.analyse.Microarchitecture;
-import instructive.parse.Disassembler;
-import instructive.parse.Instruction;
+import instructive.disassemble.Disassembler;
+import instructive.disassemble.Instruction;
 import instructive.recording.MethodRecord;
 import java.io.PrintStream;
 import java.util.ArrayList;

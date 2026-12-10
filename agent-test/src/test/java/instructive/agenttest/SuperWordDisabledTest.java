@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import instructive.agent.InstructionProfile;
 import instructive.agent.Sampler;
 import instructive.analyse.MissedVectorisation;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;

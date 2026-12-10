@@ -2,7 +2,7 @@ package instructive.analyse;
 
 import instructive.analyse.aarch64.Aarch64CheckModel;
 import instructive.analyse.x86.X86CheckModel;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -13,7 +13,7 @@ import java.util.Set;
  * The instructions of one architecture that make up C2's explicit null and range checks
  * and the failure paths they branch to, as {@link FailedCheckRule} needs to know them.
  * Registers are named canonically, as the architecture's
- * {@link instructive.parse.RegisterModel} names them.
+ * {@link instructive.disassemble.RegisterModel} names them.
  */
 public interface CheckModel {
 

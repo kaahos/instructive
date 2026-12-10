@@ -1,8 +1,8 @@
 package instructive.analyse.aarch64;
 
 import instructive.analyse.VectorisationModel;
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -11,8 +11,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@link VectorisationModel} for AArch64, over {@link instructive.parse.aarch64.Aarch64Disassembler}'s
- * text and {@link instructive.parse.aarch64.Aarch64RegisterModel}'s register names.
+ * {@link VectorisationModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
+ * text and {@link instructive.disassemble.aarch64.Aarch64RegisterModel}'s register names.
  *
  * <p>Operations with an Advanced SIMD equivalent: floating-point arithmetic and
  * conversions, and integer add, subtract, logic, shifts and extensions on any width.

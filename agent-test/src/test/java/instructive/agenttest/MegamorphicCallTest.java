@@ -11,7 +11,7 @@ import instructive.agent.Sampler;
 import instructive.analyse.InlineCacheModel;
 import instructive.analyse.MegamorphicCall;
 import instructive.analyse.MegamorphicCallRule;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;

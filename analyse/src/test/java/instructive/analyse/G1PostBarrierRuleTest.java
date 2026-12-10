@@ -8,7 +8,7 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import instructive.analyse.CardMarkModel.Fence;
 import instructive.analyse.CardMarkModel.RegionShift;
 import instructive.analyse.CardMarkModel.Xor;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -204,7 +204,7 @@ class G1PostBarrierRuleTest {
     }
 
     private static Instruction aarch64(String word, String text) {
-        Instruction instruction = new instructive.parse.aarch64.Aarch64Disassembler().decode(Integer.parseUnsignedInt(word, 16), 0);
+        Instruction instruction = new instructive.disassemble.aarch64.Aarch64Disassembler().decode(Integer.parseUnsignedInt(word, 16), 0);
         assertEquals(text, instruction.text());
         return instruction;
     }

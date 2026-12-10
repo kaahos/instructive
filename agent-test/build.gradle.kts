@@ -12,7 +12,7 @@ val agentJar = configurations.create("agentJar") {
 dependencies {
     agentJar(project(path = ":agent", configuration = "agentJar"))
     testImplementation(project(path = ":agent", configuration = "agentJar"))
-    testImplementation(project(":parse"))
+    testImplementation(project(":disassemble"))
     testImplementation(project(":analyse"))
 
     testImplementation(platform("org.junit:junit-bom:5.14.4"))

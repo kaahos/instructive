@@ -1,8 +1,8 @@
 package instructive.analyse.x86;
 
 import instructive.analyse.CardMarkModel;
-import instructive.parse.Instruction;
-import instructive.parse.x86.X86RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -11,7 +11,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@link CardMarkModel} for x86-64, over {@link instructive.parse.x86.X86Disassembler}'s
+ * {@link CardMarkModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
  * Intel syntax. C2's card mark is:
  * <pre>
  * lea r8, [rsi + 4*r8 + 0x10]

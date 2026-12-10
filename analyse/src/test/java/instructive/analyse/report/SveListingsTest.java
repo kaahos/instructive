@@ -2,8 +2,8 @@ package instructive.analyse.report;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
 import instructive.recording.MethodRecord;
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,7 +23,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 /**
  * Every rule on the same kernels compiled by C2 with and without SVE (JDK 25 under
  * qemu-user with 256-bit SVE2, -XX:UseSVE=2 and -XX:UseSVE=0; recorded by
- * parse/tools/aarch64/RuleKernels.java). Vectorised with SVE, a loop must give the same
+ * disassemble/tools/aarch64/RuleKernels.java). Vectorised with SVE, a loop must give the same
  * findings as vectorised with Advanced SIMD, and a loop left scalar the same as before.
  * The samples come from emulation, so they show where code runs, not what it costs.
  */

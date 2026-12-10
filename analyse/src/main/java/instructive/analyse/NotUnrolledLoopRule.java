@@ -1,9 +1,9 @@
 package instructive.analyse;
 
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
-import instructive.parse.RegisterModel;
-import instructive.parse.RegisterUsage;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
+import instructive.disassemble.RegisterModel;
+import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;

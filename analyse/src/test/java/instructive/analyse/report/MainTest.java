@@ -4,8 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import instructive.parse.Disassembler;
-import instructive.parse.Instruction;
+import instructive.disassemble.Disassembler;
+import instructive.disassemble.Instruction;
 import instructive.recording.Environment;
 import instructive.recording.MethodRecord;
 import instructive.recording.Recording;

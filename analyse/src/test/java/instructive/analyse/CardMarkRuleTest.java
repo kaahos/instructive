@@ -9,7 +9,7 @@ import instructive.analyse.CardMarkModel.CardCheck;
 import instructive.analyse.CardMarkModel.CardIndex;
 import instructive.analyse.CardMarkModel.CardStore;
 import instructive.analyse.CardMarkModel.Compare;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.OptionalLong;
@@ -171,7 +171,7 @@ class CardMarkRuleTest {
     }
 
     private static Instruction aarch64(String word, String text) {
-        Instruction instruction = new instructive.parse.aarch64.Aarch64Disassembler().decode(Integer.parseUnsignedInt(word, 16), 0);
+        Instruction instruction = new instructive.disassemble.aarch64.Aarch64Disassembler().decode(Integer.parseUnsignedInt(word, 16), 0);
         assertEquals(text, instruction.text());
         return instruction;
     }

@@ -1,8 +1,8 @@
 package instructive.analyse;
 
-import instructive.parse.Instruction;
-import instructive.parse.RegisterModel;
-import instructive.parse.RegisterUsage;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.RegisterModel;
+import instructive.disassemble.RegisterUsage;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;

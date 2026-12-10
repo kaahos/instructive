@@ -1,7 +1,7 @@
 package instructive.analyse;
 
-import instructive.parse.Instruction;
-import instructive.parse.RegisterModel;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.RegisterModel;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;

@@ -4,8 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import instructive.parse.Instruction;
-import instructive.parse.RegisterUsage;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;

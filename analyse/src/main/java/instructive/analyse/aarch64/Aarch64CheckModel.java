@@ -1,8 +1,8 @@
 package instructive.analyse.aarch64;
 
 import instructive.analyse.CheckModel;
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -11,7 +11,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@link CheckModel} for AArch64, over {@link instructive.parse.aarch64.Aarch64Disassembler}'s
+ * {@link CheckModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
  * text. C2's checks and failure paths:
  * <pre>
  * cbz w13, throw              // null check

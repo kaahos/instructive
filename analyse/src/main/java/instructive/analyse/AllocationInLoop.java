@@ -1,6 +1,6 @@
 package instructive.analyse;
 
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 import java.util.OptionalLong;
 

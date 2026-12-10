@@ -1,8 +1,8 @@
 package instructive.analyse;
 
-import instructive.parse.Disassembler;
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
+import instructive.disassemble.Disassembler;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;

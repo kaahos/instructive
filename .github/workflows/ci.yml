@@ -16,8 +16,8 @@ permissions:
 jobs:
   # The disassembler and analysis are plain Java: one quick job, and a gate for the
   # expensive matrix.
-  parse-and-analyse:
-    name: parse and analyse (JDK 25)
+  disassemble-and-analyse:
+    name: disassemble and analyse (JDK 25)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -26,14 +26,14 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v6
-      - run: ./gradlew :parse:test :recording:test :analyse:test
+      - run: ./gradlew :disassemble:test :recording:test :analyse:test
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: reports-parse-and-analyse
+          name: reports-disassemble-and-analyse
           path: |
-            parse/build/reports/tests
+            disassemble/build/reports/tests
             recording/build/reports/tests
             analyse/build/reports/tests
 
@@ -42,7 +42,7 @@ jobs:
   # script used locally.
   agent-test:
     name: agent-test (${{ matrix.distro }}, JDK ${{ matrix.jdk }}, ${{ matrix.arch }})
-    needs: parse-and-analyse
+    needs: disassemble-and-analyse
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false

@@ -1,7 +1,7 @@
 package instructive.analyse;
 
 import instructive.analyse.MemoryOrderingModel.Ordering;
-import instructive.parse.Instruction;
+import instructive.disassemble.Instruction;
 import java.util.List;
 
 /**

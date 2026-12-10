@@ -7,9 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import instructive.analyse.x86.X86InstructionShapes;
 import instructive.analyse.aarch64.Aarch64InstructionShapes;
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.x86.X86Disassembler;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
+import instructive.disassemble.x86.X86Disassembler;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.file.Files;

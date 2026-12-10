@@ -1,9 +1,9 @@
 package instructive.agent;
 
-import instructive.parse.Disassembler;
-import instructive.parse.Instruction;
-import instructive.parse.aarch64.Aarch64Disassembler;
-import instructive.parse.x86.X86Disassembler;
+import instructive.disassemble.Disassembler;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.aarch64.Aarch64Disassembler;
+import instructive.disassemble.x86.X86Disassembler;
 import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.List;

@@ -1,12 +1,12 @@
 package instructive.analyse.aarch64;
 
 import instructive.analyse.BranchModel;
-import instructive.parse.Instruction;
-import instructive.parse.InstructionKind;
+import instructive.disassemble.Instruction;
+import instructive.disassemble.InstructionKind;
 import java.util.Set;
 
 /**
- * {@link BranchModel} for AArch64, over {@link instructive.parse.aarch64.Aarch64Disassembler}'s
+ * {@link BranchModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
  * text. {@code b.cond} tests the flags, set by compares and the {@code s}-suffixed
  * arithmetic, and in SVE loops by integer vector compares ({@code cmpeq}..{@code cmpls}, not
  * the floating-point ones), {@code while*}, {@code ptest} and the flag-setting predicate
