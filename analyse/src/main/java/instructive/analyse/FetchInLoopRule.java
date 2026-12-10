@@ -24,8 +24,15 @@ import java.util.function.ToLongFunction;
  * it has at least {@code minimumShare} of the method's samples, or always without
  * samples. Accesses outside loops aren't reported.
  *
- * <p>Each finding has the samples on the accesses, counting each access's next
- * instruction too, since that is where a stalled access's samples tend to land. Uncontended
+ * <p>Each finding has the samples on the accesses, counting some instructions after each
+ * too, in its block, since that is where a stalled access's samples tend to land: the next
+ * one, or for an atomic update, whose result the code after it waits for, the next {@value
+ * #UPDATE_LANDING_INSTRUCTIONS}. On an M2 a {@code casal}'s samples land on the {@code cmp}
+ * after it (the {@code casal} 0, the {@code cmp} 20+); on a GitHub Actions arm64 runner,
+ * one further, on the {@code cset} after the {@code cmp}, with none on the {@code casal}
+ * or the {@code cmp} ({@code atomic-boolean-cas-ci.tsv}). Acquire loads and release
+ * stores have no such consumers, and C2 can put one every few instructions (an unrolled
+ * {@code AtomicBoolean.set}), where a wider window would count the whole loop. Uncontended
  * on one thread, acquire loads and release stores are cheap on recent cores and have few
  * samples, while atomic updates have most of the loop's. On x86, volatile loads and
  * stores are plain moves, so only the atomic updates and fences show.
@@ -33,6 +40,12 @@ import java.util.function.ToLongFunction;
  * <p>Findings come with the most samples on their accesses first, then the hottest loops.
  */
 public final class FetchInLoopRule {
+
+    /**
+     * How many instructions after an atomic update, in its block, its samples are counted
+     * on as well as its own; one for the other accesses.
+     */
+    public static final int UPDATE_LANDING_INSTRUCTIONS = 3;
 
     /** The default share of the method's samples a loop needs before it is reported. */
     public static final double DEFAULT_MINIMUM_SHARE = 0.1;
@@ -121,9 +134,14 @@ public final class FetchInLoopRule {
             List<FetchInLoop.Access> accesses = new ArrayList<>();
             BitSet counted = new BitSet();
             for (int i : entry.getValue()) {
-                long accessSamples = samples[i] + (i + 1 < code.size() ? samples[i + 1] : 0);
+                int landing = orderings.get(i) == Ordering.ATOMIC_UPDATE ? UPDATE_LANDING_INSTRUCTIONS : 1;
+                int end = Math.min(i + 1 + landing, controlFlow.blocks().get(controlFlow.blockOf(i)).end());
+                long accessSamples = 0;
+                for (int j = i; j < end; j++) {
+                    accessSamples += samples[j];
+                }
                 accesses.add(new FetchInLoop.Access(code.get(i), orderings.get(i), accessSamples));
-                counted.set(i, Math.min(i + 2, code.size()));
+                counted.set(i, end);
             }
             long accessSamples = counted.stream().mapToLong(i -> samples[i]).sum();
             long header = code.get(controlFlow.blocks().get(loops.get(entry.getKey()).header()).start()).address();
