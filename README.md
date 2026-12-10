@@ -2542,7 +2542,9 @@ branch on every element, and on N1 the vectorised loops.
 it, and is written to be driven by an agent as much as by a person. Attaching speaks
 HotSpot's attach protocol directly, so it needs only Python 3 and the agent jar, never a
 JVM of its own; analysing a recording needs a JVM (17+) and the `analyse`, `disassemble` and
-`recording` jars, and can happen anywhere.
+`recording` jars, and can happen anywhere. Each release on GitHub has the script and its
+jars as `instructive-<version>.tar.gz`: `tar -xzf` it and run
+`instructive-<version>/bin/instructive`.
 
 ```
 $ instructive jvms
@@ -2772,6 +2774,7 @@ schedule the caller chooses. `RecordingReader` and `RecordingWriter` are in the
 ```
 ./gradlew build                  # builds everything and runs the tests
 ./gradlew :cli:dist              # the command-line tool, in cli/build/instructive
+./gradlew :cli:distTar           # ... packed as cli/build/distributions/instructive-<version>.tar.gz
 scripts/test-linux.sh            # the same on Linux x86-64 and AArch64, in Docker
 DISTRO=alpine JDK=17 scripts/test-linux.sh arm64   # musl, JDK 17, AArch64
 ```
@@ -2819,7 +2822,10 @@ CI runs the dry run on every build, from libraries its test matrix built (one pe
 platform, from any of the three JDKs' jobs). To release, run the CI workflow by hand
 (Actions, CI, Run workflow) with a version and "publish" ticked: its `release` job
 uploads from the same libraries, with the secrets above set in a `maven-central`
-environment.
+environment. It also creates a draft GitHub release, `v<version>`, holding the
+command-line tool as `instructive-<version>.tar.gz` (the `instructive` script and all four
+jars, as `./gradlew :cli:distTar` packs them) with its SHA-256, for analysis without
+Maven: publish the draft once the Maven Central deployment is published.
 
 Instead of an in-memory key, `-Pinstructive.signing.gpg=true` signs with the `gpg`
 command (`signing.gnupg.keyName`), and Gradle's `signing.keyId`/`signing.password`/

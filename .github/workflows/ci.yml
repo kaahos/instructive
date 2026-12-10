@@ -140,11 +140,11 @@ jobs:
           done
       # Stages, verifies (the agent jar must hold exactly the four Linux libraries) and
       # bundles the release; also builds agent/build/libs/agent-*.jar.
+      # Also packs the command-line tool (script and all four jars, the agent's with the
+      # same libraries) as cli/build/distributions/instructive-<version>.tar.gz: a
+      # tarball keeps bin/instructive executable, which an artifact's zip wouldn't.
       - name: Release dry run
-        run: ./gradlew releaseDryRun :cli:dist -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native" ${VERSION:+"-Pinstructive.version=$VERSION"}
-      # A tarball keeps bin/instructive executable, which an artifact's zip wouldn't.
-      - name: Pack command-line tool
-        run: tar -czf instructive-cli.tar.gz -C cli/build instructive
+        run: ./gradlew releaseDryRun :cli:distTar -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native" ${VERSION:+"-Pinstructive.version=$VERSION"}
       - uses: actions/upload-artifact@v7
         with:
           name: agent-jar
@@ -153,7 +153,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: instructive-cli
-          path: instructive-cli.tar.gz
+          path: cli/build/distributions/instructive-*.tar.gz
           if-no-files-found: error
       # The chosen libraries, so the release job builds the jar this job checked.
       - uses: actions/upload-artifact@v7
@@ -166,13 +166,17 @@ jobs:
   # Its secrets live in the maven-central environment (which can require approval):
   # MAVEN_CENTRAL_USERNAME and MAVEN_CENTRAL_PASSWORD (a Central Portal user token),
   # SIGNING_KEY (ASCII-armoured private key) and SIGNING_PASSWORD. The deployment is
-  # left validated, to be published from the Portal.
+  # left validated, to be published from the Portal. The command-line tool's tarball,
+  # as the package job built it, goes to a draft GitHub release v<version>, for ad hoc
+  # analysis without Maven: unpack it and run bin/instructive.
   release:
     name: release to Maven Central
     if: github.event_name == 'workflow_dispatch' && inputs.publish
     needs: package
     runs-on: ubuntu-24.04
     environment: maven-central
+    permissions:
+      contents: write # the GitHub release
     env:
       VERSION: ${{ inputs.version }}
     steps:
@@ -195,6 +199,20 @@ jobs:
         run: |
           if [ -z "$VERSION" ]; then echo "::error::a release needs a version"; exit 1; fi
           ./gradlew release -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native" "-Pinstructive.version=$VERSION"
+      - uses: actions/download-artifact@v8
+        with:
+          name: instructive-cli
+          path: cli-dist
+      - name: GitHub release with the command-line tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tarball="cli-dist/instructive-$VERSION.tar.gz"
+          if [ ! -f "$tarball" ]; then echo "::error::no $tarball from the package job"; ls cli-dist; exit 1; fi
+          (cd cli-dist && sha256sum "instructive-$VERSION.tar.gz" > "instructive-$VERSION.tar.gz.sha256")
+          gh release create "v$VERSION" "$tarball" "$tarball.sha256" \
+            --draft --target "$GITHUB_SHA" --title "instructive $VERSION" \
+            --notes "The command-line tool: \`bin/instructive\` (Python 3.7+) and its jars (the agent with Linux x86-64/AArch64, glibc/musl libraries; analyse, disassemble, recording). Unpack with \`tar -xzf instructive-$VERSION.tar.gz\` and run \`instructive-$VERSION/bin/instructive --help\`; analysis needs Java 17+. The jars are on Maven Central as \`io.github.richardstartin:instructive-<module>:$VERSION\`."
       - uses: actions/upload-artifact@v7
         if: always()
         with:
