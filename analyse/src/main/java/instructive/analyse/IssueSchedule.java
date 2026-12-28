@@ -6,6 +6,7 @@ import instructive.disassemble.RegisterModel;
 import instructive.disassemble.RegisterUsage;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.Collections;
@@ -186,6 +187,12 @@ public final class IssueSchedule {
     private final Map<Integer, Integer> firstRows = new HashMap<>();
     private final Map<Integer, Integer> lastRows = new HashMap<>();
     private boolean[] greyedBlocks = new boolean[0];
+    // Per block, computed on first use: forward successors in the region, forward reach,
+    // and for a fork its arms' own blocks.
+    // They depend only on the graph and the region, so scratch schedules share them.
+    private final List<Integer>[] forwardSuccessors;
+    private final BitSet[] forwardReach;
+    private final List<BitSet>[] ownBlocks;
     private final Optional<InstructionCosts.Cost>[] cost;
     // What scheduling needs of each instruction, decoded from its text on first use and
     // shared with the scratch schedules steadyCycles reschedules paths in, many times over.
@@ -218,6 +225,10 @@ public final class IssueSchedule {
             cost[i] = costs.of(code.get(i));
         }
         decoded = new Decoded[code.size()];
+        int blocks = controlFlow.blocks().size();
+        forwardSuccessors = new List[blocks];
+        forwardReach = new BitSet[blocks];
+        ownBlocks = new List[blocks];
         paths = countPaths();
     }
 
@@ -237,6 +248,9 @@ public final class IssueSchedule {
         this.entry = original.entry;
         this.cost = original.cost;
         this.decoded = original.decoded;
+        this.forwardSuccessors = original.forwardSuccessors;
+        this.forwardReach = original.forwardReach;
+        this.ownBlocks = original.ownBlocks;
         this.paths = original.paths;
     }
 
@@ -519,8 +533,12 @@ public final class IssueSchedule {
         }
     }
 
-    // The region's forward successors of a block, by index.
+    // The region's forward successors of a block, by index; computed once per block.
     private List<Integer> forwardSuccessors(int block) {
+        List<Integer> cached = forwardSuccessors[block];
+        if (cached != null) {
+            return cached;
+        }
         List<Integer> next = new ArrayList<>();
         for (int successor : controlFlow.blocks().get(block).successors()) {
             if (region.get(successor) && !controlFlow.isRetreating(block, successor) && !next.contains(successor)) {
@@ -528,7 +546,9 @@ public final class IssueSchedule {
             }
         }
         next.sort(Integer::compare);
-        return next;
+        cached = List.copyOf(next);
+        forwardSuccessors[block] = cached;
+        return cached;
     }
 
     private long blockSamples(int block) {
@@ -631,7 +651,17 @@ public final class IssueSchedule {
         buildArms(reachable);
     }
 
-    // Each arm's own blocks: reachable from it along forward edges, from no sibling.
+    // Each arm of a fork's own blocks: reachable from it along forward edges, from no
+    // sibling; computed once per fork (greying and the arms both need them).
+    private List<BitSet> ownBlocks(int fork) {
+        List<BitSet> own = ownBlocks[fork];
+        if (own == null) {
+            own = ownBlocks(forwardSuccessors(fork));
+            ownBlocks[fork] = own;
+        }
+        return own;
+    }
+
     private List<BitSet> ownBlocks(List<Integer> next) {
         List<BitSet> reached = new ArrayList<>();
         for (int successor : next) {
@@ -670,7 +700,7 @@ public final class IssueSchedule {
             if (next.size() < 2) {
                 continue;
             }
-            List<BitSet> own = ownBlocks(next);
+            List<BitSet> own = ownBlocks(fork);
             boolean[] taken = new boolean[next.size()];
             for (int s = 0; s < next.size(); s++) {
                 taken[s] = own.get(s).isEmpty() ? samplesOf(forwardReach(next.get(s))) > 0 : samplesOf(own.get(s)) > 0;
@@ -695,7 +725,7 @@ public final class IssueSchedule {
             if (next.size() < 2 || !firstRows.containsKey(fork)) {
                 continue;
             }
-            List<BitSet> own = ownBlocks(next);
+            List<BitSet> own = ownBlocks(fork);
             for (int s = 0; s < next.size(); s++) {
                 List<Integer> blocks = new ArrayList<>();
                 int firstRow = Integer.MAX_VALUE;
@@ -921,21 +951,43 @@ public final class IssueSchedule {
         return sum < 0 ? Long.MAX_VALUE : sum;
     }
 
+    // The blocks reachable from a block along the region's forward edges, itself included;
+    // shared, so not to be modified. Forward edges form a DAG, so each block's set is the
+    // union of its successors', computed once, successors first (an explicit stack: chains
+    // of blocks can be long).
     private BitSet forwardReach(int from) {
-        BitSet reached = new BitSet();
-        ArrayDeque<Integer> work = new ArrayDeque<>();
-        reached.set(from);
-        work.push(from);
-        while (!work.isEmpty()) {
-            int block = work.pop();
-            for (int successor : controlFlow.blocks().get(block).successors()) {
-                if (region.get(successor) && !reached.get(successor) && !controlFlow.isRetreating(block, successor)) {
-                    reached.set(successor);
-                    work.push(successor);
+        if (forwardReach[from] != null) {
+            return forwardReach[from];
+        }
+        int[] stack = new int[16];
+        int depth = 0;
+        stack[depth++] = from;
+        while (depth > 0) {
+            int block = stack[depth - 1];
+            boolean pending = false;
+            for (int successor : forwardSuccessors(block)) {
+                if (forwardReach[successor] == null) {
+                    if (depth == stack.length) {
+                        stack = Arrays.copyOf(stack, depth * 2);
+                    }
+                    stack[depth++] = successor;
+                    pending = true;
                 }
             }
+            if (pending) {
+                continue;
+            }
+            depth--;
+            if (forwardReach[block] == null) {
+                BitSet reached = new BitSet();
+                reached.set(block);
+                for (int successor : forwardSuccessors(block)) {
+                    reached.or(forwardReach[successor]);
+                }
+                forwardReach[block] = reached;
+            }
         }
-        return reached;
+        return forwardReach[from];
     }
 
     public ControlFlowGraph controlFlow() {
