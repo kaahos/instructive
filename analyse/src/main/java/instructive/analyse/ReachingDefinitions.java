@@ -25,6 +25,9 @@ final class ReachingDefinitions {
 
     private final int[][][] all;
     private final int[][][] forward;
+    // Each name written by a known instruction, numbered; each instruction's written names.
+    private final Map<String, Integer> ids;
+    private final int[][] writtenIds;
 
     /**
      * Solves for {@code reads[i]} at each instruction {@code i}, given what each writes
@@ -39,6 +42,7 @@ final class ReachingDefinitions {
         int size = reads.length;
         // Names, and how many definitions each has.
         Map<String, Integer> ids = new HashMap<>();
+        this.ids = ids;
         int[] counts = new int[16];
         for (int i = 0; i < size; i++) {
             if (!known[i]) {
@@ -65,6 +69,7 @@ final class ReachingDefinitions {
         // Each definition's instruction; each instruction's written names and definitions.
         int[] instruction = new int[total];
         int[][] writtenIds = new int[size][];
+        this.writtenIds = writtenIds;
         int[][] definitions = new int[size][];
         int[] next = java.util.Arrays.copyOf(start, names);
         for (int i = 0; i < size; i++) {
@@ -177,6 +182,22 @@ final class ReachingDefinitions {
         }
         forward = solve(controlFlow, effects, known, readIds, writtenIds, definitions, start, instruction,
                 memory, frame, true, total, single, all, out);
+    }
+
+    /** The number of a name some known instruction writes, or -1 if none does. */
+    int nameId(String name) {
+        Integer id = ids.get(name);
+        return id == null ? -1 : id;
+    }
+
+    /** Whether instruction {@code i}'s known usage writes name {@code id}. */
+    boolean writes(int i, int id) {
+        for (int written : writtenIds[i]) {
+            if (written == id) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The writers of read {@code r} of instruction {@code i} reaching it, ascending. */

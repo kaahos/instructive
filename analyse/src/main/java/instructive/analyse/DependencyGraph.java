@@ -100,6 +100,8 @@ public final class DependencyGraph {
 
     private final ControlFlowGraph controlFlow;
     private final RegisterUsage[] usage;
+    // The registers' reaching definitions, numbering the registers written.
+    private final ReachingDefinitions registerDefinitions;
     private final int[][] dependencies;
     // Each instruction's within-iteration memory writers, exact and indexed locations.
     private final int[][] memoryDependencies;
@@ -166,6 +168,7 @@ public final class DependencyGraph {
         }
         this.controlFlow = controlFlow;
         this.memory = null;
+        this.registerDefinitions = registerFlow.definitions;
         int size = controlFlow.instructions().size();
         RegisterUsage[] usage = registerFlow.usage;
         this.usage = usage;
@@ -259,6 +262,7 @@ public final class DependencyGraph {
         this.controlFlow = registers.controlFlow;
         this.memory = memory;
         this.usage = registers.usage;
+        this.registerDefinitions = registers.registerDefinitions;
         this.dependencies = registers.dependencies;
         this.storedDependencies = registers.storedDependencies;
         this.carriedWriters = registers.carriedWriters;
@@ -812,6 +816,12 @@ public final class DependencyGraph {
      * and {@link #carriedWritersOf}, both sorted, merged without a set.
      */
     int[] writersIn(int user, String register, BitSet body) {
+        // Whether a writer writes the register: by number (a writer's usage is known, and
+        // every register a known instruction writes is numbered).
+        int id = registerDefinitions.nameId(register);
+        if (id < 0) {
+            return NONE;
+        }
         int[] within = dependencies[user];
         int[] carried = carriedWriters[user];
         int[] writers = null;
@@ -828,7 +838,7 @@ public final class DependencyGraph {
                 writer = within[a++];
                 b++;
             }
-            if (body.get(writer) && usage[writer].writes().contains(register)) {
+            if (body.get(writer) && registerDefinitions.writes(writer, id)) {
                 if (writers == null) {
                     writers = new int[within.length + carried.length];
                 }

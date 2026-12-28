@@ -194,6 +194,8 @@ public final class IssueSchedule {
     private final BitSet[] forwardReach;
     private final List<BitSet>[] ownBlocks;
     private final long[] blockSamples;
+    // The blocks with samples (sample counts are never negative).
+    private final BitSet sampledBlocks;
     private final Optional<InstructionCosts.Cost>[] cost;
     // What scheduling needs of each instruction, decoded from its text on first use and
     // shared with the scratch schedules steadyCycles reschedules paths in, many times over.
@@ -248,6 +250,12 @@ public final class IssueSchedule {
         Arrays.fill(firstRows, -1);
         Arrays.fill(lastRows, -1);
         blockSamples = blockSamples(controlFlow, samples);
+        sampledBlocks = new BitSet(blockSamples.length);
+        for (int b = 0; b < blockSamples.length; b++) {
+            if (blockSamples[b] != 0) {
+                sampledBlocks.set(b);
+            }
+        }
         paths = countPaths();
     }
 
@@ -278,6 +286,7 @@ public final class IssueSchedule {
         Arrays.fill(firstRows, -1);
         Arrays.fill(lastRows, -1);
         this.blockSamples = original.blockSamples;
+        this.sampledBlocks = original.sampledBlocks;
         this.paths = original.paths;
     }
 
@@ -904,6 +913,11 @@ public final class IssueSchedule {
         return own;
     }
 
+    // Whether any of the blocks has samples: samplesOf(blocks) > 0, a word at a time.
+    private boolean hasSamples(BitSet blocks) {
+        return blocks.intersects(sampledBlocks);
+    }
+
     private long samplesOf(BitSet blocks) {
         long total = 0;
         for (int b = blocks.nextSetBit(0); b >= 0; b = blocks.nextSetBit(b + 1)) {
@@ -927,14 +941,14 @@ public final class IssueSchedule {
             List<BitSet> own = ownBlocks(fork);
             boolean[] taken = new boolean[next.size()];
             for (int s = 0; s < next.size(); s++) {
-                taken[s] = own.get(s).isEmpty() ? samplesOf(forwardReach(next.get(s))) > 0 : samplesOf(own.get(s)) > 0;
+                taken[s] = own.get(s).isEmpty() ? hasSamples(forwardReach(next.get(s))) : hasSamples(own.get(s));
             }
             for (int s = 0; s < next.size(); s++) {
                 boolean siblingTaken = false;
                 for (int other = 0; other < next.size(); other++) {
                     siblingTaken |= other != s && taken[other];
                 }
-                if (siblingTaken && !own.get(s).isEmpty() && samplesOf(own.get(s)) == 0) {
+                if (siblingTaken && !own.get(s).isEmpty() && !hasSamples(own.get(s))) {
                     own.get(s).stream().forEach(b -> greyed[b] = true);
                 }
             }

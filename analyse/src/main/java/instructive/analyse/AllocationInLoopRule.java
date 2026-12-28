@@ -97,20 +97,11 @@ public final class AllocationInLoopRule {
             described.add(model.describe(code.get(i)));
         }
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
-        List<BitSet> bodies = new ArrayList<>();
-        for (ControlFlowGraph.Loop loop : loops) {
-            BitSet body = new BitSet();
-            BitSet blocks = loop.blocks();
-            for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
-                ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                body.set(basicBlock.start(), basicBlock.end());
-            }
-            bodies.add(body);
-        }
+        List<BitSet> bodies = graphs.loopBodies();
 
         // Cycles that aren't natural loops: entered at more than one place, which happens
         // when the control flow graph lets an uncommon trap's call fall through into a loop.
-        List<BitSet> cycles = Cycles.of(controlFlow);
+        List<BitSet> cycles = graphs.cycles();
 
         // Each allocation in the smallest natural loop containing it, or else the cycle.
         Map<BitSet, List<AllocationInLoop.Allocation>> byLoop = new LinkedHashMap<>();

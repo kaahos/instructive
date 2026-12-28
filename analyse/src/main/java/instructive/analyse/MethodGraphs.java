@@ -2,6 +2,8 @@ package instructive.analyse;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.RegisterModel;
+import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -22,11 +24,15 @@ public final class MethodGraphs {
     private MemoryLocations memory;
     private DependencyGraph exactMemoryDependencies;
     private DependencyGraph indexedMemoryDependencies;
+    private List<BitSet> loopBodies;
+    private List<BitSet> cycles;
+    private CardMarkModel cardModel;
+    private CardRegions cardRegions;
 
     private MethodGraphs(ControlFlowGraph controlFlow, RegisterModel registers) {
         this.controlFlow = Objects.requireNonNull(controlFlow);
         // Remembered per instruction: the graphs and rules ask about the same instructions.
-        this.registers = CachingRegisterModel.of(registers);
+        this.registers = CachingRegisterModel.of(registers, controlFlow);
     }
 
     /**
@@ -94,5 +100,43 @@ public final class MethodGraphs {
             exactMemoryDependencies = DependencyGraph.withMemory(dependencies(), registerFlow(), memoryLocations(), false);
         }
         return exactMemoryDependencies;
+    }
+
+    /**
+     * Each loop's instructions, by loop index ({@link ControlFlowGraph#loops()}): the
+     * instructions of its blocks. Shared: callers mustn't change them.
+     */
+    List<BitSet> loopBodies() {
+        if (loopBodies == null) {
+            List<BitSet> bodies = new ArrayList<>();
+            for (ControlFlowGraph.Loop loop : controlFlow.loops()) {
+                BitSet body = new BitSet();
+                BitSet blocks = loop.blocks();
+                for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
+                    ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
+                    body.set(basicBlock.start(), basicBlock.end());
+                }
+                bodies.add(body);
+            }
+            loopBodies = List.copyOf(bodies);
+        }
+        return loopBodies;
+    }
+
+    /** {@link Cycles#of} the control flow. Shared: callers mustn't change them. */
+    List<BitSet> cycles() {
+        if (cycles == null) {
+            cycles = List.copyOf(Cycles.of(controlFlow));
+        }
+        return cycles;
+    }
+
+    /** The card rules' shared work for {@code model}; rebuilt if asked for another model. */
+    CardRegions cardRegions(CardMarkModel model) {
+        if (cardRegions == null || cardModel != model) {
+            cardRegions = new CardRegions(this, model);
+            cardModel = model;
+        }
+        return cardRegions;
     }
 }

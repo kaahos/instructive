@@ -103,24 +103,15 @@ public final class G1PostBarrierRule {
         List<Instruction> code = controlFlow.instructions();
         long[] samples = new long[code.size()];
         long total = 0;
-        List<Optional<Operation>> described = new ArrayList<>();
+        CardRegions cards = graphs.cardRegions(model);
+        List<Optional<Operation>> described = cards.described();
         for (int i = 0; i < code.size(); i++) {
             samples[i] = sampleCount.applyAsLong(code.get(i));
             total += samples[i];
-            described.add(model.describe(code.get(i)));
         }
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
-        List<BitSet> bodies = new ArrayList<>();
-        for (ControlFlowGraph.Loop loop : loops) {
-            BitSet body = new BitSet();
-            BitSet blocks = loop.blocks();
-            for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
-                ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                body.set(basicBlock.start(), basicBlock.end());
-            }
-            bodies.add(body);
-        }
-        List<BitSet> cycles = Cycles.of(controlFlow);
+        List<BitSet> bodies = graphs.loopBodies();
+        List<BitSet> cycles = graphs.cycles();
 
         // Each barrier, found from its region check, in the smallest natural loop
         // containing it, or else the cycle.
@@ -147,8 +138,7 @@ public final class G1PostBarrierRule {
                 }
             }
             for (int region = 0; region < regions.size(); region++) {
-                Tracer tracer = new Tracer(controlFlow, graph, described, rootsByRegion.computeIfAbsent(
-                        regions.get(region), body -> new CardRoots(graph, described, body)));
+                Tracer tracer = new Tracer(controlFlow, graph, described, cards.roots(regions.get(region)));
                 BitSet members = new BitSet();
                 G1PostBarrierInLoop.Barrier barrier = tracer.barrier(i, samples, members);
                 if (barrier != null) {

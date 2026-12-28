@@ -135,7 +135,37 @@ final class CardRoots {
                 }
             }
         }
-        return Set.copyOf(roots);
+        return roots.isEmpty() ? Set.of() : new RootSet(roots.toArray());
+    }
+
+    // A trace's roots: distinct already (addRoot), and a handful, so an array searched in
+    // order, without Set.copyOf's hashing.
+    private static final class RootSet extends java.util.AbstractSet<Object> {
+        private final Object[] roots;
+
+        RootSet(Object[] roots) {
+            this.roots = roots;
+        }
+
+        @Override
+        public boolean contains(Object o) {
+            for (Object root : roots) {
+                if (root.equals(o)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public int size() {
+            return roots.length;
+        }
+
+        @Override
+        public java.util.Iterator<Object> iterator() {
+            return java.util.Arrays.asList(roots).iterator();
+        }
     }
 
     private static void addRoot(List<Object> roots, Object root) {
