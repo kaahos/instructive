@@ -1,0 +1,15 @@
+{
+  "reflection": [
+    {
+      "type": "sun.text.resources.cldr.FormatData"
+    }
+  ],
+  "resources": [
+    {
+      "glob": "instructive/analyse/costs/*.ilx"
+    },
+    {
+      "glob": "instructive/disassemble/x86/opcodes.txt"
+    }
+  ]
+}
