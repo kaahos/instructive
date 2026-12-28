@@ -197,6 +197,16 @@ public final class IssueSchedule {
     // What scheduling needs of each instruction, decoded from its text on first use and
     // shared with the scratch schedules steadyCycles reschedules paths in, many times over.
     private final Decoded[] decoded;
+    // Dense ids of the registers and locations states track, and of throughput kinds:
+    // states keep arrays indexed by them. Shared with scratch schedules, like decoded.
+    private final Map<String, Integer> names;
+    // The ids of the names that are frame slots outside loops (MemoryLocations.outsideSlot),
+    // which a change of frame invalidates. Shared with scratch schedules, like names.
+    private final BitSet outsideSlots;
+    private final Map<String, Integer> kinds;
+    // Reused by schedule(): a row's dependencies before they become its lists.
+    private int[] dependencyScratch = new int[8];
+    private int[] addressScratch = new int[8];
     private final long[] paths;
     private final int sveVectorBytes;
     // The memory locations loads wait for stores to, and whether indexed ones are included.
@@ -225,6 +235,9 @@ public final class IssueSchedule {
             cost[i] = costs.of(code.get(i));
         }
         decoded = new Decoded[code.size()];
+        names = new HashMap<>();
+        outsideSlots = new BitSet();
+        kinds = new HashMap<>();
         int blocks = controlFlow.blocks().size();
         forwardSuccessors = new List[blocks];
         forwardReach = new BitSet[blocks];
@@ -249,6 +262,9 @@ public final class IssueSchedule {
         this.entry = original.entry;
         this.cost = original.cost;
         this.decoded = original.decoded;
+        this.names = original.names;
+        this.outsideSlots = original.outsideSlots;
+        this.kinds = original.kinds;
         this.forwardSuccessors = original.forwardSuccessors;
         this.forwardReach = original.forwardReach;
         this.ownBlocks = original.ownBlocks;
@@ -261,7 +277,21 @@ public final class IssueSchedule {
      * address registers and any predicate or mask it reads), empty unless it may load; whether
      * it is split into a load and an operation; its lanes; its throughput kind.
      */
-    private record Decoded(RegisterUsage usage, Set<String> loadInputs, boolean split, int lanes, String kind) {
+    private record Decoded(RegisterUsage usage, Set<String> loadInputs, boolean split, int lanes, String kind,
+            int kindId, int[] reads, boolean[] readIsLoadInput, int[] loadInputIds, int[] writes) {
+    }
+
+    // The dense id of a register's or location's name.
+    private int nameId(String name) {
+        Integer id = names.get(name);
+        if (id == null) {
+            id = names.size();
+            names.put(name, id);
+            if (MemoryLocations.outsideSlot(name)) {
+                outsideSlots.set(id);
+            }
+        }
+        return id;
     }
 
     private Decoded decoded(int index) {
@@ -287,8 +317,31 @@ public final class IssueSchedule {
                         && usage.reads().stream().anyMatch(read -> !addresses.contains(read));
             }
             // Forms of one mnemonic can cost differently (add with a shift): a kind is both.
-            d = new Decoded(usage, loadInputs, split, lanes(instruction, sveVectorBytes),
-                    instruction.mnemonic() + "/" + reciprocal);
+            String kind = instruction.mnemonic() + "/" + reciprocal;
+            Integer kindId = kinds.get(kind);
+            if (kindId == null) {
+                kindId = kinds.size();
+                kinds.put(kind, kindId);
+            }
+            int[] reads = new int[usage.reads().size()];
+            boolean[] readIsLoadInput = new boolean[reads.length];
+            int r = 0;
+            for (String read : usage.reads()) {
+                readIsLoadInput[r] = loadInputs.contains(read);
+                reads[r++] = nameId(read);
+            }
+            int[] loadInputIds = new int[loadInputs.size()];
+            r = 0;
+            for (String input : loadInputs) {
+                loadInputIds[r++] = nameId(input);
+            }
+            int[] writes = new int[usage.writes().size()];
+            r = 0;
+            for (String write : usage.writes()) {
+                writes[r++] = nameId(write);
+            }
+            d = new Decoded(usage, loadInputs, split, lanes(instruction, sveVectorBytes), kind, kindId, reads,
+                    readIsLoadInput, loadInputIds, writes);
             decoded[index] = d;
         }
         return d;
@@ -564,13 +617,15 @@ public final class IssueSchedule {
 
     // The scheduling state at the end of a block, copied by each block it leads to.
     private static final class State {
-        final Map<String, Integer> ready = new HashMap<>();
-        // The row on this path that last wrote each register, and the condition flags.
-        final Map<String, Integer> writer = new HashMap<>();
+        // By name id: the cycle each register or location is ready in (0 before it is
+        // written), and 1 + the row on this path that last wrote it (0 for none).
+        int[] ready = new int[32];
+        int[] writer = new int[32];
+        // The row that last set the condition flags.
         int flagWriter = -1;
-        // Per kind of instruction, the share of each cycle its starts have used. Shared with
-        // copies until written (copy on write): a block uses few of the kinds.
-        final Map<String, Usage> used = new HashMap<>();
+        // Per kind of instruction (by kind id), the share of each cycle its starts have used.
+        // Shared with copies until written (copy on write): a block uses few of the kinds.
+        Usage[] used = new Usage[16];
         // Marks the usages this state may write in place; replaced when copied, so the
         // copy and the original both copy a shared usage before writing it.
         Object owner = new Object();
@@ -579,24 +634,54 @@ public final class IssueSchedule {
         int dispatched;
 
         // The usage of a kind to write to, this state's own.
-        Usage usageToWrite(String kind) {
-            Usage usage = used.get(kind);
+        Usage usageToWrite(int kind) {
+            if (kind >= used.length) {
+                used = Arrays.copyOf(used, Math.max(kind + 1, used.length * 2));
+            }
+            Usage usage = used[kind];
             if (usage == null) {
                 usage = new Usage(owner, dispatchCycle);
-                used.put(kind, usage);
+                used[kind] = usage;
             } else if (usage.owner != owner) {
                 usage = usage.from(owner, dispatchCycle);
-                used.put(kind, usage);
+                used[kind] = usage;
             }
             return usage;
         }
 
+        int ready(int name) {
+            return name < ready.length ? ready[name] : 0;
+        }
+
+        // The row that last wrote a name on this path, or -1.
+        int writer(int name) {
+            return name < writer.length ? writer[name] - 1 : -1;
+        }
+
+        // Forgets when the given names are ready and which rows wrote them, as if never written.
+        void forget(BitSet names) {
+            for (int name = names.nextSetBit(0); name >= 0 && name < ready.length; name = names.nextSetBit(name + 1)) {
+                ready[name] = 0;
+                writer[name] = 0;
+            }
+        }
+
+        void write(int name, int readyCycle, int row) {
+            if (name >= ready.length) {
+                int length = Math.max(name + 1, ready.length * 2);
+                ready = Arrays.copyOf(ready, length);
+                writer = Arrays.copyOf(writer, length);
+            }
+            ready[name] = readyCycle;
+            writer[name] = row + 1;
+        }
+
         State copy() {
             State copy = new State();
-            copy.ready.putAll(ready);
-            copy.writer.putAll(writer);
+            copy.ready = ready.clone();
+            copy.writer = writer.clone();
             copy.flagWriter = flagWriter;
-            copy.used.putAll(used);
+            copy.used = used.clone();
             owner = new Object();
             copy.lastRow = lastRow;
             copy.dispatchCycle = dispatchCycle;
@@ -847,9 +932,10 @@ public final class IssueSchedule {
     private void schedule(int index, int block, State state, boolean greyed, List<Integer> exits) {
         Instruction instruction = controlFlow.instructions().get(index);
         Optional<InstructionCosts.Cost> c = cost[index];
-        int latency = c.map(InstructionCosts.Cost::latency).orElse(1);
-        double reciprocal = c.map(InstructionCosts.Cost::reciprocalThroughput).orElse(1.0);
-        int microOps = Math.max(1, c.map(InstructionCosts.Cost::microOps).orElse(1));
+        InstructionCosts.Cost known = c.orElse(null);
+        int latency = known == null ? 1 : known.latency();
+        double reciprocal = known == null ? 1.0 : known.reciprocalThroughput();
+        int microOps = Math.max(1, known == null ? 1 : known.microOps());
         Decoded decoded = decoded(index);
         RegisterUsage usage = decoded.usage();
         // Dispatch, in order, at most the dispatch width's micro-ops a cycle.
@@ -862,59 +948,67 @@ public final class IssueSchedule {
         int start = state.dispatchCycle;
         int loadStart = -1;
         int loadCycles = 0;
-        LinkedHashSet<Integer> dependencies = new LinkedHashSet<>();
-        LinkedHashSet<Integer> addressDependencies = new LinkedHashSet<>();
+        // Dependencies in the order first met, each once: a handful, so a linear check.
+        int dependencyCount = 0;
+        int addressCount = 0;
         if (usage.known()) {
-            Set<String> addresses = decoded.loadInputs();
             boolean split = decoded.split();
             // A load of a location stored earlier waits for the store: forwarded from it.
             String[] loaded = memory.loads(index, indexed);
             if (split) {
                 // The load waits for its address; the operation for the load and the rest.
                 loadStart = start;
-                for (String read : addresses) {
-                    loadStart = Math.max(loadStart, state.ready.getOrDefault(read, 0));
+                for (int read : decoded.loadInputIds()) {
+                    loadStart = Math.max(loadStart, state.ready(read));
                 }
                 for (String location : loaded) {
-                    loadStart = Math.max(loadStart, state.ready.getOrDefault(location, 0));
-                    Integer writer = state.writer.get(location);
-                    if (writer != null) {
-                        addressDependencies.add(writer);
+                    int name = nameId(location);
+                    loadStart = Math.max(loadStart, state.ready(name));
+                    int writer = state.writer(name);
+                    if (writer >= 0) {
+                        addressCount = addOnce(true, addressCount, writer);
                     }
                 }
                 loadCycles = Math.min(costs.loadLatency(), latency - 1);
                 start = loadStart + loadCycles;
             } else {
                 for (String location : loaded) {
-                    start = Math.max(start, state.ready.getOrDefault(location, 0));
-                    Integer writer = state.writer.get(location);
-                    if (writer != null) {
-                        dependencies.add(writer);
+                    int name = nameId(location);
+                    start = Math.max(start, state.ready(name));
+                    int writer = state.writer(name);
+                    if (writer >= 0) {
+                        dependencyCount = addOnce(false, dependencyCount, writer);
                     }
                 }
             }
-            for (String read : usage.reads()) {
-                start = Math.max(start, state.ready.getOrDefault(read, 0));
-                Integer writer = state.writer.get(read);
-                if (writer != null) {
-                    (split && addresses.contains(read) ? addressDependencies : dependencies).add(writer);
+            int[] reads = decoded.reads();
+            boolean[] readIsLoadInput = decoded.readIsLoadInput();
+            for (int r = 0; r < reads.length; r++) {
+                start = Math.max(start, state.ready(reads[r]));
+                int writer = state.writer(reads[r]);
+                if (writer >= 0) {
+                    if (split && readIsLoadInput[r]) {
+                        addressCount = addOnce(true, addressCount, writer);
+                    } else {
+                        dependencyCount = addOnce(false, dependencyCount, writer);
+                    }
                 }
             }
         } else {
-            for (int ready : state.ready.values()) {
+            for (int ready : state.ready) {
                 start = Math.max(start, ready);
             }
         }
         // A conditional branch on the flags waits for the instruction that set them.
         if (instruction.kind() == InstructionKind.CONDITIONAL_BRANCH && !branches.testsRegister(instruction)
                 && state.flagWriter >= 0) {
-            dependencies.add(state.flagWriter);
+            dependencyCount = addOnce(false, dependencyCount, state.flagWriter);
             start = Math.max(start, rows.get(state.flagWriter).end());
         }
         // Throughput: an instruction takes rtput of a cycle (at most 1 per cycle), for
         // ceil(rtput) cycles.
         // Forms of one mnemonic can cost differently (add with a shift): a kind is both.
-        Usage used = state.usageToWrite(decoded.kind());
+        Usage used = state.usageToWrite(decoded.kindId());
         double share = Math.min(1, reciprocal);
         int span = Math.max(1, (int) Math.ceil(reciprocal - EPSILON));
         while (!fits(used, start, span, share)) {
@@ -924,30 +1018,62 @@ public final class IssueSchedule {
             used.add(cycle, share);
         }
         int cycles = Math.max(1, latency - loadCycles);
-        for (String write : usage.writes()) {
-            state.ready.put(write, start + cycles);
-        }
+        // A change of frame invalidates the slots named outside loops, before this
+        // instruction's own stores are recorded.
         if (memory.changesFrame(index) || !usage.known()) {
-            state.ready.keySet().removeIf(MemoryLocations::outsideSlot);
-            state.writer.keySet().removeIf(MemoryLocations::outsideSlot);
-        }
-        String[] stored = memory.stores(index, indexed);
-        for (String location : stored) {
-            state.ready.put(location, start + cycles);
+            state.forget(outsideSlots);
         }
         rows.add(new Row(index, block, start, latency, cycles, loadStart, loadCycles, decoded.lanes(),
-                samples[index], c, greyed, exits, state.lastRow, List.copyOf(dependencies),
-                List.copyOf(addressDependencies)));
+                samples[index], c, greyed, exits, state.lastRow, boxed(dependencyScratch, dependencyCount),
+                boxed(addressScratch, addressCount)));
         state.lastRow = rows.size() - 1;
-        for (String write : usage.writes()) {
-            state.writer.put(write, state.lastRow);
+        if (usage.known()) {
+            for (int write : decoded.writes()) {
+                state.write(write, start + cycles, state.lastRow);
+            }
+        } else {
+            for (String write : usage.writes()) {
+                state.write(nameId(write), start + cycles, state.lastRow);
+            }
         }
-        for (String location : stored) {
-            state.writer.put(location, state.lastRow);
+        for (String location : memory.stores(index, indexed)) {
+            state.write(nameId(location), start + cycles, state.lastRow);
         }
         if (branches.setsFlags(instruction)) {
             state.flagWriter = state.lastRow;
         }
+    }
+
+    // Appends a row to the dependencies (or, if address, the address dependencies) being
+    // collected, unless already there; returns the new count.
+    private int addOnce(boolean address, int count, int row) {
+        int[] into = address ? addressScratch : dependencyScratch;
+        for (int k = 0; k < count; k++) {
+            if (into[k] == row) {
+                return count;
+            }
+        }
+        if (count == into.length) {
+            into = Arrays.copyOf(into, count * 2);
+            if (address) {
+                addressScratch = into;
+            } else {
+                dependencyScratch = into;
+            }
+        }
+        into[count] = row;
+        return count + 1;
+    }
+
+    private static List<Integer> boxed(int[] rows, int count) {
+        if (count == 0) {
+            return List.of();
+        }
+        Integer[] boxed = new Integer[count];
+        for (int k = 0; k < count; k++) {
+            boxed[k] = rows[k];
+        }
+        return List.of(boxed);
     }
 
     // [pk]\d+, by hand: it is asked of every register a load reads.

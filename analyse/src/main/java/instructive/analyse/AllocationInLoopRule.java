@@ -302,8 +302,7 @@ public final class AllocationInLoopRule {
             if (depth > 8) {
                 return;
             }
-            BitSet writers = writers(user, register);
-            for (int writer = writers.nextSetBit(0); writer >= 0; writer = writers.nextSetBit(writer + 1)) {
+            for (int writer : graph.writersIn(user, register, body)) {
                 if (operation(writer) instanceof Move move && !moves.get(writer)) {
                     // One path, extended and restored: copied only when a root is recorded.
                     moves.set(writer);
@@ -313,19 +312,6 @@ public final class AllocationInLoopRule {
                     roots.computeIfAbsent(writer, root -> (BitSet) moves.clone());
                 }
             }
-        }
-
-        // The instructions in the body writing `register` that reach `user`.
-        private BitSet writers(int user, String register) {
-            BitSet writers = new BitSet();
-            for (int[] candidates : new int[][] {graph.writersOf(user), graph.carriedWritersOf(user)}) {
-                for (int writer : candidates) {
-                    if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
-                        writers.set(writer);
-                    }
-                }
-            }
-            return writers;
         }
 
         private Operation operation(int i) {

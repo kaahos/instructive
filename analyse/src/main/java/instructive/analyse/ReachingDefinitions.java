@@ -21,6 +21,7 @@ import java.util.Map;
 final class ReachingDefinitions {
 
     private static final int[] NONE = new int[0];
+    private static final int[][] NO_READS = new int[0][];
 
     private final int[][][] all;
     private final int[][][] forward;
@@ -97,8 +98,8 @@ final class ReachingDefinitions {
         BitSet[] blockGen = new BitSet[blocks.size()];
         BitSet[] blockKill = new BitSet[blocks.size()];
         for (ControlFlowGraph.BasicBlock block : blocks) {
-            BitSet generated = new BitSet();
-            BitSet killed = new BitSet();
+            BitSet generated = new BitSet(total);
+            BitSet killed = new BitSet(total);
             for (int i = block.start(); i < block.end(); i++) {
                 if (!known[i]) {
                     generated.clear();
@@ -122,6 +123,10 @@ final class ReachingDefinitions {
         // Each read's name.
         int[][] readIds = new int[size][];
         for (int i = 0; i < size; i++) {
+            if (reads[i].length == 0) {
+                readIds[i] = NONE;
+                continue;
+            }
             readIds[i] = new int[reads[i].length];
             for (int r = 0; r < reads[i].length; r++) {
                 Integer id = ids.get(reads[i][r]);
@@ -129,9 +134,9 @@ final class ReachingDefinitions {
             }
         }
         all = solve(controlFlow, blockGen, blockKill, known, readIds, writtenIds, definitions, start, instruction,
-                memory, frame, false);
+                memory, frame, false, total);
         forward = solve(controlFlow, blockGen, blockKill, known, readIds, writtenIds, definitions, start, instruction,
-                memory, frame, true);
+                memory, frame, true, total);
     }
 
     /** The writers of read {@code r} of instruction {@code i} reaching it, ascending. */
@@ -144,32 +149,40 @@ final class ReachingDefinitions {
         return forward[i][r];
     }
 
+    // The definitions reaching a block's entry, into `into`: the union of its predecessors'
+    // exits (without retreating edges if forwardOnly).
+    private static void entry(ControlFlowGraph controlFlow, List<ControlFlowGraph.BasicBlock> blocks, int block,
+            BitSet[] out, boolean forwardOnly, BitSet into) {
+        into.clear();
+        List<Integer> predecessors = blocks.get(block).predecessors();
+        for (int p = 0, n = predecessors.size(); p < n; p++) {
+            int predecessor = predecessors.get(p);
+            if (forwardOnly && controlFlow.isRetreating(predecessor, block)) {
+                continue;
+            }
+            into.or(out[predecessor]);
+        }
+    }
+
     private static int[][][] solve(ControlFlowGraph controlFlow, BitSet[] blockGen, BitSet[] blockKill, boolean[] known,
             int[][] readIds, int[][] writtenIds, int[][] definitions, int[] start, int[] instruction,
-            MemoryLocations memory, BitSet frame, boolean forwardOnly) {
+            MemoryLocations memory, BitSet frame, boolean forwardOnly, int total) {
         List<ControlFlowGraph.BasicBlock> blocks = controlFlow.blocks();
         int count = blocks.size();
-        BitSet[] in = new BitSet[count];
+        // Only each block's exit is kept: its entry is the union of its predecessors' exits,
+        // worked out again where needed. Sized for every definition up front: they fill in,
+        // and growing copies the words.
         BitSet[] out = new BitSet[count];
         for (int b = 0; b < count; b++) {
-            in[b] = new BitSet();
-            out[b] = new BitSet();
+            out[b] = new BitSet(total);
         }
-        BitSet exit = new BitSet();
+        BitSet exit = new BitSet(total);
+        int[] order = controlFlow.reversePostorder();
         boolean changed = true;
         while (changed) {
             changed = false;
-            for (int block : controlFlow.reversePostorder()) {
-                BitSet entry = in[block];
-                entry.clear();
-                for (int predecessor : blocks.get(block).predecessors()) {
-                    if (forwardOnly && controlFlow.isRetreating(predecessor, block)) {
-                        continue;
-                    }
-                    entry.or(out[predecessor]);
-                }
-                exit.clear();
-                exit.or(entry);
+            for (int block : order) {
+                entry(controlFlow, blocks, block, out, forwardOnly, exit);
                 exit.andNot(blockKill[block]);
                 exit.or(blockGen[block]);
                 if (!exit.equals(out[block])) {
@@ -187,13 +200,12 @@ final class ReachingDefinitions {
             }
         }
         int[][][] reaching = new int[readIds.length][][];
-        BitSet state = new BitSet();
+        BitSet state = new BitSet(total);
         int[] found = new int[16];
         for (ControlFlowGraph.BasicBlock block : blocks) {
-            state.clear();
-            state.or(in[block.index()]);
+            entry(controlFlow, blocks, block.index(), out, forwardOnly, state);
             for (int i = block.start(); i < block.end(); i++) {
-                int[][] here = new int[readIds[i].length][];
+                int[][] here = readIds[i].length == 0 ? NO_READS : new int[readIds[i].length][];
                 for (int r = 0; r < here.length; r++) {
                     int id = readIds[i][r];
                     if (id < 0) {

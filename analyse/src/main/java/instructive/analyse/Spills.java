@@ -164,27 +164,37 @@ public final class Spills {
                 kinds.put(i, Kind.CALL_RESTORE);
             }
         }
-        // The readers of each instruction's result, from the dependency graph's writers.
-        List<List<Integer>> readers = new ArrayList<>();
+        // Moves into vector registers, and the readers of each one's result (from the
+        // dependency graph's writers): few instructions are such moves, so readers are kept
+        // for those alone.
+        boolean[] toVector = new boolean[code.size()];
+        boolean anyToVector = false;
         for (int i = 0; i < code.size(); i++) {
-            readers.add(new ArrayList<>());
-        }
-        for (int i = 0; i < code.size(); i++) {
-            for (int writer : graph.writersOf(i)) {
-                readers.get(writer).add(i);
-            }
-            for (int writer : graph.carriedWritersOf(i)) {
-                readers.get(writer).add(i);
+            if (moves.transfer(code.get(i)).orElse(null) == SpillModel.Direction.TO_VECTOR) {
+                toVector[i] = true;
+                anyToVector = true;
             }
         }
-        for (int i = 0; i < code.size(); i++) {
-            if (moves.transfer(code.get(i)).orElse(null) != SpillModel.Direction.TO_VECTOR) {
-                continue;
+        if (anyToVector) {
+            // Per move, whether it has a reader and whether every reader moves out of a vector.
+            boolean[] read = new boolean[code.size()];
+            boolean[] allFromVector = new boolean[code.size()];
+            java.util.Arrays.fill(allFromVector, true);
+            for (int i = 0; i < code.size(); i++) {
+                for (int[] writers : new int[][] {graph.writersOf(i), graph.carriedWritersOf(i)}) {
+                    for (int writer : writers) {
+                        if (toVector[writer]) {
+                            read[writer] = true;
+                            allFromVector[writer] &= moves.transfer(code.get(i)).orElse(null)
+                                    == SpillModel.Direction.FROM_VECTOR;
+                        }
+                    }
+                }
             }
-            List<Integer> uses = readers.get(i);
-            if (!uses.isEmpty() && uses.stream()
-                    .allMatch(use -> moves.transfer(code.get(use)).orElse(null) == SpillModel.Direction.FROM_VECTOR)) {
-                kinds.put(i, Kind.VECTOR_SPILL);
+            for (int i = 0; i < code.size(); i++) {
+                if (toVector[i] && read[i] && allFromVector[i]) {
+                    kinds.put(i, Kind.VECTOR_SPILL);
+                }
             }
         }
         for (int i = 0; i < code.size(); i++) {

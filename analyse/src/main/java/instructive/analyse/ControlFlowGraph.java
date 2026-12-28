@@ -163,7 +163,9 @@ public final class ControlFlowGraph {
      */
     public boolean runsEveryIteration(int block, Loop loop) {
         boolean latch = false;
-        for (int b = loop.blocks().nextSetBit(0); b >= 0; b = loop.blocks().nextSetBit(b + 1)) {
+        // The loop's own set, not a copy of it (blocks() copies): only read.
+        BitSet members = loop.blocks;
+        for (int b = members.nextSetBit(0); b >= 0; b = members.nextSetBit(b + 1)) {
             if (blocks.get(b).successors().contains(loop.header())) {
                 latch = true;
                 if (!dominates(block, b)) {

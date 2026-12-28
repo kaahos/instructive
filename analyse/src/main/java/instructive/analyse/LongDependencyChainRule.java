@@ -184,7 +184,7 @@ public final class LongDependencyChainRule {
             if (graph.chainLength(i) < minimumChainLength || graph.isExtended(i)) {
                 continue;
             }
-            List<Integer> chain = graph.longestChainEndingAt(i);
+            int[] chain = graph.longestChainArray(i);
             // A chain into a recurrence, such as the first element's load and then the
             // cycle, is part of the recurrence's finding.
             if (containedInAny(chain, reportedInstructions)) {
@@ -192,13 +192,16 @@ public final class LongDependencyChainRule {
             }
             int first = Integer.MAX_VALUE;
             int last = Integer.MIN_VALUE;
+            long chainSamples = 0;
+            List<Instruction> path = new ArrayList<>(chain.length);
             for (int index : chain) {
                 first = Math.min(first, index);
                 last = Math.max(last, index);
+                chainSamples += sampleCounts[index];
+                path.add(graph.instruction(index));
             }
-            List<Instruction> path = instructions(graph, chain);
             findings.add(new DependencyChain(DependencyChain.Kind.STRAIGHT_LINE, path, path,
-                    sum(sampleCounts, chain), before[last + 1] - before[first], Optional.empty(), OptionalLong.empty()));
+                    chainSamples, before[last + 1] - before[first], Optional.empty(), OptionalLong.empty()));
         }
         findings.sort(Comparator.comparingLong(DependencyChain::samples).reversed()
                 .thenComparing(Comparator.comparingInt(DependencyChain::criticalPathLength).reversed()));
@@ -250,6 +253,19 @@ public final class LongDependencyChainRule {
             boolean all = true;
             for (int i = 0, n = indexes.size(); i < n && all; i++) {
                 all = set.get(indexes.get(i));
+            }
+            if (all) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containedInAny(int[] indexes, List<BitSet> sets) {
+        for (BitSet set : sets) {
+            boolean all = true;
+            for (int i = 0; i < indexes.length && all; i++) {
+                all = set.get(indexes[i]);
             }
             if (all) {
                 return true;

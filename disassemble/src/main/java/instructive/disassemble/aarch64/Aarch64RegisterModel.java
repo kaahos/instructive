@@ -4,10 +4,10 @@ import instructive.disassemble.Address;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.MemoryAccess;
 import instructive.disassemble.RegisterModel;
+import instructive.disassemble.RegisterSets;
 import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -94,6 +94,12 @@ public final class Aarch64RegisterModel implements RegisterModel {
     // instruction one after the other.
     private Instruction splitInstruction;
     private List<String> splitOperands;
+    // Where usage() and addresses() build their sets, reused: like kinds, they make an
+    // instance single-threaded.
+    private final RegisterSets.Builder readsScratch = new RegisterSets.Builder();
+    private final RegisterSets.Builder writesScratch = new RegisterSets.Builder();
+    private final RegisterSets.Builder storedScratch = new RegisterSets.Builder();
+    private final RegisterSets.Builder addressesScratch = new RegisterSets.Builder();
 
     private int kinds(String mnemonic) {
         return kinds.computeIfAbsent(mnemonic, m -> (ATOMIC_LOAD.matcher(m).matches() ? ATOMIC_LOAD_KIND : 0)
@@ -122,9 +128,13 @@ public final class Aarch64RegisterModel implements RegisterModel {
         String mnemonic = instruction.mnemonic();
         List<String> operands = operands(instruction);
         int kind = kinds(mnemonic);
-        Set<String> reads = new LinkedHashSet<>();
-        Set<String> writes = new LinkedHashSet<>();
-        Set<String> stored = new LinkedHashSet<>();
+        // Built in this model's scratch sets, then frozen: small, ordered and immutable.
+        RegisterSets.Builder reads = readsScratch;
+        RegisterSets.Builder writes = writesScratch;
+        RegisterSets.Builder stored = storedScratch;
+        reads.clear();
+        writes.clear();
+        stored.clear();
         int memory = memoryOperand(operands);
 
         switch (mnemonic) {
@@ -200,7 +210,7 @@ public final class Aarch64RegisterModel implements RegisterModel {
         if (memory >= 0 && writesBack(operands, memory)) {
             registers(baseRegister(operands.get(memory)), writes);
         }
-        return new RegisterUsage(reads, writes, stored, true);
+        return new RegisterUsage(reads.freeze(), writes.freeze(), stored.freeze(), true);
     }
 
     // Pre-indexed ([xn, #imm]!) or post-indexed ([xn], #imm or [xn], xm) addressing updates
@@ -262,7 +272,8 @@ public final class Aarch64RegisterModel implements RegisterModel {
 
     @Override
     public Set<String> addresses(Instruction instruction) {
-        Set<String> addresses = new LinkedHashSet<>();
+        RegisterSets.Builder addresses = addressesScratch;
+        addresses.clear();
         if (instruction.isDecoded()) {
             // Each "[...]": from a '[' to the next ']'.
             String operands = instruction.operands();
@@ -275,7 +286,7 @@ public final class Aarch64RegisterModel implements RegisterModel {
                 open = operands.indexOf('[', close + 1);
             }
         }
-        return addresses;
+        return addresses.freeze();
     }
 
     private static final Set<String> PAIRS = Set.of("ldp", "ldnp", "ldpsw", "stp", "stnp", "ldxp", "ldaxp", "stxp",

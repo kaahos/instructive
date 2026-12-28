@@ -806,6 +806,38 @@ public final class DependencyGraph {
         return carriedWriters[index];
     }
 
+    /**
+     * The instructions in {@code body} writing {@code register} whose values reach {@code
+     * user}, within an iteration or round a loop, ascending: the union of {@link #writersOf}
+     * and {@link #carriedWritersOf}, both sorted, merged without a set.
+     */
+    int[] writersIn(int user, String register, BitSet body) {
+        int[] within = dependencies[user];
+        int[] carried = carriedWriters[user];
+        int[] writers = null;
+        int count = 0;
+        int a = 0;
+        int b = 0;
+        while (a < within.length || b < carried.length) {
+            int writer;
+            if (b == carried.length || a < within.length && within[a] < carried[b]) {
+                writer = within[a++];
+            } else if (a == within.length || carried[b] < within[a]) {
+                writer = carried[b++];
+            } else {
+                writer = within[a++];
+                b++;
+            }
+            if (body.get(writer) && usage[writer].writes().contains(register)) {
+                if (writers == null) {
+                    writers = new int[within.length + carried.length];
+                }
+                writers[count++] = writer;
+            }
+        }
+        return writers == null ? NONE : count == writers.length ? writers : Arrays.copyOf(writers, count);
+    }
+
     /** The length, in instructions, of the longest straight-line chain ending at {@code index}. */
     public int chainLength(int index) {
         return chainLength[index];
@@ -814,6 +846,16 @@ public final class DependencyGraph {
     /** Whether some later instruction's longest straight-line chain runs through {@code index}. */
     boolean isExtended(int index) {
         return extended[index];
+    }
+
+    /** As {@link #longestChainEndingAt}, unboxed. */
+    int[] longestChainArray(int index) {
+        int[] chain = new int[chainLength[index]];
+        int n = chain.length;
+        for (int i = index; i >= 0; i = longest[i]) {
+            chain[--n] = i;
+        }
+        return chain;
     }
 
     /** The indexes on the longest straight-line chain ending at {@code index}, first to last. */

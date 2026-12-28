@@ -6,8 +6,8 @@ import instructive.analyse.CardMarkModel.Move;
 import instructive.analyse.CardMarkModel.Operation;
 import instructive.disassemble.InstructionKind;
 import instructive.disassemble.RegisterUsage;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -101,43 +101,72 @@ final class CardRoots {
         return cache.computeIfAbsent(user, u -> new HashMap<>()).computeIfAbsent(register, r -> trace(user, r));
     }
 
+    // The breadth-first queue, reused: every (instruction, register) reached is queued once,
+    // so it is also the set of those seen (a handful: depth is bounded).
+    private int[] queuedUsers = new int[16];
+    private String[] queuedRegisters = new String[16];
+    private int[] queuedDepths = new int[16];
+    private int queued;
+
     // Breadth first from `register` at `user`, as {@link #of} describes.
     private Set<Object> trace(int user, String register) {
-        Set<Object> roots = new HashSet<>();
-        Map<Integer, Set<String>> seen = new HashMap<>();
-        ArrayDeque<Step> work = new ArrayDeque<>();
-        work.add(new Step(user, register, 0));
-        seen.computeIfAbsent(user, u -> new HashSet<>()).add(register);
-        while (!work.isEmpty()) {
-            Step step = work.poll();
-            BitSet writers = writers(step.user, step.register);
-            if (writers.isEmpty()) {
-                roots.add(new Invariant(step.register));
+        List<Object> roots = new ArrayList<>();
+        queued = 0;
+        enqueue(user, register, 0);
+        for (int next = 0; next < queued; next++) {
+            int stepUser = queuedUsers[next];
+            String stepRegister = queuedRegisters[next];
+            int depth = queuedDepths[next];
+            int[] writers = writers(stepUser, stepRegister);
+            if (writers.length == 0) {
+                addRoot(roots, new Invariant(stepRegister));
             }
-            for (int writer = writers.nextSetBit(0); writer >= 0; writer = writers.nextSetBit(writer + 1)) {
+            for (int writer : writers) {
                 Operation operation = operation(writer);
                 if (operation instanceof Move move) {
-                    follow(writer, move.source(), step.depth + 1, seen, work);
+                    follow(writer, move.source(), depth + 1);
                 } else if (operation instanceof Add add) {
-                    roots.add(writer);
+                    addRoot(roots, writer);
                     for (String source : add.sources()) {
-                        follow(writer, source, step.depth + 1, seen, work);
+                        follow(writer, source, depth + 1);
                     }
                 } else {
-                    roots.add(writer);
+                    addRoot(roots, writer);
                 }
             }
         }
         return Set.copyOf(roots);
     }
 
-    private record Step(int user, String register, int depth) {}
-
-    private static void follow(int user, String register, int depth, Map<Integer, Set<String>> seen,
-            ArrayDeque<Step> work) {
-        if (depth <= MAXIMUM_DEPTH && seen.computeIfAbsent(user, u -> new HashSet<>()).add(register)) {
-            work.add(new Step(user, register, depth));
+    private static void addRoot(List<Object> roots, Object root) {
+        if (!roots.contains(root)) {
+            roots.add(root);
         }
+    }
+
+    private void follow(int user, String register, int depth) {
+        if (depth > MAXIMUM_DEPTH) {
+            return;
+        }
+        for (int k = 0; k < queued; k++) {
+            if (queuedUsers[k] == user && queuedRegisters[k].equals(register)) {
+                return;
+            }
+        }
+        enqueue(user, register, depth);
+    }
+
+    private void enqueue(int user, String register, int depth) {
+        if (queued == queuedUsers.length) {
+            int length = queued * 2;
+            queuedUsers = Arrays.copyOf(queuedUsers, length);
+            queuedRegisters = Arrays.copyOf(queuedRegisters, length);
+            queuedDepths = Arrays.copyOf(queuedDepths, length);
+        }
+        queuedUsers[queued] = user;
+        queuedRegisters[queued] = register;
+        queuedDepths[queued] = depth;
+        queued++;
     }
 
     /**
@@ -156,14 +185,14 @@ final class CardRoots {
         if (depth > MAXIMUM_DEPTH) {
             return;
         }
-        BitSet writers = writers(user, register);
-        if (writers.isEmpty()) {
+        int[] writers = writers(user, register);
+        if (writers.length == 0) {
             // Not written in the loop: the register itself, such as an object the loop
             // stores into, is the value's source.
             roots.computeIfAbsent(new Invariant(register), root -> (BitSet) path.clone());
         }
         // One path, extended and restored: copied only when a root is recorded.
-        for (int writer = writers.nextSetBit(0); writer >= 0; writer = writers.nextSetBit(writer + 1)) {
+        for (int writer : writers) {
             Operation operation = operation(writer);
             if (path.get(writer)) {
                 continue;
@@ -249,17 +278,9 @@ final class CardRoots {
         return found;
     }
 
-    // The instructions in the body writing `register` that reach `user`.
-    private BitSet writers(int user, String register) {
-        BitSet writers = new BitSet();
-        for (int[] candidates : new int[][] {graph.writersOf(user), graph.carriedWritersOf(user)}) {
-            for (int writer : candidates) {
-                if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
-                    writers.set(writer);
-                }
-            }
-        }
-        return writers;
+    // The instructions in the body writing `register` that reach `user`, ascending.
+    private int[] writers(int user, String register) {
+        return graph.writersIn(user, register, body);
     }
 
     private Operation operation(int i) {
