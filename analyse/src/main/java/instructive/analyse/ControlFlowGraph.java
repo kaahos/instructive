@@ -98,10 +98,13 @@ public final class ControlFlowGraph {
     private final int[] segmentOfBlock;
     private final BitSet patchedEntries;
     private final int[] dominator;
+    // Each instruction's address, ascending (the code is in address order).
+    private final long[] addresses;
 
-    private ControlFlowGraph(List<Instruction> instructions, List<BasicBlock> blocks, int[] blockOf,
+    private ControlFlowGraph(List<Instruction> instructions, long[] addresses, List<BasicBlock> blocks, int[] blockOf,
             int[] segmentOfBlock, BitSet patchedEntries) {
         this.instructions = instructions;
+        this.addresses = addresses;
         this.patchedEntries = patchedEntries;
         this.blocks = blocks;
         this.blockOf = blockOf;
@@ -195,9 +198,9 @@ public final class ControlFlowGraph {
     static ControlFlowGraph of(List<Instruction> instructions, int[] segmentEnds, Map<Integer, Integer> continuations) {
         List<Instruction> code = List.copyOf(instructions);
         int size = code.size();
-        Map<Long, Integer> indexOf = new HashMap<>();
+        long[] addresses = new long[size];
         for (int i = 0; i < size; i++) {
-            indexOf.put(code.get(i).address(), i);
+            addresses[i] = code.get(i).address();
         }
         // Where control goes from each instruction other than by falling through: a direct
         // branch's target in its own segment, and any continuation.
@@ -210,8 +213,8 @@ public final class ControlFlowGraph {
             }
             segmentEnd[i] = segmentEnds[segment];
             Instruction instruction = code.get(i);
-            Integer target = branchTarget(instruction, indexOf);
-            boolean inSegment = target != null && target >= (segment == 0 ? 0 : segmentEnds[segment - 1])
+            int target = branchTarget(instruction, addresses);
+            boolean inSegment = target >= 0 && target >= (segment == 0 ? 0 : segmentEnds[segment - 1])
                     && target < segmentEnd[i];
             Integer continuation = continuations.get(i);
             jumps[i] = inSegment && continuation != null ? new int[] {target, continuation}
@@ -285,7 +288,7 @@ public final class ControlFlowGraph {
             }
             segmentOfBlock[b] = segment;
         }
-        return new ControlFlowGraph(code, List.copyOf(blocks), blockOf, segmentOfBlock, patchedEntries);
+        return new ControlFlowGraph(code, addresses, List.copyOf(blocks), blockOf, segmentOfBlock, patchedEntries);
     }
 
     private static void addEdge(List<List<Integer>> successors, List<List<Integer>> predecessors, int from, int to) {
@@ -295,12 +298,22 @@ public final class ControlFlowGraph {
         }
     }
 
-    // The index of a direct branch's target, if it is one of the instructions.
-    private static Integer branchTarget(Instruction instruction, Map<Long, Integer> indexOf) {
+    // The index of a direct branch's target, if it is one of the instructions, else -1.
+    private static int branchTarget(Instruction instruction, long[] addresses) {
         if (instruction.kind() != InstructionKind.BRANCH && instruction.kind() != InstructionKind.CONDITIONAL_BRANCH) {
-            return null;
+            return -1;
         }
-        return instruction.branchTarget().isPresent() ? indexOf.get(instruction.branchTarget().getAsLong()) : null;
+        return instruction.branchTarget().isPresent() ? indexOf(addresses, instruction.branchTarget().getAsLong()) : -1;
+    }
+
+    private static int indexOf(long[] addresses, long address) {
+        int index = java.util.Arrays.binarySearch(addresses, address);
+        return index >= 0 ? index : -1;
+    }
+
+    /** The index of the instruction at {@code address}, or -1 if none starts there. */
+    public int indexOfAddress(long address) {
+        return indexOf(addresses, address);
     }
 
     private static boolean isCall(Instruction instruction) {

@@ -266,7 +266,8 @@ public final class Analysis {
      */
     public record Finding(String rule, long samples, String summary, List<Long> addresses) {
         public Finding {
-            addresses = List.copyOf(addresses);
+            // Analysis's own lists are immutable already, and unboxed: copying would box them.
+            addresses = addresses instanceof Addresses ? addresses : List.copyOf(addresses);
         }
 
         /** A finding implicating no instruction in particular. */
@@ -518,7 +519,7 @@ public final class Analysis {
     }
 
     // The distinct addresses of the instructions (nulls left out), ascending: sorted as
-    // primitives and boxed once, since every finding has a list (most are minor ones,
+    // primitives and kept unboxed, since every finding has a list (most are minor ones,
     // never printed).
     private static List<Long> addresses(List<Instruction> instructions) {
         long[] addresses = new long[instructions.size()];
@@ -535,11 +536,50 @@ public final class Analysis {
                 addresses[distinct++] = addresses[i];
             }
         }
-        Long[] boxed = new Long[distinct];
-        for (int i = 0; i < distinct; i++) {
-            boxed[i] = addresses[i];
+        if (distinct == 0) {
+            return List.of();
         }
-        return List.of(boxed);
+        return new Addresses(distinct == addresses.length ? addresses : Arrays.copyOf(addresses, distinct));
+    }
+
+    // A finding's addresses, boxed only when read: every finding has a list and most are
+    // minor ones, never printed. Immutable, ascending, distinct; equal to any list of the
+    // same addresses.
+    private static final class Addresses extends java.util.AbstractList<Long> implements java.util.RandomAccess {
+        private final long[] addresses;
+
+        Addresses(long[] addresses) {
+            this.addresses = addresses;
+        }
+
+        @Override
+        public Long get(int index) {
+            return addresses[index];
+        }
+
+        @Override
+        public int size() {
+            return addresses.length;
+        }
+
+        @Override
+        public int indexOf(Object o) {
+            if (o instanceof Long address) {
+                int index = Arrays.binarySearch(addresses, address);
+                return index >= 0 ? index : -1;
+            }
+            return -1;
+        }
+
+        @Override
+        public int lastIndexOf(Object o) {
+            return indexOf(o);
+        }
+
+        @Override
+        public boolean contains(Object o) {
+            return indexOf(o) >= 0;
+        }
     }
 
     @SafeVarargs
@@ -658,11 +698,12 @@ public final class Analysis {
                         chain.carriedRegister().orElse("?"), list(chain.criticalPath(), 6), chain.samples(),
                         chain.spanSamples(), chain.length());
             }
+            // The commonest finding (most are minor): concatenated, as String.format would
+            // give it, without parsing the format.
             List<Instruction> path = chain.criticalPath();
-            return String.format(Locale.ROOT, "%s..%s: straight-line chain of %d dependent instructions; %d of the "
-                            + "span's %d samples on it",
-                    at(path.get(0)), at(path.get(path.size() - 1)), chain.criticalPathLength(), chain.samples(),
-                    chain.spanSamples());
+            return at(path.get(0)) + ".." + at(path.get(path.size() - 1)) + ": straight-line chain of "
+                    + chain.criticalPathLength() + " dependent instructions; " + chain.samples() + " of the span's "
+                    + chain.spanSamples() + " samples on it";
         }
 
         String notUnrolled(NotUnrolledLoop loop) {

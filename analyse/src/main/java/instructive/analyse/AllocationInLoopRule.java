@@ -182,7 +182,7 @@ public final class AllocationInLoopRule {
         final BitSet body;
         // roots(user, register), by user then register: the walk starts afresh at each, so
         // its result depends on nothing else.
-        final Map<Integer, Map<String, Map<Integer, BitSet>>> cache = new HashMap<>();
+        final RegisterCache<Map<Integer, BitSet>> cache = new RegisterCache<>();
 
         Tracer(DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
             this.graph = graph;
@@ -291,7 +291,7 @@ public final class AllocationInLoopRule {
         // one can reach where the control flow graph lets an uncommon trap's call fall
         // through; the callers pick the one with the shape they need.
         private Map<Integer, BitSet> roots(int user, String register) {
-            return cache.computeIfAbsent(user, u -> new HashMap<>()).computeIfAbsent(register, r -> {
+            return cache.get(user, register, r -> {
                 Map<Integer, BitSet> roots = new LinkedHashMap<>();
                 roots(user, r, new BitSet(), roots, 0);
                 return Collections.unmodifiableMap(roots);

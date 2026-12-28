@@ -121,16 +121,8 @@ public final class SlowInstructionRule {
             total += samples[i];
         }
         Optional<InstructionCosts.Cost>[] cost = costs(code);
-        // Users of each instruction's result within an iteration.
-        List<List<Integer>> users = new ArrayList<>();
-        for (int i = 0; i < code.size(); i++) {
-            users.add(new ArrayList<>());
-        }
-        for (int i = 0; i < code.size(); i++) {
-            for (int writer : dependencies.writersOf(i)) {
-                users.get(writer).add(i);
-            }
-        }
+        // Each instruction's users within an iteration: dependencies.users(i), ascending.
+        DependencyGraph users = dependencies;
 
         List<SlowInstructions> findings = new ArrayList<>();
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
@@ -170,7 +162,7 @@ public final class SlowInstructionRule {
     }
 
     private Optional<SlowInstructions> analyse(ControlFlowGraph controlFlow, Optional<InstructionCosts.Cost>[] cost,
-            long[] samples, List<List<Integer>> users, DependencyGraph dependencies, BitSet region, int loop,
+            long[] samples, DependencyGraph users, DependencyGraph dependencies, BitSet region, int loop,
             long header, long regionSamples, long total) {
         List<Instruction> code = controlFlow.instructions();
         int[] latencies = region.stream().filter(i -> isCompute(code.get(i), cost[i]))
@@ -227,7 +219,7 @@ public final class SlowInstructionRule {
             for (int step = 0; step < DEPENDENT_STEPS && !frontier.isEmpty(); step++) {
                 List<Integer> next = new ArrayList<>();
                 for (int producer : frontier) {
-                    for (int user : users.get(producer)) {
+                    for (int user : users.users(producer)) {
                         if (region.get(user) && !reached.get(user)) {
                             reached.set(user);
                             next.add(user);

@@ -36,7 +36,7 @@ final class CardRoots {
     private final List<Optional<Operation>> described;
     private final BitSet body;
     // The roots of (user, register), by user then register.
-    private final Map<Integer, Map<String, Set<Object>>> cache = new HashMap<>();
+    private final RegisterCache<Set<Object>> cache = new RegisterCache<>();
     // Built on first use: each root of a reference store's address, with the stores whose
     // address it is a root of; each root of a card index's source, with those card indexes.
     // A barrier then looks its store up by its own roots instead of asking every store.
@@ -98,7 +98,7 @@ final class CardRoots {
      * more within the depth.
      */
     Set<Object> of(int user, String register) {
-        return cache.computeIfAbsent(user, u -> new HashMap<>()).computeIfAbsent(register, r -> trace(user, r));
+        return cache.get(user, register, r -> trace(user, r));
     }
 
     // The breadth-first queue, reused: every (instruction, register) reached is queued once,

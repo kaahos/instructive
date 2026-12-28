@@ -103,16 +103,8 @@ public final class MissedReductionVectorisationRule {
             sum += sampleCount.applyAsLong(instruction);
         }
         long total = sum;
-        // Each instruction's users within an iteration.
-        List<List<Integer>> users = new ArrayList<>();
-        for (int i = 0; i < code.size(); i++) {
-            users.add(new ArrayList<>());
-        }
-        for (int i = 0; i < code.size(); i++) {
-            for (int writer : graph.writersOf(i)) {
-                users.get(writer).add(i);
-            }
-        }
+        // Each instruction's users within an iteration: graph.users(i), ascending.
+        DependencyGraph users = graph;
 
         Map<Integer, Loop> loops = new HashMap<>();
         Set<List<Integer>> chains = new HashSet<>();
@@ -182,7 +174,7 @@ public final class MissedReductionVectorisationRule {
     private record Chain(String operation, BitSet body, BitSet cycle, List<Integer> reductions, List<Operand> elements) {}
 
     // The cycle as a chain of one reduction, or null if it isn't one.
-    private Chain chain(DependencyGraph graph, BitSet body, List<List<Integer>> users, List<Integer> cycle) {
+    private Chain chain(DependencyGraph graph, BitSet body, DependencyGraph users, List<Integer> cycle) {
         String operation = null;
         List<Integer> reductions = new ArrayList<>();
         List<Operand> elements = new ArrayList<>();
@@ -229,7 +221,7 @@ public final class MissedReductionVectorisationRule {
         // iteration. Anything else (a prefix sum's stores) makes it a scan.
         for (int position = 0; position < cycle.size(); position++) {
             int next = position + 1 < cycle.size() ? cycle.get(position + 1) : -1;
-            for (int user : users.get(cycle.get(position))) {
+            for (int user : users.users(cycle.get(position))) {
                 if (body.get(user) && user != next) {
                     return null;
                 }

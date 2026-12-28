@@ -75,10 +75,6 @@ public final class FailedCheckRule {
         ControlFlowGraph controlFlow = graphs.controlFlow();
         DependencyGraph graph = graphs.dependencies();
         List<Instruction> code = controlFlow.instructions();
-        Map<Long, Integer> indexOf = new HashMap<>();
-        for (int i = 0; i < code.size(); i++) {
-            indexOf.put(code.get(i).address(), i);
-        }
 
         // Every branch to a failure path, and the instructions on those paths.
         Map<Integer, FailurePath> paths = new HashMap<>();
@@ -89,11 +85,11 @@ public final class FailedCheckRule {
             if (branch.kind() != InstructionKind.CONDITIONAL_BRANCH || branch.branchTarget().isEmpty()) {
                 continue;
             }
-            Integer target = indexOf.get(branch.branchTarget().getAsLong());
-            if (target == null || target <= i) {
+            int target = controlFlow.indexOfAddress(branch.branchTarget().getAsLong());
+            if (target < 0 || target <= i) {
                 continue;
             }
-            FailurePath path = paths.computeIfAbsent(target, t -> failurePath(code, indexOf, t));
+            FailurePath path = paths.computeIfAbsent(target, t -> failurePath(code, controlFlow, t));
             if (path != null) {
                 branches.add(i);
                 onFailurePaths.or(path.instructions());
@@ -113,7 +109,7 @@ public final class FailedCheckRule {
             if (onFailurePaths.get(i)) {
                 continue;
             }
-            int target = indexOf.get(code.get(i).branchTarget().getAsLong());
+            int target = controlFlow.indexOfAddress(code.get(i).branchTarget().getAsLong());
             FailurePath path = paths.get(target);
             FailedCheck.Kind kind;
             if (rangeChecks.get(i) || isLengthTest(code, graph, i, rangeChecks)) {
@@ -142,7 +138,7 @@ public final class FailedCheckRule {
         List<FailedCheck> findings = new ArrayList<>();
         for (Map.Entry<List<Object>, List<Integer>> group : groups.entrySet()) {
             FailedCheck.Kind kind = (FailedCheck.Kind) group.getKey().get(0);
-            int target = indexOf.get(code.get(group.getValue().get(0)).branchTarget().getAsLong());
+            int target = controlFlow.indexOfAddress(code.get(group.getValue().get(0)).branchTarget().getAsLong());
             FailurePath path = paths.get(target);
             BitSet hot = new BitSet();
             boolean inLoop = false;
@@ -176,7 +172,7 @@ public final class FailedCheckRule {
     // Follows the code from `start`, through unconditional branches within the method and
     // past conditional ones, until it returns, traps or leaves the method: a failure path
     // if it traps, or leaves after popping the frame.
-    private FailurePath failurePath(List<Instruction> code, Map<Long, Integer> indexOf, int start) {
+    private FailurePath failurePath(List<Instruction> code, ControlFlowGraph controlFlow, int start) {
         BitSet visited = new BitSet();
         boolean teardown = false;
         int i = start;
@@ -202,9 +198,9 @@ public final class FailedCheckRule {
                     return null;
                 }
                 case BRANCH -> {
-                    Integer target = instruction.branchTarget().isPresent()
-                            ? indexOf.get(instruction.branchTarget().getAsLong()) : null;
-                    if (target == null) {
+                    int target = instruction.branchTarget().isPresent()
+                            ? controlFlow.indexOfAddress(instruction.branchTarget().getAsLong()) : -1;
+                    if (target < 0) {
                         return teardown ? new FailurePath(FailedCheck.Failure.THROW, OptionalInt.empty(), visited) : null;
                     }
                     i = target;

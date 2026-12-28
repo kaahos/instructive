@@ -260,14 +260,25 @@ public final class Aarch64RegisterModel implements RegisterModel {
             } else if (c == ']' || c == '}') {
                 depth--;
             } else if (c == ',' && depth == 0) {
-                result.add(operands.substring(start, i).trim());
+                result.add(trimmed(operands, start, i));
                 start = i + 1;
             }
         }
         if (start < operands.length()) {
-            result.add(operands.substring(start).trim());
+            result.add(trimmed(operands, start, operands.length()));
         }
         return result;
+    }
+
+    // operands.substring(start, end).trim(), without the untrimmed copy.
+    private static String trimmed(String operands, int start, int end) {
+        while (start < end && operands.charAt(start) <= ' ') {
+            start++;
+        }
+        while (end > start && operands.charAt(end - 1) <= ' ') {
+            end--;
+        }
+        return operands.substring(start, end);
     }
 
     @Override

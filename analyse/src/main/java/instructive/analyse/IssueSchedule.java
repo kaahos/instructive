@@ -183,8 +183,9 @@ public final class IssueSchedule {
     private final List<Arm> arms = new ArrayList<>();
     private final List<BackEdge> backEdges = new ArrayList<>();
     private final List<Link> links = new ArrayList<>();
-    private final Map<Integer, Integer> firstRows = new HashMap<>();
-    private final Map<Integer, Integer> lastRows = new HashMap<>();
+    // Per block, its first and last rows, or -1 if it wasn't scheduled.
+    private final int[] firstRows;
+    private final int[] lastRows;
     private boolean[] greyedBlocks = new boolean[0];
     // Per block, computed on first use: forward successors in the region, forward reach,
     // and for a fork its arms' own blocks.
@@ -203,7 +204,7 @@ public final class IssueSchedule {
     // The ids of the names that are frame slots outside loops (MemoryLocations.outsideSlot),
     // which a change of frame invalidates. Shared with scratch schedules, like names.
     private final BitSet outsideSlots;
-    private final Map<String, Integer> kinds;
+    private final Map<Kind, Integer> kinds;
     // Reused by schedule(): a row's dependencies before they become its lists.
     private int[] dependencyScratch = new int[8];
     private int[] addressScratch = new int[8];
@@ -242,6 +243,10 @@ public final class IssueSchedule {
         forwardSuccessors = new List[blocks];
         forwardReach = new BitSet[blocks];
         ownBlocks = new List[blocks];
+        firstRows = new int[blocks];
+        lastRows = new int[blocks];
+        Arrays.fill(firstRows, -1);
+        Arrays.fill(lastRows, -1);
         blockSamples = blockSamples(controlFlow, samples);
         paths = countPaths();
     }
@@ -268,6 +273,10 @@ public final class IssueSchedule {
         this.forwardSuccessors = original.forwardSuccessors;
         this.forwardReach = original.forwardReach;
         this.ownBlocks = original.ownBlocks;
+        this.firstRows = new int[original.firstRows.length];
+        this.lastRows = new int[original.lastRows.length];
+        Arrays.fill(firstRows, -1);
+        Arrays.fill(lastRows, -1);
         this.blockSamples = original.blockSamples;
         this.paths = original.paths;
     }
@@ -277,7 +286,10 @@ public final class IssueSchedule {
      * address registers and any predicate or mask it reads), empty unless it may load; whether
      * it is split into a load and an operation; its lanes; its throughput kind.
      */
-    private record Decoded(RegisterUsage usage, Set<String> loadInputs, boolean split, int lanes, String kind,
+    // A throughput kind: forms of one mnemonic can cost differently (add with a shift).
+    private record Kind(String mnemonic, double reciprocalThroughput) {}
+
+    private record Decoded(RegisterUsage usage, Set<String> loadInputs, boolean split, int lanes,
             int kindId, int[] reads, boolean[] readIsLoadInput, int[] loadInputIds, int[] writes) {
     }
 
@@ -317,7 +329,7 @@ public final class IssueSchedule {
                         && usage.reads().stream().anyMatch(read -> !addresses.contains(read));
             }
             // Forms of one mnemonic can cost differently (add with a shift): a kind is both.
-            String kind = instruction.mnemonic() + "/" + reciprocal;
+            Kind kind = new Kind(instruction.mnemonic(), reciprocal);
             Integer kindId = kinds.get(kind);
             if (kindId == null) {
                 kindId = kinds.size();
@@ -340,7 +352,7 @@ public final class IssueSchedule {
             for (String write : usage.writes()) {
                 writes[r++] = nameId(write);
             }
-            d = new Decoded(usage, loadInputs, split, lanes(instruction, sveVectorBytes), kind, kindId, reads,
+            d = new Decoded(usage, loadInputs, split, lanes(instruction, sveVectorBytes), kindId, reads,
                     readIsLoadInput, loadInputIds, writes);
             decoded[index] = d;
         }
@@ -599,14 +611,14 @@ public final class IssueSchedule {
     private boolean throughputAllows(List<Integer> path, int r, int start) {
         Row row = rows.get(r);
         double reciprocal = row.cost().map(InstructionCosts.Cost::reciprocalThroughput).orElse(1.0);
-        String kind = controlFlow.instructions().get(row.instruction()).mnemonic() + "/" + reciprocal;
+        // The same kind: the same mnemonic and reciprocal throughput, as decoded() numbers them.
+        int kind = decoded(row.instruction()).kindId();
         double share = Math.min(1, reciprocal);
         int span = Math.max(1, (int) Math.ceil(reciprocal - EPSILON));
         Map<Integer, Double> used = new HashMap<>();
         for (int other : path) {
             Row o = rows.get(other);
-            if (other != r && (controlFlow.instructions().get(o.instruction()).mnemonic() + "/"
-                    + o.cost().map(InstructionCosts.Cost::reciprocalThroughput).orElse(1.0)).equals(kind)) {
+            if (other != r && decoded(o.instruction()).kindId() == kind) {
                 for (int c = o.start(); c < o.start() + span; c++) {
                     used.merge(c, share, Double::sum);
                 }
@@ -742,7 +754,7 @@ public final class IssueSchedule {
                 predecessors.get(successor).add(b);
             }
         }
-        Map<Integer, State> ends = new HashMap<>();
+        State[] ends = new State[count];
         long[] heat = new long[count];
         ArrayDeque<Integer> ready = new ArrayDeque<>();
         ready.push(entry);
@@ -774,7 +786,7 @@ public final class IssueSchedule {
                     from = predecessor;
                 }
             }
-            State state = from < 0 ? new State() : ends.get(from).copy();
+            State state = from < 0 ? new State() : ends[from].copy();
             heat[block] = (from < 0 ? 0 : heat[from]) + blockSamples(block);
             ControlFlowGraph.BasicBlock current = controlFlow.blocks().get(block);
             List<Integer> exits = new ArrayList<>();
@@ -788,16 +800,16 @@ public final class IssueSchedule {
                 schedule(i, block, state, greyedBlocks[block], i == current.end() - 1 ? exits : List.of());
             }
             int last = rows.size() - 1;
-            firstRows.put(block, first);
-            lastRows.put(block, last);
+            firstRows[block] = first;
+            lastRows[block] = last;
             spans.add(new BlockSpan(block, first, last));
             for (int successor : current.successors()) {
                 if (region.get(successor) && controlFlow.isRetreating(block, successor)
-                        && firstRows.containsKey(successor)) {
-                    backEdges.add(new BackEdge(last, firstRows.get(successor)));
+                        && firstRows[successor] >= 0) {
+                    backEdges.add(new BackEdge(last, firstRows[successor]));
                 }
             }
-            ends.put(block, state);
+            ends[block] = state;
             List<Integer> next = forwardSuccessors(block);
             for (int s = next.size() - 1; s >= 0; s--) {
                 if (--waiting[next.get(s)] == 0) {
@@ -805,10 +817,13 @@ public final class IssueSchedule {
                 }
             }
         }
-        for (int block : firstRows.keySet()) {
+        for (int block = 0; block < firstRows.length; block++) {
+            if (firstRows[block] < 0) {
+                continue;
+            }
             for (int successor : forwardSuccessors(block)) {
-                if (firstRows.containsKey(successor)) {
-                    links.add(new Link(lastRows.get(block), firstRows.get(successor)));
+                if (firstRows[successor] >= 0) {
+                    links.add(new Link(lastRows[block], firstRows[successor]));
                 }
             }
         }
@@ -887,7 +902,7 @@ public final class IssueSchedule {
         List<Arm> found = new ArrayList<>();
         for (int fork = reachable.nextSetBit(0); fork >= 0; fork = reachable.nextSetBit(fork + 1)) {
             List<Integer> next = forwardSuccessors(fork);
-            if (next.size() < 2 || !firstRows.containsKey(fork)) {
+            if (next.size() < 2 || firstRows[fork] < 0) {
                 continue;
             }
             List<BitSet> own = ownBlocks(fork);
@@ -896,10 +911,10 @@ public final class IssueSchedule {
                 int firstRow = Integer.MAX_VALUE;
                 int lastRow = -1;
                 for (int b = own.get(s).nextSetBit(0); b >= 0; b = own.get(s).nextSetBit(b + 1)) {
-                    if (firstRows.containsKey(b)) {
+                    if (firstRows[b] >= 0) {
                         blocks.add(b);
-                        firstRow = Math.min(firstRow, firstRows.get(b));
-                        lastRow = Math.max(lastRow, lastRows.get(b));
+                        firstRow = Math.min(firstRow, firstRows[b]);
+                        lastRow = Math.max(lastRow, lastRows[b]);
                     }
                 }
                 if (blocks.isEmpty()) {
@@ -1304,7 +1319,7 @@ public final class IssueSchedule {
      */
     public List<List<Integer>> pathRows(int limit) {
         List<List<Integer>> paths = new ArrayList<>();
-        if (!firstRows.containsKey(entry)) {
+        if (firstRows[entry] < 0) {
             return paths;
         }
         enumerate(entry, new ArrayList<>(), block -> true, block -> scheduledSuccessors(block).isEmpty(), paths, limit);
@@ -1314,7 +1329,7 @@ public final class IssueSchedule {
     private List<Integer> scheduledSuccessors(int block) {
         List<Integer> next = new ArrayList<>();
         for (int successor : forwardSuccessors(block)) {
-            if (firstRows.containsKey(successor)) {
+            if (firstRows[successor] >= 0) {
                 next.add(successor);
             }
         }
@@ -1343,7 +1358,7 @@ public final class IssueSchedule {
     private List<Integer> rowsOf(List<Integer> blocks) {
         List<Integer> path = new ArrayList<>();
         for (int b : blocks) {
-            for (int r = firstRows.get(b); r <= lastRows.get(b); r++) {
+            for (int r = firstRows[b]; r <= lastRows[b]; r++) {
                 path.add(r);
             }
         }
@@ -1352,9 +1367,9 @@ public final class IssueSchedule {
 
     // Whether a block ends an iteration: it branches back to the region's entry.
     private boolean isLatch(int block) {
-        int last = lastRows.get(block);
+        int last = lastRows[block];
         for (BackEdge edge : backEdges) {
-            if (edge.fromRow() == last && edge.toRow() == firstRows.get(entry)) {
+            if (edge.fromRow() == last && edge.toRow() == firstRows[entry]) {
                 return true;
             }
         }
@@ -1373,7 +1388,7 @@ public final class IssueSchedule {
      * path's alone. Empty if there are no rows.
      */
     public Optional<InferredIpc> inferredIpc() {
-        if (rows.isEmpty() || !firstRows.containsKey(entry)) {
+        if (rows.isEmpty() || firstRows[entry] < 0) {
             return Optional.empty();
         }
         java.util.function.IntPredicate taken = block -> !greyedBlocks[block];
@@ -1405,8 +1420,10 @@ public final class IssueSchedule {
             measured.add(new InferredIpc.Path(path, cycles, width(pathRows), iterates, pathSamples, repeated));
         }
         long regionSamples = 0;
-        for (int b : firstRows.keySet()) {
-            regionSamples += blockSamples(b);
+        for (int b = 0; b < firstRows.length; b++) {
+            if (firstRows[b] >= 0) {
+                regionSamples += blockSamples(b);
+            }
         }
         Instruction first = controlFlow.instructions().get(controlFlow.blocks().get(entry).start());
         return Optional.of(new InferredIpc(loop >= 0, first.address(), measured, takenPaths, paths(), regionSamples,
