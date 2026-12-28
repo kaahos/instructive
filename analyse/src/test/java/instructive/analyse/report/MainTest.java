@@ -115,7 +115,9 @@ class MainTest {
         Path file = directory.resolve(arch + "-memory.rec");
         RecordingWriter.write(new Recording(environment, List.of(new Window(1_000_000_000L, 2_000_000_000L,
                 histogram.count() + field.count(), 0, 0, 0, 0, List.of(histogram, field)))), file);
-        String output = run(0, "hotspots", file.toString());
+        // With every finding: on x86-64 the field's samples skid past its chain (29 of 32 on
+        // the loop's branch), so the finding covers under 1% of them.
+        String output = run(0, "hotspots", file.toString(), "--all-findings");
         boolean aarch64 = arch.equals("aarch64");
         // The histogram's recurrence holds if its indexes repeat; so does its lower IPC.
         assertTrue(output.contains("carried through memory at " + (aarch64 ? "[x2 + 4*? + 0x10]" : "[rdx + 4*? + 0x10]")

@@ -144,14 +144,40 @@ public final class DependencyGraph {
             reads = new String[size][];
             String[][] writes = new String[size][];
             boolean[] known = new boolean[size];
+            String stackPointer = registers.stackPointer().orElse(null);
             for (int i = 0; i < size; i++) {
                 usage[i] = registers.usage(instructions.get(i));
                 reads[i] = sortedDistinct(usage[i].reads(), NO_LOCATIONS);
-                writes[i] = distinct(usage[i].writes(), NO_LOCATIONS);
+                writes[i] = withoutStackPointer(distinct(usage[i].writes(), NO_LOCATIONS), stackPointer);
                 known[i] = usage[i].known();
             }
             definitions = new ReachingDefinitions(controlFlow, known, reads, writes);
         }
+    }
+
+    // The stack pointer carries no value from one instruction to another. Compiled Java code
+    // sets it in the prologue and every push around a call has its pop (stp x0, x14,
+    // [sp, #-0x10]! ... ldp x0, x14, [sp], #0x10; push/pop, call/ret on x86), so it is the
+    // same at every instruction of the body: the frame's base, not a value the code
+    // computes. Written by a push, it would make what's loaded from the stack after it depend
+    // on the registers pushed, and close cycles through sp round every loop with a slow-path
+    // call: 78% of the recurrences of a javac recording, none of them real.
+    private static String[] withoutStackPointer(String[] writes, String stackPointer) {
+        if (stackPointer == null) {
+            return writes;
+        }
+        for (int k = 0; k < writes.length; k++) {
+            if (writes[k].equals(stackPointer)) {
+                if (writes.length == 1) {
+                    return NO_LOCATIONS;
+                }
+                String[] without = new String[writes.length - 1];
+                System.arraycopy(writes, 0, without, 0, k);
+                System.arraycopy(writes, k + 1, without, k, writes.length - k - 1);
+                return without;
+            }
+        }
+        return writes;
     }
 
     // The graph with memory if memory isn't null, else the register graph.

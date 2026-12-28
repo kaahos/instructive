@@ -9,7 +9,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
 import instructive.disassemble.aarch64.Aarch64Disassembler;
+import instructive.disassemble.RegisterModel;
 import instructive.disassemble.aarch64.Aarch64RegisterModel;
+import instructive.disassemble.x86.X86Disassembler;
+import instructive.disassemble.x86.X86RegisterModel;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -191,6 +194,56 @@ class LongDependencyChainRuleTest {
         List<Instruction> instructions = decode("20 84 40 f8", "20 84 40 f8", "20 84 40 f8", "20 84 40 f8");
         DependencyGraph graph = DependencyGraph.of(instructions, registers);
         assertEquals(4, graph.chainLength(3));
+    }
+
+    // A loop with a slow-path call, as C2 compiles one (Infer$GraphSolver$InferenceGraph.initNodes):
+    // a value loaded from the frame is pushed with the registers live across the call and
+    // popped after it.
+    static final String[] PUSH_AROUND_CALL_LOOP = {
+        "ea 27 40 f9", // +0x0  ldr x10, [sp, #0x48]
+        "4a 0d 40 b9", // +0x4  ldr w10, [x10, #0xc]
+        "4e 05 00 11", // +0x8  add w14, w10, #0x1
+        "e0 3b bf a9", // +0xc  stp x0, x14, [sp, #-0x10]!
+        "40 00 00 94", // +0x10 bl 0x1110
+        "e0 3b c1 a8", // +0x14 ldp x0, x14, [sp], #0x10
+        "42 04 00 f1", // +0x18 subs x2, x2, #0x1
+        "21 ff ff 54", // +0x1c b.ne 0x1000
+    };
+
+    // The same on x86-64: push r14, call, pop r14.
+    static final String[] X86_PUSH_AROUND_CALL_LOOP = {
+        "4c 8b 54 24 48", // +0x0  mov r10, qword ptr [rsp + 0x48]
+        "45 8b 52 0c", //    +0x5  mov r10d, dword ptr [r10 + 0xc]
+        "45 8d 72 01", //    +0x9  lea r14d, [r10 + 0x1]
+        "41 56", //          +0xd  push r14
+        "e8 00 01 00 00", // +0xf  call 0x1114
+        "41 5e", //          +0x14 pop r14
+        "48 ff ca", //       +0x16 dec rdx
+        "75 e5", //          +0x19 jne 0x1000
+    };
+
+    @Test
+    void theStackPointerCarriesNothingRoundALoop() {
+        // Pushing x14 moves sp, but the next iteration's load from [sp, #0x48] doesn't
+        // depend on what was pushed: every push has its pop, and sp is the frame's base.
+        // Taken as a dependency, it closed a cycle through sp: ldr, ldr, add, stp, ldp.
+        assertNoStackPointerCycle(decode(PUSH_AROUND_CALL_LOOP), registers, "x2");
+        assertNoStackPointerCycle(Listing.decode(new X86Disassembler(), X86_PUSH_AROUND_CALL_LOOP), new X86RegisterModel(),
+                "rdx");
+    }
+
+    private static void assertNoStackPointerCycle(List<Instruction> loop, RegisterModel registers, String counter) {
+        DependencyGraph graph = DependencyGraph.of(loop, registers);
+        assertEquals(List.of(counter), graph.recurrences().stream().map(DependencyGraph.Recurrence::register).toList());
+        // The load from the frame depends on nothing in the loop, within an iteration or
+        // round it; the push still depends on the value it stores.
+        assertArrayEquals(new int[0], graph.dependencies(0));
+        assertArrayEquals(new int[0], graph.loopCarriedDependencies(0));
+        assertArrayEquals(new int[] {2}, graph.dependencies(3));
+        assertEquals(4, graph.chainLength(3));
+        assertEquals(List.of(), new LongDependencyChainRule(2, 1).apply(loop, registers).stream()
+                .filter(chain -> chain.kind() == DependencyChain.Kind.LOOP_CARRIED && chain.length() > 1).toList());
+        assertEquals(List.of(), new PointerChasingRule().apply(loop, registers));
     }
 
     @Test
