@@ -3006,7 +3006,10 @@ recording: the rule is tested on `x86/add.tsv` with samples moved into its post-
 it, and is written to be driven by an agent as much as by a person. Attaching speaks
 HotSpot's attach protocol directly, so it needs only Python 3 and the agent jar, never a
 JVM of its own; analysing a recording needs a JVM (17+) and the `analyse`, `disassemble` and
-`recording` jars, and can happen anywhere. Each release on GitHub has the script and its
+`recording` jars, and can happen anywhere. Built with `-Pinstructive.nativeImage=true` (see
+Building), the tool also holds `lib/instructive-analyse`, the analysis compiled ahead of time
+by GraalVM's native-image, which it runs instead of a JVM: a short analysis no longer waits for
+the JIT compiler (`INSTRUCTIVE_ANALYSE=java` picks the JVM anyway). Each release on GitHub has the script and its
 jars as `instructive-<version>.tar.gz`: `tar -xzf` it and run
 `instructive-<version>/bin/instructive`.
 
@@ -3291,6 +3294,9 @@ schedule the caller chooses. `RecordingReader` and `RecordingWriter` are in the
 ./gradlew build                  # builds everything and runs the tests
 ./gradlew :cli:dist              # the command-line tool, in cli/build/instructive
 ./gradlew :cli:distTar           # ... packed as cli/build/distributions/instructive-<version>.tar.gz
+./gradlew :cli:dist -Pinstructive.nativeImage=true -Pinstructive.graalvmHome=<GraalVM 25>
+                                 # ... with the analysis as a native executable for this machine
+./gradlew :analyse:nativeImageTest -Pinstructive.graalvmHome=<GraalVM 25>   # MainTest run by it
 scripts/test-linux.sh            # the same on Linux x86-64 and AArch64, in Docker
 DISTRO=alpine JDK=17 scripts/test-linux.sh arm64   # musl, JDK 17, AArch64
 ```
