@@ -44,21 +44,28 @@ final class ReachingDefinitions {
         Map<String, Integer> ids = new HashMap<>();
         this.ids = ids;
         int[] counts = new int[16];
+        // Each instruction's written names, numbered as they're met.
+        int[][] writtenIds = new int[size][];
+        this.writtenIds = writtenIds;
         for (int i = 0; i < size; i++) {
-            if (!known[i]) {
+            if (!known[i] || writes[i].length == 0) {
+                writtenIds[i] = NONE;
                 continue;
             }
-            for (String name : writes[i]) {
-                Integer id = ids.get(name);
+            int[] written = new int[writes[i].length];
+            for (int k = 0; k < written.length; k++) {
+                Integer id = ids.get(writes[i][k]);
                 if (id == null) {
                     id = ids.size();
-                    ids.put(name, id);
+                    ids.put(writes[i][k], id);
                     if (id == counts.length) {
                         counts = java.util.Arrays.copyOf(counts, id * 2);
                     }
                 }
                 counts[id]++;
+                written[k] = id;
             }
+            writtenIds[i] = written;
         }
         int names = ids.size();
         int[] start = new int[names + 1];
@@ -66,41 +73,32 @@ final class ReachingDefinitions {
             start[n + 1] = start[n] + counts[n];
         }
         int total = start[names];
-        // Each definition's instruction; each instruction's written names and definitions.
+        // Each definition's instruction; each instruction's definitions.
         int[] instruction = new int[total];
-        int[][] writtenIds = new int[size][];
-        this.writtenIds = writtenIds;
         int[][] definitions = new int[size][];
         int[] next = java.util.Arrays.copyOf(start, names);
         for (int i = 0; i < size; i++) {
-            if (!known[i] || writes[i].length == 0) {
-                writtenIds[i] = NONE;
+            if (writtenIds[i].length == 0) {
                 definitions[i] = NONE;
                 continue;
             }
-            writtenIds[i] = new int[writes[i].length];
-            definitions[i] = new int[writes[i].length];
-            for (int k = 0; k < writes[i].length; k++) {
-                int id = ids.get(writes[i][k]);
-                int definition = next[id]++;
+            definitions[i] = new int[writtenIds[i].length];
+            for (int k = 0; k < writtenIds[i].length; k++) {
+                int definition = next[writtenIds[i][k]]++;
                 instruction[definition] = i;
-                writtenIds[i][k] = id;
                 definitions[i][k] = definition;
             }
         }
         // Moving the stack pointer kills the frame's definitions but leaves, for
         // instance, a field stored before a call visible to a load after it: the frame's
-        // names, and the definitions of them.
-        BitSet frame = new BitSet();
+        // names.
         int[] frameIds = NONE;
         if (memory != null) {
             int[] found = new int[names];
             int n = 0;
             for (Map.Entry<String, Integer> entry : ids.entrySet()) {
                 if (MemoryLocations.outsideSlot(entry.getKey())) {
-                    int id = entry.getValue();
-                    frame.set(start[id], start[id + 1]);
-                    found[n++] = id;
+                    found[n++] = entry.getValue();
                 }
             }
             frameIds = n == 0 ? NONE : java.util.Arrays.copyOf(found, n);
@@ -110,22 +108,28 @@ final class ReachingDefinitions {
         // sets as wide as every definition: a block writes a few names.
         List<ControlFlowGraph.BasicBlock> blocks = controlFlow.blocks();
         Effect[] effects = new Effect[blocks.size()];
-        BitSet generated = new BitSet(total);
+        // Per name: its last definition in the block, valid while generatedStamp is the
+        // stamp (moved on at the block and at each instruction of unknown usage).
+        int[] lastDefinition = new int[names];
+        int[] generatedStamp = new int[names];
+        int stamp = 0;
         boolean[] named = new boolean[names];
         int[] killed = new int[16];
         for (ControlFlowGraph.BasicBlock block : blocks) {
-            generated.clear();
+            stamp++;
             boolean killsAll = false;
             int killedCount = 0;
             for (int i = block.start(); i < block.end(); i++) {
                 if (!known[i]) {
-                    generated.clear();
+                    stamp++;
                     killsAll = true;
                     continue;
                 }
                 if (memory != null && memory.changesFrame(i)) {
-                    generated.andNot(frame);
+                    // The frame's names are killed, and what the block wrote to them before
+                    // isn't generated (stamps start at 1).
                     for (int id : frameIds) {
+                        generatedStamp[id] = 0;
                         if (!named[id]) {
                             named[id] = true;
                             if (killedCount == killed.length) {
@@ -137,8 +141,8 @@ final class ReachingDefinitions {
                 }
                 for (int k = 0; k < writtenIds[i].length; k++) {
                     int id = writtenIds[i][k];
-                    generated.clear(start[id], start[id + 1]);
-                    generated.set(definitions[i][k]);
+                    lastDefinition[id] = definitions[i][k];
+                    generatedStamp[id] = stamp;
                     if (!named[id]) {
                         named[id] = true;
                         if (killedCount == killed.length) {
@@ -149,10 +153,22 @@ final class ReachingDefinitions {
                 }
             }
             int[] kills = java.util.Arrays.copyOf(killed, killedCount);
+            int generatedCount = 0;
             for (int id : kills) {
                 named[id] = false;
+                if (generatedStamp[id] == stamp) {
+                    generatedCount++;
+                }
             }
-            effects[block.index()] = new Effect(toArray(generated), kills, killsAll);
+            // The last definition of each name written since the last unknown instruction.
+            int[] generated = generatedCount == 0 ? NONE : new int[generatedCount];
+            int g = 0;
+            for (int id : kills) {
+                if (generatedStamp[id] == stamp) {
+                    generated[g++] = lastDefinition[id];
+                }
+            }
+            effects[block.index()] = new Effect(generated, kills, killsAll);
         }
         // Each read's name.
         int[][] readIds = new int[size][];
@@ -176,12 +192,12 @@ final class ReachingDefinitions {
             out[b] = new BitSet(total);
         }
         all = solve(controlFlow, effects, known, readIds, writtenIds, definitions, start, instruction,
-                memory, frame, false, total, single, null, out);
+                memory, frameIds, false, total, single, null, out);
         for (BitSet exit : out) {
             exit.clear();
         }
         forward = solve(controlFlow, effects, known, readIds, writtenIds, definitions, start, instruction,
-                memory, frame, true, total, single, all, out);
+                memory, frameIds, true, total, single, all, out);
     }
 
     /** The number of a name some known instruction writes, or -1 if none does. */
@@ -242,18 +258,18 @@ final class ReachingDefinitions {
         }
     }
 
-    private static int[] toArray(BitSet bits) {
-        int[] result = new int[bits.cardinality()];
-        int n = 0;
-        for (int bit = bits.nextSetBit(0); bit >= 0; bit = bits.nextSetBit(bit + 1)) {
-            result[n++] = bit;
+    // The one-writer array for `writer`, shared.
+    private static int[] single(int[][] single, int writer) {
+        int[] writers = single[writer];
+        if (writers == null) {
+            writers = single[writer] = new int[] {writer};
         }
-        return result.length == 0 ? NONE : result;
+        return writers;
     }
 
     private static int[][][] solve(ControlFlowGraph controlFlow, Effect[] effects, boolean[] known,
             int[][] readIds, int[][] writtenIds, int[][] definitions, int[] start, int[] instruction,
-            MemoryLocations memory, BitSet frame, boolean forwardOnly, int total, int[][] single, int[][][] same,
+            MemoryLocations memory, int[] frameIds, boolean forwardOnly, int total, int[][] single, int[][][] same,
             BitSet[] out) {
         List<ControlFlowGraph.BasicBlock> blocks = controlFlow.blocks();
         int count = blocks.size();
@@ -262,10 +278,18 @@ final class ReachingDefinitions {
         // front: they fill in, and growing copies the words.
         BitSet exit = new BitSet(total);
         int[] order = controlFlow.reversePostorder();
+        // A block is evaluated again only when a predecessor's exit changed: the same
+        // fixpoint as passes over every block, without the passes that confirm it.
+        boolean[] dirty = new boolean[count];
+        java.util.Arrays.fill(dirty, true);
         boolean changed = true;
         while (changed) {
             changed = false;
             for (int block : order) {
+                if (!dirty[block]) {
+                    continue;
+                }
+                dirty[block] = false;
                 entry(controlFlow, blocks, block, out, forwardOnly, exit);
                 effects[block].apply(exit, start);
                 if (!exit.equals(out[block])) {
@@ -273,6 +297,10 @@ final class ReachingDefinitions {
                     out[block] = exit;
                     exit = previous;
                     changed = true;
+                    List<Integer> successors = blocks.get(block).successors();
+                    for (int s = 0, n = successors.size(); s < n; s++) {
+                        dirty[successors.get(s)] = true;
+                    }
                 }
             }
             // Without retreating edges every edge goes forward in reverse postorder (a
@@ -282,52 +310,85 @@ final class ReachingDefinitions {
                 break;
             }
         }
+        // Each read's writers. Within a block, a read of a name the block has written has
+        // the last of those writes as its one writer, and after an instruction of unknown
+        // usage a name not written since has none; only reads before those need the
+        // definitions reaching the block's entry, worked out once per block if any read
+        // needs them, and scanned once per name.
+        int names = start.length - 1;
         int[][][] reaching = new int[readIds.length][][];
         BitSet state = new BitSet(total);
         int[] found = new int[16];
+        // Per name: its last definition in the block, valid while lastStamp is the stamp;
+        // its writers at the block's entry, valid while scanStamp is the block's.
+        int[] lastDefinition = new int[names];
+        int[] lastStamp = new int[names];
+        int[] scanStamp = new int[names];
+        int[][] scanned = new int[names][];
+        // Per frame name: the block's stamp once a change of frame in it has killed the
+        // name's definitions, so a read of it after has none until the block writes it.
+        int[] frameKilled = new int[names];
+        int stamp = 0;
         for (ControlFlowGraph.BasicBlock block : blocks) {
-            entry(controlFlow, blocks, block.index(), out, forwardOnly, state);
+            int blockStamp = ++stamp;
+            boolean entryKnown = false;
+            boolean killedAll = false;
             for (int i = block.start(); i < block.end(); i++) {
                 int[][] here = readIds[i].length == 0 ? NO_READS : new int[readIds[i].length][];
                 for (int r = 0; r < here.length; r++) {
                     int id = readIds[i][r];
                     if (id < 0) {
                         here[r] = NONE;
-                        continue;
-                    }
-                    int n = 0;
-                    for (int d = state.nextSetBit(start[id]); d >= 0 && d < start[id + 1]; d = state.nextSetBit(d + 1)) {
-                        if (n == found.length) {
-                            found = java.util.Arrays.copyOf(found, n * 2);
-                        }
-                        found[n++] = instruction[d];
-                    }
-                    if (n == 0) {
+                    } else if (lastStamp[id] == stamp) {
+                        here[r] = single(single, instruction[lastDefinition[id]]);
+                    } else if (killedAll || frameKilled[id] == blockStamp) {
                         here[r] = NONE;
-                    } else if (same != null && java.util.Arrays.equals(same[i][r], 0, same[i][r].length, found, 0, n)) {
-                        here[r] = same[i][r];
-                    } else if (n == 1) {
-                        int writer = found[0];
-                        if (single[writer] == null) {
-                            single[writer] = new int[] {writer};
-                        }
-                        here[r] = single[writer];
+                    } else if (scanStamp[id] == blockStamp) {
+                        here[r] = scanned[id];
                     } else {
-                        here[r] = java.util.Arrays.copyOf(found, n);
+                        if (!entryKnown) {
+                            entry(controlFlow, blocks, block.index(), out, forwardOnly, state);
+                            entryKnown = true;
+                        }
+                        int n = 0;
+                        for (int d = state.nextSetBit(start[id]); d >= 0 && d < start[id + 1]; d = state.nextSetBit(d + 1)) {
+                            if (n == found.length) {
+                                found = java.util.Arrays.copyOf(found, n * 2);
+                            }
+                            found[n++] = instruction[d];
+                        }
+                        int[] writers;
+                        if (n == 0) {
+                            writers = NONE;
+                        } else if (n == 1) {
+                            writers = single(single, found[0]);
+                        } else if (same != null && java.util.Arrays.equals(same[i][r], 0, same[i][r].length, found, 0, n)) {
+                            writers = same[i][r];
+                        } else {
+                            writers = java.util.Arrays.copyOf(found, n);
+                        }
+                        here[r] = writers;
+                        scanned[id] = writers;
+                        scanStamp[id] = blockStamp;
                     }
                 }
                 reaching[i] = here;
                 if (!known[i]) {
-                    state.clear();
+                    // Every definition is killed: nothing written before reaches past here.
+                    killedAll = true;
+                    stamp++;
                     continue;
                 }
                 if (memory != null && memory.changesFrame(i)) {
-                    state.andNot(frame);
+                    for (int id : frameIds) {
+                        lastStamp[id] = 0;
+                        frameKilled[id] = blockStamp;
+                    }
                 }
                 for (int k = 0; k < writtenIds[i].length; k++) {
                     int id = writtenIds[i][k];
-                    state.clear(start[id], start[id + 1]);
-                    state.set(definitions[i][k]);
+                    lastDefinition[id] = definitions[i][k];
+                    lastStamp[id] = stamp;
                 }
             }
         }

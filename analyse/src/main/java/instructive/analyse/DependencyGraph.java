@@ -173,55 +173,38 @@ public final class DependencyGraph {
         RegisterUsage[] usage = registerFlow.usage;
         this.usage = usage;
         String[][] sortedReads = registerFlow.reads;
-        int[][][] forwardReaching = new int[size][][];
-        int[][][] allReaching = new int[size][][];
-        for (int i = 0; i < size; i++) {
-            String[] registerReads = registerFlow.reads[i];
-            int[][] forwardHere = new int[registerReads.length][];
-            int[][] allHere = new int[registerReads.length][];
-            for (int r = 0; r < registerReads.length; r++) {
-                forwardHere[r] = registerFlow.definitions.forward(i, r);
-                allHere[r] = registerFlow.definitions.all(i, r);
-            }
-            forwardReaching[i] = forwardHere;
-            allReaching[i] = allHere;
-        }
+        ReachingDefinitions definitions = registerFlow.definitions;
         this.dependencies = new int[size][];
         this.memoryDependencies = new int[size][];
         this.indexedDependencies = new int[size][];
         this.storedDependencies = new int[size][];
         this.carried = new ArrayList<>(size);
-        // Reused for every instruction, cleared after each.
-        BitSet forward = new BitSet();
-        BitSet stored = new BitSet();
-        BitSet forwardForRegister = new BitSet();
+        // The writers reaching each read are sorted already: unions and differences are
+        // merges, and a lone read's writers are used as they are (all are only read).
+        int[][] forwardHere = new int[8][];
+        int[][] storedHere = new int[8][];
+        int[] merged = new int[64];
         for (int i = 0; i < size; i++) {
             String[] reads = sortedReads[i];
-            int[][] forwardHere = forwardReaching[i];
-            for (int r = 0; r < reads.length; r++) {
-                for (int definition : forwardHere[r]) {
-                    forward.set(definition);
-                }
+            if (reads.length > forwardHere.length) {
+                forwardHere = new int[reads.length][];
+                storedHere = new int[reads.length][];
             }
-            dependencies[i] = toArray(forward);
+            Set<String> storedRegisters = usage[i].stored();
+            int storedCount = 0;
+            List<CarriedDependency> carriedHere = null;
+            for (int r = 0; r < reads.length; r++) {
+                int[] forward = definitions.forward(i, r);
+                forwardHere[r] = forward;
+                if (!storedRegisters.isEmpty() && storedRegisters.contains(reads[r])) {
+                    storedHere[storedCount++] = forward;
+                }
+                carriedHere = addCarried(carriedHere, forward, definitions.all(i, r), reads[r]);
+            }
+            dependencies[i] = union(forwardHere, reads.length);
+            storedDependencies[i] = union(storedHere, storedCount);
             memoryDependencies[i] = NONE;
             indexedDependencies[i] = NONE;
-            forward.clear();
-            Set<String> storedRegisters = usage[i].stored();
-            for (int r = 0; r < reads.length; r++) {
-                if (storedRegisters.contains(reads[r])) {
-                    for (int definition : forwardHere[r]) {
-                        stored.set(definition);
-                    }
-                }
-            }
-            storedDependencies[i] = toArray(stored);
-            stored.clear();
-            List<CarriedDependency> carriedHere = null;
-            int[][] all = allReaching[i];
-            for (int r = 0; r < reads.length; r++) {
-                carriedHere = addCarried(carriedHere, forwardHere[r], all[r], reads[r], forwardForRegister);
-            }
             carried.add(carriedHere == null ? List.of() : carriedHere);
         }
         this.carriedWriters = new int[size][];
@@ -283,7 +266,6 @@ public final class DependencyGraph {
         this.carried = new ArrayList<>(size);
         BitSet forwardMemory = new BitSet();
         BitSet forwardIndexed = new BitSet();
-        BitSet forwardForRegister = new BitSet();
         BitSet forwardFrame = new BitSet();
         // Each instruction's within-iteration writers of the frame slots it loads, null for none.
         int[][] frameWriters = null;
@@ -327,11 +309,10 @@ public final class DependencyGraph {
             while (a < registerReads.length || b < here.length) {
                 if (b == here.length || a < registerReads.length && registerReads[a].compareTo(here[b]) < 0) {
                     carriedHere = addCarried(carriedHere, registerFlow.definitions.forward(i, a),
-                            registerFlow.definitions.all(i, a), registerReads[a], forwardForRegister);
+                            registerFlow.definitions.all(i, a), registerReads[a]);
                     a++;
                 } else {
-                    carriedHere = addCarried(carriedHere, locations.forward(i, b), locations.all(i, b), here[b],
-                            forwardForRegister);
+                    carriedHere = addCarried(carriedHere, locations.forward(i, b), locations.all(i, b), here[b]);
                     b++;
                 }
             }
@@ -352,20 +333,23 @@ public final class DependencyGraph {
     // Adds the writers of read `name` that reach only round a retreating edge (in `all` but
     // not `forward`) to `carried`, created if need be; `scratch` is clear before and after.
     private static List<CarriedDependency> addCarried(List<CarriedDependency> carried, int[] forward, int[] all,
-            String name, BitSet scratch) {
-        for (int definition : forward) {
-            scratch.set(definition);
+            String name) {
+        // The writers in `all` but not `forward`, in `all`'s order: a merge, both ascending.
+        if (all == forward || all.length == 0) {
+            return carried;
         }
+        int f = 0;
         for (int definition : all) {
-            if (!scratch.get(definition)) {
-                if (carried == null) {
-                    carried = new ArrayList<>();
-                }
-                carried.add(new CarriedDependency(definition, name));
+            while (f < forward.length && forward[f] < definition) {
+                f++;
             }
-        }
-        for (int definition : forward) {
-            scratch.clear(definition);
+            if (f < forward.length && forward[f] == definition) {
+                continue;
+            }
+            if (carried == null) {
+                carried = new ArrayList<>();
+            }
+            carried.add(new CarriedDependency(definition, name));
         }
         return carried;
     }
@@ -410,6 +394,23 @@ public final class DependencyGraph {
 
     // The distinct strings of both, sorted.
     private static String[] sortedDistinct(Collection<String> registers, String[] locations) {
+        if (locations.length == 0 && registers instanceof Set) {
+            // Distinct already: only sorted, by insertion (a handful).
+            if (registers.isEmpty()) {
+                return NO_LOCATIONS;
+            }
+            String[] sorted = registers.toArray(NO_LOCATIONS);
+            for (int k = 1; k < sorted.length; k++) {
+                String value = sorted[k];
+                int j = k - 1;
+                while (j >= 0 && sorted[j].compareTo(value) > 0) {
+                    sorted[j + 1] = sorted[j];
+                    j--;
+                }
+                sorted[j + 1] = value;
+            }
+            return sorted;
+        }
         String[] all = new String[registers.size() + locations.length];
         int n = 0;
         for (String register : registers) {
@@ -428,6 +429,9 @@ public final class DependencyGraph {
 
     // The distinct strings of both, in order of first appearance (a handful: a linear scan).
     private static String[] distinct(Collection<String> registers, String[] locations) {
+        if (locations.length == 0 && registers instanceof Set) {
+            return registers.isEmpty() ? NO_LOCATIONS : registers.toArray(NO_LOCATIONS);
+        }
         String[] all = new String[registers.size() + locations.length];
         int n = 0;
         for (String register : registers) {
@@ -450,6 +454,52 @@ public final class DependencyGraph {
     }
 
     // The set bits, ascending.
+    // The sorted, distinct union of the first `count` sorted, distinct arrays: one of them
+    // itself when the others add nothing.
+    private static int[] union(int[][] arrays, int count) {
+        int[] result = NONE;
+        for (int k = 0; k < count; k++) {
+            result = union(result, arrays[k]);
+        }
+        return result;
+    }
+
+    private static int[] union(int[] a, int[] b) {
+        if (b.length == 0 || a == b) {
+            return a;
+        }
+        if (a.length == 0) {
+            return b;
+        }
+        int[] result = new int[a.length + b.length];
+        int n = 0;
+        int i = 0;
+        int j = 0;
+        while (i < a.length && j < b.length) {
+            if (a[i] < b[j]) {
+                result[n++] = a[i++];
+            } else if (b[j] < a[i]) {
+                result[n++] = b[j++];
+            } else {
+                result[n++] = a[i++];
+                j++;
+            }
+        }
+        while (i < a.length) {
+            result[n++] = a[i++];
+        }
+        while (j < b.length) {
+            result[n++] = b[j++];
+        }
+        if (n == a.length) {
+            return a;
+        }
+        if (n == b.length) {
+            return b;
+        }
+        return n == result.length ? result : Arrays.copyOf(result, n);
+    }
+
     private static int[] toArray(BitSet bits) {
         int count = bits.cardinality();
         if (count == 0) {
