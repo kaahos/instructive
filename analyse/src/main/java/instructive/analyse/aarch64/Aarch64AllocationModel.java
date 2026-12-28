@@ -36,6 +36,9 @@ public final class Aarch64AllocationModel implements AllocationModel {
         String operands = instruction.operands();
         switch (mnemonic) {
             case "ldr", "str" -> {
+                if (!operands.contains("[x28")) {
+                    return Optional.empty();
+                }
                 Matcher field = THREAD_FIELD.matcher(operands);
                 if (!field.matches() || field.group(1).equals(THREAD)) {
                     return Optional.empty();

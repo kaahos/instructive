@@ -3,7 +3,9 @@ package instructive.analyse.aarch64;
 import instructive.analyse.MemoryOrderingModel;
 import instructive.disassemble.Instruction;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -37,29 +39,55 @@ public final class Aarch64MemoryOrderingModel implements MemoryOrderingModel {
     private static final Pattern LSE = Pattern.compile(
             "(ld|st)(add|clr|eor|set|smax|smin|umax|umin)(a|l|al)?[bh]?|swp(a|l|al)?[bh]?|casp?(a|l|al)?[bh]?");
 
+    // What each mnemonic is, matched once: few mnemonics, many instructions.
+    private static final Map<String, Kind> KINDS = new ConcurrentHashMap<>();
+
+    private record Kind(Optional<Ordering> ordering, boolean loadExclusive, boolean storeExclusive) {
+    }
+
+    private static Kind kind(String mnemonic) {
+        Kind kind = KINDS.get(mnemonic);
+        if (kind == null) {
+            kind = KINDS.computeIfAbsent(mnemonic, Aarch64MemoryOrderingModel::match);
+        }
+        return kind;
+    }
+
+    private static Kind match(String mnemonic) {
+        boolean loadExclusive = LOAD_EXCLUSIVE.matcher(mnemonic).matches();
+        boolean storeExclusive = STORE_EXCLUSIVE.matcher(mnemonic).matches();
+        Optional<Ordering> ordering;
+        if (loadExclusive || storeExclusive || LSE.matcher(mnemonic).matches()) {
+            ordering = Optional.of(Ordering.ATOMIC_UPDATE);
+        } else if (ACQUIRE_LOAD.matcher(mnemonic).matches()) {
+            ordering = Optional.of(Ordering.ACQUIRE_LOAD);
+        } else if (RELEASE_STORE.matcher(mnemonic).matches()) {
+            ordering = Optional.of(Ordering.RELEASE_STORE);
+        } else if (mnemonic.equals("dmb")) {
+            ordering = Optional.of(Ordering.FENCE);
+        } else {
+            ordering = Optional.empty();
+        }
+        return new Kind(ordering, loadExclusive, storeExclusive);
+    }
+
     @Override
     public Optional<Ordering> classify(Instruction instruction) {
-        String mnemonic = instruction.mnemonic();
-        if (LOAD_EXCLUSIVE.matcher(mnemonic).matches() || STORE_EXCLUSIVE.matcher(mnemonic).matches()
-                || LSE.matcher(mnemonic).matches()) {
-            return Optional.of(Ordering.ATOMIC_UPDATE);
-        }
-        if (ACQUIRE_LOAD.matcher(mnemonic).matches()) {
-            return Optional.of(Ordering.ACQUIRE_LOAD);
-        }
-        if (RELEASE_STORE.matcher(mnemonic).matches()) {
-            return Optional.of(Ordering.RELEASE_STORE);
-        }
-        if (mnemonic.equals("dmb")) {
-            return Optional.of(Ordering.FENCE);
-        }
-        return Optional.empty();
+        return kind(instruction.mnemonic()).ordering();
     }
 
     @Override
     public boolean isRetryLoop(List<Instruction> loop) {
-        return loop.size() <= RETRY_LOOP_LENGTH
-                && loop.stream().anyMatch(instruction -> LOAD_EXCLUSIVE.matcher(instruction.mnemonic()).matches())
-                && loop.stream().anyMatch(instruction -> STORE_EXCLUSIVE.matcher(instruction.mnemonic()).matches());
+        if (loop.size() > RETRY_LOOP_LENGTH) {
+            return false;
+        }
+        boolean load = false;
+        boolean store = false;
+        for (Instruction instruction : loop) {
+            Kind kind = kind(instruction.mnemonic());
+            load |= kind.loadExclusive();
+            store |= kind.storeExclusive();
+        }
+        return load && store;
     }
 }

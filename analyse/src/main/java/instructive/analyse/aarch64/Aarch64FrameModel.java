@@ -36,6 +36,10 @@ public final class Aarch64FrameModel implements FrameModel {
 
     @Override
     public Optional<StackSlot> stackSlot(Instruction instruction) {
+        // Most instructions don't address sp: a literal check is cheaper than the pattern.
+        if (!instruction.operands().contains("[sp")) {
+            return Optional.empty();
+        }
         Matcher matcher = SLOT.matcher(instruction.operands());
         if (!matcher.matches()) {
             return Optional.empty();
@@ -75,8 +79,10 @@ public final class Aarch64FrameModel implements FrameModel {
         return Optional.of(new StackSlot(offset, width * count));
     }
 
+    private static final Pattern POLLING_WORD = Pattern.compile("x\\d+, \\[x28, #0x[0-9a-f]+\\]");
+
     @Override
     public boolean loadsPollingWord(Instruction instruction) {
-        return instruction.mnemonic().equals("ldr") && instruction.operands().matches("x\\d+, \\[x28, #0x[0-9a-f]+\\]");
+        return instruction.mnemonic().equals("ldr") && POLLING_WORD.matcher(instruction.operands()).matches();
     }
 }

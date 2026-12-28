@@ -11,8 +11,8 @@ import java.util.regex.Pattern;
  * moves ({@code mov v.d[0], x}, an {@code ins}; {@code mov x, v.d[0]}, a {@code umov}).
  */
 public final class Aarch64SpillModel implements SpillModel {
-    private static final Pattern GENERAL = Pattern.compile("[xw]([0-9]|[12][0-9]|30)");
-    private static final Pattern VECTOR = Pattern.compile("[dsh][0-9]+|v[0-9]+\\.[bhsd]\\[[0-9]+\\]");
+    static final Pattern GENERAL = Pattern.compile("[xw]([0-9]|[12][0-9]|30)");
+    static final Pattern VECTOR = Pattern.compile("[dsh][0-9]+|v[0-9]+\\.[bhsd]\\[[0-9]+\\]");
 
     @Override
     public Optional<Direction> transfer(Instruction instruction) {
@@ -27,12 +27,56 @@ public final class Aarch64SpillModel implements SpillModel {
         if (operands.length != 2) {
             return Optional.empty();
         }
-        if (VECTOR.matcher(operands[0]).matches() && GENERAL.matcher(operands[1]).matches()) {
+        if (isVector(operands[0]) && isGeneral(operands[1])) {
             return Optional.of(Direction.TO_VECTOR);
         }
-        if (GENERAL.matcher(operands[0]).matches() && VECTOR.matcher(operands[1]).matches()) {
+        if (isGeneral(operands[0]) && isVector(operands[1])) {
             return Optional.of(Direction.FROM_VECTOR);
         }
         return Optional.empty();
+    }
+
+    // [xw]([0-9]|[12][0-9]|30), by hand: every move is tried.
+    static boolean isGeneral(String operand) {
+        int length = operand.length();
+        if (length < 2 || length > 3 || operand.charAt(0) != 'x' && operand.charAt(0) != 'w') {
+            return false;
+        }
+        int end = digits(operand, 1);
+        if (end != length) {
+            return false;
+        }
+        return length == 2 || operand.charAt(1) == '1' || operand.charAt(1) == '2'
+                || operand.charAt(1) == '3' && operand.charAt(2) == '0';
+    }
+
+    // [dsh][0-9]+|v[0-9]+\.[bhsd]\[[0-9]+\], by hand.
+    static boolean isVector(String operand) {
+        int length = operand.length();
+        if (length < 2) {
+            return false;
+        }
+        char first = operand.charAt(0);
+        if (first == 'd' || first == 's' || first == 'h') {
+            return digits(operand, 1) == length && length > 1;
+        }
+        if (first != 'v') {
+            return false;
+        }
+        int dot = digits(operand, 1);
+        if (dot == 1 || dot + 4 > length || operand.charAt(dot) != '.' || "bhsd".indexOf(operand.charAt(dot + 1)) < 0
+                || operand.charAt(dot + 2) != '[') {
+            return false;
+        }
+        int close = digits(operand, dot + 3);
+        return close > dot + 3 && close == length - 1 && operand.charAt(close) == ']';
+    }
+
+    private static int digits(String text, int from) {
+        int i = from;
+        while (i < text.length() && text.charAt(i) >= '0' && text.charAt(i) <= '9') {
+            i++;
+        }
+        return i;
     }
 }

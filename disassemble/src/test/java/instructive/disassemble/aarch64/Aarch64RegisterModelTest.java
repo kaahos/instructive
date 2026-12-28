@@ -290,6 +290,42 @@ class Aarch64RegisterModelTest {
         return union;
     }
 
+    @Test
+    void parsesImmediatesAsTheirPatternDid() throws IOException {
+        Pattern immediate = Pattern.compile("#(-?0x[0-9a-f]+|-?\\d+)");
+        List<String> operands = new ArrayList<>(List.of("", "#", "#-", "#0", "#-0", "#0x", "#-0x", "#0x1f", "#0x1F",
+                "#-0x8", "#16", "#-1", "#1a", "#0x1g", "#--1", "0x10", "#0123", "# 1", "#1 ", "#0x10, lsl #12"));
+        for (String line : resource("llvm-vectors.tsv")) {
+            String[] fields = line.split("\t");
+            Instruction instruction =
+                    disassembler.decode(Integer.parseUnsignedInt(fields[1], 16), Long.parseUnsignedLong(fields[0], 16));
+            for (String part : instruction.operands().split("[\\[\\], ]+")) {
+                operands.add(part);
+            }
+            for (String part : instruction.operands().split(", ")) {
+                operands.add(part);
+            }
+        }
+        for (String operand : operands) {
+            // Either both give the same value (or none), or both throw: Long.decode refuses
+            // what doesn't fit, such as LLVM's #0xfffffffffffffffc.
+            var matcher = immediate.matcher(operand);
+            String expected;
+            try {
+                expected = String.valueOf(matcher.matches() ? Long.decode(matcher.group(1)) : null);
+            } catch (NumberFormatException e) {
+                expected = "throws";
+            }
+            String actual;
+            try {
+                actual = String.valueOf(Aarch64RegisterModel.immediate(operand));
+            } catch (NumberFormatException e) {
+                actual = "throws";
+            }
+            assertEquals(expected, actual, operand);
+        }
+    }
+
     private static List<String> resource(String name) throws IOException {
         try (var in = Objects.requireNonNull(Aarch64RegisterModelTest.class.getResourceAsStream(name), name);
                 var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {

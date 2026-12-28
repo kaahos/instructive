@@ -264,21 +264,55 @@ public final class Aarch64RegisterModel implements RegisterModel {
     public Set<String> addresses(Instruction instruction) {
         Set<String> addresses = new LinkedHashSet<>();
         if (instruction.isDecoded()) {
-            Matcher memory = MEMORY_OPERAND.matcher(instruction.operands());
-            while (memory.find()) {
-                registers(memory.group(1), addresses);
+            // Each "[...]": from a '[' to the next ']'.
+            String operands = instruction.operands();
+            for (int open = operands.indexOf('['); open >= 0; ) {
+                int close = operands.indexOf(']', open + 1);
+                if (close < 0) {
+                    break;
+                }
+                registers(operands.substring(open + 1, close), addresses);
+                open = operands.indexOf('[', close + 1);
             }
         }
         return addresses;
     }
 
-    private static final Pattern MEMORY_OPERAND = Pattern.compile("\\[([^\\]]*)\\]");
-
     private static final Set<String> PAIRS = Set.of("ldp", "ldnp", "ldpsw", "stp", "stnp", "ldxp", "ldaxp", "stxp",
             "stlxp", "casp", "caspa", "caspl", "caspal");
     // An index register's shift or extension: "lsl #3", "sxtw #2", "uxtw".
     private static final Pattern EXTEND = Pattern.compile("(?:lsl|[su]xt[wx]) #(\\d)|[su]xt[wx]");
-    private static final Pattern IMMEDIATE = Pattern.compile("#(-?0x[0-9a-f]+|-?\\d+)");
+    // An immediate operand's value: "#0x10", "#-0x8", "#16", "#-1" (#(-?0x[0-9a-f]+|-?\d+)),
+    // or null; parsed by hand, since every address and address computation has one to try.
+    static Long immediate(String operand) {
+        int length = operand.length();
+        if (length < 2 || operand.charAt(0) != '#') {
+            return null;
+        }
+        int i = operand.charAt(1) == '-' ? 2 : 1;
+        if (operand.startsWith("0x", i)) {
+            if (i + 2 == length) {
+                return null;
+            }
+            for (int j = i + 2; j < length; j++) {
+                char c = operand.charAt(j);
+                if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) {
+                    return null;
+                }
+            }
+        } else {
+            if (i == length) {
+                return null;
+            }
+            for (int j = i; j < length; j++) {
+                char c = operand.charAt(j);
+                if (c < '0' || c > '9') {
+                    return null;
+                }
+            }
+        }
+        return Long.decode(operand.substring(1));
+    }
 
     @Override
     public List<MemoryAccess> memoryAccesses(Instruction instruction) {
@@ -337,9 +371,9 @@ public final class Aarch64RegisterModel implements RegisterModel {
         if (parts.length == 1) {
             return Address.of(base, 0);
         }
-        Matcher immediate = IMMEDIATE.matcher(parts[1]);
-        if (immediate.matches()) {
-            return Address.of(base, postIndexed ? 0 : Long.decode(immediate.group(1)));
+        Long immediate = immediate(parts[1]);
+        if (immediate != null) {
+            return Address.of(base, postIndexed ? 0 : immediate);
         }
         String index = canonical(parts[1]);
         if (index == null || index.startsWith("v")) {
@@ -416,9 +450,9 @@ public final class Aarch64RegisterModel implements RegisterModel {
         if ((!mnemonic.equals("add") && !mnemonic.equals("sub")) || operands.size() < 3) {
             return Optional.empty();
         }
-        Matcher immediate = IMMEDIATE.matcher(operands.get(2));
-        if (immediate.matches()) {
-            long value = Long.decode(immediate.group(1));
+        Long immediate = immediate(operands.get(2));
+        if (immediate != null) {
+            long value = immediate;
             if (operands.size() == 4) {
                 if (!operands.get(3).equals("lsl #12")) {
                     return Optional.empty();

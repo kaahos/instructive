@@ -193,6 +193,7 @@ public final class IssueSchedule {
     private final List<Integer>[] forwardSuccessors;
     private final BitSet[] forwardReach;
     private final List<BitSet>[] ownBlocks;
+    private final long[] blockSamples;
     private final Optional<InstructionCosts.Cost>[] cost;
     // What scheduling needs of each instruction, decoded from its text on first use and
     // shared with the scratch schedules steadyCycles reschedules paths in, many times over.
@@ -229,6 +230,7 @@ public final class IssueSchedule {
         forwardSuccessors = new List[blocks];
         forwardReach = new BitSet[blocks];
         ownBlocks = new List[blocks];
+        blockSamples = blockSamples(controlFlow, samples);
         paths = countPaths();
     }
 
@@ -251,6 +253,7 @@ public final class IssueSchedule {
         this.forwardSuccessors = original.forwardSuccessors;
         this.forwardReach = original.forwardReach;
         this.ownBlocks = original.ownBlocks;
+        this.blockSamples = original.blockSamples;
         this.paths = original.paths;
     }
 
@@ -622,12 +625,20 @@ public final class IssueSchedule {
     }
 
     private long blockSamples(int block) {
-        ControlFlowGraph.BasicBlock b = controlFlow.blocks().get(block);
-        long total = 0;
-        for (int i = b.start(); i < b.end(); i++) {
-            total += samples[i];
+        return blockSamples[block];
+    }
+
+    // Each block's samples, summed once.
+    private static long[] blockSamples(ControlFlowGraph controlFlow, long[] samples) {
+        long[] totals = new long[controlFlow.blocks().size()];
+        for (ControlFlowGraph.BasicBlock b : controlFlow.blocks()) {
+            long total = 0;
+            for (int i = b.start(); i < b.end(); i++) {
+                total += samples[i];
+            }
+            totals[b.index()] = total;
         }
-        return total;
+        return totals;
     }
 
     // Schedules each block reachable from the entry once, in a depth-first topological order
@@ -964,8 +975,67 @@ public final class IssueSchedule {
         return true;
     }
 
-    private static final Pattern AARCH64_FULL_VECTOR = Pattern.compile("\\bv\\d+\\.(16b|8h|4s|2d)\\b|\\bq\\d+\\b");
-    private static final Pattern SVE = Pattern.compile("\\bz\\d+\\b|\\bz\\d+\\.[bhsdq]\\b");
+    // Whether the operands name an SVE vector register: z<n> or z<n>.<b|h|s|d|q>, as whole
+    // words (\bz\d+\b|\bz\d+\.[bhsdq]\b), scanned by hand: this runs for every instruction
+    // of every schedule.
+    static boolean namesSveRegister(String operands) {
+        for (int i = operands.indexOf('z'); i >= 0; i = operands.indexOf('z', i + 1)) {
+            if (i > 0 && isWordChar(operands.charAt(i - 1))) {
+                continue;
+            }
+            int end = digits(operands, i + 1);
+            if (end == i + 1) {
+                continue;
+            }
+            if (end == operands.length() || !isWordChar(operands.charAt(end))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether the operands name a full 128-bit AArch64 vector: v<n>.16b/8h/4s/2d or q<n>, as
+    // whole words (\bv\d+\.(16b|8h|4s|2d)\b|\bq\d+\b).
+    static boolean namesFullVector(String operands) {
+        for (int i = 0; i < operands.length(); i++) {
+            char c = operands.charAt(i);
+            if (c != 'v' && c != 'q' || i > 0 && isWordChar(operands.charAt(i - 1))) {
+                continue;
+            }
+            int end = digits(operands, i + 1);
+            if (end == i + 1) {
+                continue;
+            }
+            if (c == 'q') {
+                if (end == operands.length() || !isWordChar(operands.charAt(end))) {
+                    return true;
+                }
+            } else if (end < operands.length() && operands.charAt(end) == '.') {
+                for (String arrangement : FULL_ARRANGEMENTS) {
+                    int after = end + 1 + arrangement.length();
+                    if (operands.startsWith(arrangement, end + 1)
+                            && (after == operands.length() || !isWordChar(operands.charAt(after)))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static final String[] FULL_ARRANGEMENTS = {"16b", "8h", "4s", "2d"};
+
+    private static int digits(String text, int from) {
+        int i = from;
+        while (i < text.length() && text.charAt(i) >= '0' && text.charAt(i) <= '9') {
+            i++;
+        }
+        return i;
+    }
+
+    private static boolean isWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
+    }
 
     /**
      * The 64-bit elements an instruction's widest register holds, SVE vectors taken as 128
@@ -996,10 +1066,10 @@ public final class IssueSchedule {
                     || mnemonic.startsWith("cvtts") || mnemonic.startsWith("cvts");
             return scalar && !operands.contains("xmmword") ? 1 : 2;
         }
-        if (SVE.matcher(operands).find()) {
+        if (namesSveRegister(operands)) {
             return sveVectorBytes / 8;
         }
-        if (AARCH64_FULL_VECTOR.matcher(operands).find()) {
+        if (namesFullVector(operands)) {
             return 2;
         }
         return 1;

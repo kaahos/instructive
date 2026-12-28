@@ -58,8 +58,11 @@ public final class Aarch64CheckModel implements CheckModel {
 
     @Override
     public OptionalInt trapRequest(Instruction instruction) {
+        if (!instruction.mnemonic().equals("mov") || !instruction.operands().startsWith("w1, #-")) {
+            return OptionalInt.empty();
+        }
         Matcher request = TRAP_REQUEST.matcher(instruction.operands());
-        if (!instruction.mnemonic().equals("mov") || !request.matches()) {
+        if (!request.matches()) {
             return OptionalInt.empty();
         }
         return OptionalInt.of(Long.decode(request.group(1)).intValue());
