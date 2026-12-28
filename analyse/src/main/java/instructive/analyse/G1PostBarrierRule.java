@@ -10,9 +10,7 @@ import instructive.analyse.CardMarkModel.Operation;
 import instructive.analyse.CardMarkModel.RegionShift;
 import instructive.analyse.CardMarkModel.Xor;
 import instructive.disassemble.Instruction;
-import instructive.disassemble.InstructionKind;
 import instructive.disassemble.RegisterModel;
-import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
@@ -226,19 +224,14 @@ public final class G1PostBarrierRule {
             int xor = xors.get(0);
             Set<Object> xored = roots.of(xor, ((Xor) operation(xor)).sources());
             // The reference store whose address is one of the XOR's sources.
+            // The nearest, the first of equals: looked up by the XOR's roots.
             int referenceStore = -1;
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                Instruction instruction = graph.instruction(i);
-                if (instruction.kind() != InstructionKind.STORE || operation(i) != null) {
+            BitSet stores = roots.storesAddressedFrom(xored);
+            for (int i = stores.nextSetBit(0); i >= 0; i = stores.nextSetBit(i + 1)) {
+                if (operation(i) != null) {
                     continue;
                 }
-                RegisterUsage usage = graph.usage(i);
-                List<String> address = new ArrayList<>(usage.reads());
-                address.removeAll(usage.stored());
-                if (usage.stored().isEmpty() || address.isEmpty()) {
-                    continue;
-                }
-                if (roots.intersects(i, address, xored) && (referenceStore < 0 || Math.abs(i - xor) < Math.abs(referenceStore - xor))) {
+                if (referenceStore < 0 || Math.abs(i - xor) < Math.abs(referenceStore - xor)) {
                     referenceStore = i;
                 }
             }
@@ -250,13 +243,8 @@ public final class G1PostBarrierRule {
             // compared with a non-zero constant.
             int cardIndex = -1;
             int youngCheck = -1;
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                if (!(operation(i) instanceof CardIndex index)) {
-                    continue;
-                }
-                if (!roots.intersects(i, List.of(index.source()), storeAddress)) {
-                    continue;
-                }
+            BitSet indexes = roots.cardIndexesFrom(storeAddress);
+            for (int i = indexes.nextSetBit(0); i >= 0; i = indexes.nextSetBit(i + 1)) {
                 int check = youngCheck(i);
                 if (check >= 0) {
                     cardIndex = i;
@@ -326,10 +314,7 @@ public final class G1PostBarrierRule {
 
         // The roots of a store's address registers.
         private Set<Object> addressRoots(int store) {
-            RegisterUsage usage = graph.usage(store);
-            List<String> address = new ArrayList<>(usage.reads());
-            address.removeAll(usage.stored());
-            return roots.of(store, address);
+            return roots.of(store, CardRoots.addressRegisters(graph.usage(store)));
         }
 
         // Adds to `users` every instruction in the body reading, within the iteration, a

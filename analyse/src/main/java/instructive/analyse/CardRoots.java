@@ -1,9 +1,13 @@
 package instructive.analyse;
 
 import instructive.analyse.CardMarkModel.Add;
+import instructive.analyse.CardMarkModel.CardIndex;
 import instructive.analyse.CardMarkModel.Move;
 import instructive.analyse.CardMarkModel.Operation;
+import instructive.disassemble.InstructionKind;
+import instructive.disassemble.RegisterUsage;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -33,6 +37,11 @@ final class CardRoots {
     private final BitSet body;
     // The roots of (user, register), by user then register.
     private final Map<Integer, Map<String, Set<Object>>> cache = new HashMap<>();
+    // Built on first use: each root of a reference store's address, with the stores whose
+    // address it is a root of; each root of a card index's source, with those card indexes.
+    // A barrier then looks its store up by its own roots instead of asking every store.
+    private Map<Object, BitSet> storesByAddressRoot;
+    private Map<Object, BitSet> cardIndexesBySourceRoot;
 
     CardRoots(DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
         this.graph = graph;
@@ -174,6 +183,70 @@ final class CardRoots {
                 roots.computeIfAbsent(writer, root -> (BitSet) path.clone());
             }
         }
+    }
+
+    /**
+     * The stores in the body that store registers to an address of registers, whose address
+     * registers have a root in `roots`: the stores `s` for which {@link #intersects}(s,
+     * address registers, roots) holds.
+     */
+    BitSet storesAddressedFrom(Set<Object> roots) {
+        if (storesByAddressRoot == null) {
+            storesByAddressRoot = new HashMap<>();
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                if (graph.instruction(i).kind() != InstructionKind.STORE) {
+                    continue;
+                }
+                RegisterUsage usage = graph.usage(i);
+                List<String> address = addressRegisters(usage);
+                if (!usage.stored().isEmpty() && !address.isEmpty()) {
+                    index(storesByAddressRoot, i, address);
+                }
+            }
+        }
+        return meeting(storesByAddressRoot, roots);
+    }
+
+    /**
+     * The card indexes in the body whose source has a root in `roots`: those `c` for which
+     * {@link #intersects}(c, its source, roots) holds.
+     */
+    BitSet cardIndexesFrom(Set<Object> roots) {
+        if (cardIndexesBySourceRoot == null) {
+            cardIndexesBySourceRoot = new HashMap<>();
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                if (operation(i) instanceof CardIndex index) {
+                    index(cardIndexesBySourceRoot, i, List.of(index.source()));
+                }
+            }
+        }
+        return meeting(cardIndexesBySourceRoot, roots);
+    }
+
+    /** A store's address registers: what it reads but doesn't store. */
+    static List<String> addressRegisters(RegisterUsage usage) {
+        List<String> address = new ArrayList<>(usage.reads());
+        address.removeAll(usage.stored());
+        return address;
+    }
+
+    private void index(Map<Object, BitSet> into, int instruction, List<String> registers) {
+        for (String register : registers) {
+            for (Object root : of(instruction, register)) {
+                into.computeIfAbsent(root, r -> new BitSet()).set(instruction);
+            }
+        }
+    }
+
+    private static BitSet meeting(Map<Object, BitSet> byRoot, Set<Object> roots) {
+        BitSet found = new BitSet();
+        for (Object root : roots) {
+            BitSet with = byRoot.get(root);
+            if (with != null) {
+                found.or(with);
+            }
+        }
+        return found;
     }
 
     // The instructions in the body writing `register` that reach `user`.

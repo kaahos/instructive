@@ -8,9 +8,7 @@ import instructive.analyse.CardMarkModel.Compare;
 import instructive.analyse.CardMarkModel.Move;
 import instructive.analyse.CardMarkModel.Operation;
 import instructive.disassemble.Instruction;
-import instructive.disassemble.InstructionKind;
 import instructive.disassemble.RegisterModel;
-import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
@@ -206,19 +204,14 @@ public final class CardMarkRule {
             // The reference store the barrier follows: its address and the shifted value
             // come from the same instructions.
             Set<Object> shifted = roots.of(index, ((CardIndex) operation(index)).source());
+            // The nearest, the first of equals: looked up by the shifted value's roots.
             int referenceStore = -1;
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                Instruction instruction = graph.instruction(i);
-                if (i == dirty || instruction.kind() != InstructionKind.STORE || operation(i) instanceof CardStore) {
+            BitSet stores = roots.storesAddressedFrom(shifted);
+            for (int i = stores.nextSetBit(0); i >= 0; i = stores.nextSetBit(i + 1)) {
+                if (i == dirty || operation(i) instanceof CardStore) {
                     continue;
                 }
-                RegisterUsage usage = graph.usage(i);
-                List<String> base = new ArrayList<>(usage.reads());
-                base.removeAll(usage.stored());
-                if (usage.stored().isEmpty() || base.isEmpty()) {
-                    continue;
-                }
-                if (roots.intersects(i, base, shifted) && (referenceStore < 0 || distance(i, index) < distance(referenceStore, index))) {
+                if (referenceStore < 0 || distance(i, index) < distance(referenceStore, index)) {
                     referenceStore = i;
                 }
             }
