@@ -58,7 +58,7 @@ public final class MethodGraphs {
     /** Dependencies through registers: {@link DependencyGraph#of(ControlFlowGraph, RegisterModel)}. */
     public DependencyGraph dependencies() {
         if (dependencies == null) {
-            dependencies = DependencyGraph.of(controlFlow, registerFlow(), null, false);
+            dependencies = DependencyGraph.of(controlFlow, registerFlow());
         }
         return dependencies;
     }
@@ -86,12 +86,12 @@ public final class MethodGraphs {
     public DependencyGraph memoryDependencies(boolean indexed) {
         if (indexed) {
             if (indexedMemoryDependencies == null) {
-                indexedMemoryDependencies = DependencyGraph.of(controlFlow, registerFlow(), memoryLocations(), true);
+                indexedMemoryDependencies = DependencyGraph.withMemory(dependencies(), registerFlow(), memoryLocations(), true);
             }
             return indexedMemoryDependencies;
         }
         if (exactMemoryDependencies == null) {
-            exactMemoryDependencies = DependencyGraph.of(controlFlow, registerFlow(), memoryLocations(), false);
+            exactMemoryDependencies = DependencyGraph.withMemory(dependencies(), registerFlow(), memoryLocations(), false);
         }
         return exactMemoryDependencies;
     }

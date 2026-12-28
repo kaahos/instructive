@@ -132,8 +132,7 @@ public final class LongDependencyChainRule {
         recurrences.sort(Comparator.comparingInt(DependencyGraph.Recurrence::length).reversed());
         int certain = recurrences.size();
         if (indexedGraph != null) {
-            List<DependencyGraph.Recurrence> indexed = new ArrayList<>(indexedGraph.recurrences());
-            indexed.removeIf(r -> r.carrier() != DependencyGraph.Carrier.INDEXED_MEMORY);
+            List<DependencyGraph.Recurrence> indexed = new ArrayList<>(indexedGraph.indexedRecurrences());
             indexed.sort(Comparator.comparingInt(DependencyGraph.Recurrence::length).reversed());
             recurrences.addAll(indexed);
         }

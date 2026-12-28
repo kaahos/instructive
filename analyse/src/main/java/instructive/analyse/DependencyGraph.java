@@ -117,7 +117,8 @@ public final class DependencyGraph {
     private final int[] chainLength;
     private final int[] longest;
     private final boolean[] extended;
-    private final List<Recurrence> recurrences;
+    // Found on first use: the indexed graph's are never needed whole (indexedRecurrences()).
+    private volatile List<Recurrence> recurrences;
     // users[i]: the instructions whose within-iteration dependencies include i, ascending;
     // built on first use.
     private volatile int[][] users;
@@ -151,76 +152,34 @@ public final class DependencyGraph {
         }
     }
 
-    private DependencyGraph(ControlFlowGraph controlFlow, RegisterModel registers, MemoryLocations memory,
+    // The graph with memory if memory isn't null, else the register graph.
+    private static DependencyGraph build(ControlFlowGraph controlFlow, RegisterFlow registerFlow, MemoryLocations memory,
             boolean indexed) {
-        this(controlFlow, new RegisterFlow(controlFlow, registers), memory, indexed);
+        DependencyGraph registers = new DependencyGraph(controlFlow, registerFlow);
+        return memory == null ? registers : new DependencyGraph(registers, registerFlow, memory, indexed);
     }
 
-    private DependencyGraph(ControlFlowGraph controlFlow, RegisterFlow registerFlow, MemoryLocations memory,
-            boolean indexed) {
+    // The register graph: dependencies through registers alone.
+    private DependencyGraph(ControlFlowGraph controlFlow, RegisterFlow registerFlow) {
         if (registerFlow.controlFlow != controlFlow) {
             throw new IllegalArgumentException("register flow of another control flow graph");
         }
         this.controlFlow = controlFlow;
-        this.memory = memory;
+        this.memory = null;
         int size = controlFlow.instructions().size();
         RegisterUsage[] usage = registerFlow.usage;
         this.usage = usage;
-
-        // Each instruction's reads, registers and with memory the locations loaded, sorted
-        // together; each read's reaching writers come from the registers' solution or the
-        // locations' (definitions of different names never interact).
-        String[][] sortedReads = new String[size][];
+        String[][] sortedReads = registerFlow.reads;
         int[][][] forwardReaching = new int[size][][];
         int[][][] allReaching = new int[size][][];
-        ReachingDefinitions locations = null;
-        String[][] locationReads = null;
-        if (memory != null) {
-            locationReads = new String[size][];
-            String[][] locationWrites = new String[size][];
-            boolean[] known = new boolean[size];
-            for (int i = 0; i < size; i++) {
-                locationReads[i] = sortedDistinct(List.of(), memory.loads(i, indexed));
-                locationWrites[i] = distinct(List.of(), memory.stores(i, indexed));
-                known[i] = usage[i].known();
-            }
-            locations = new ReachingDefinitions(controlFlow, known, locationReads, locationWrites, memory);
-        }
         for (int i = 0; i < size; i++) {
             String[] registerReads = registerFlow.reads[i];
-            if (locations == null || locationReads[i].length == 0) {
-                sortedReads[i] = registerReads;
-                int[][] forwardHere = new int[registerReads.length][];
-                int[][] allHere = new int[registerReads.length][];
-                for (int r = 0; r < registerReads.length; r++) {
-                    forwardHere[r] = registerFlow.definitions.forward(i, r);
-                    allHere[r] = registerFlow.definitions.all(i, r);
-                }
-                forwardReaching[i] = forwardHere;
-                allReaching[i] = allHere;
-                continue;
+            int[][] forwardHere = new int[registerReads.length][];
+            int[][] allHere = new int[registerReads.length][];
+            for (int r = 0; r < registerReads.length; r++) {
+                forwardHere[r] = registerFlow.definitions.forward(i, r);
+                allHere[r] = registerFlow.definitions.all(i, r);
             }
-            // Both lists are sorted and distinct, and no location is a register: merge them.
-            String[] here = locationReads[i];
-            String[] merged = new String[registerReads.length + here.length];
-            int[][] forwardHere = new int[merged.length][];
-            int[][] allHere = new int[merged.length][];
-            int a = 0;
-            int b = 0;
-            for (int r = 0; r < merged.length; r++) {
-                if (b == here.length || a < registerReads.length && registerReads[a].compareTo(here[b]) < 0) {
-                    merged[r] = registerReads[a];
-                    forwardHere[r] = registerFlow.definitions.forward(i, a);
-                    allHere[r] = registerFlow.definitions.all(i, a);
-                    a++;
-                } else {
-                    merged[r] = here[b];
-                    forwardHere[r] = locations.forward(i, b);
-                    allHere[r] = locations.all(i, b);
-                    b++;
-                }
-            }
-            sortedReads[i] = merged;
             forwardReaching[i] = forwardHere;
             allReaching[i] = allHere;
         }
@@ -231,28 +190,20 @@ public final class DependencyGraph {
         this.carried = new ArrayList<>(size);
         // Reused for every instruction, cleared after each.
         BitSet forward = new BitSet();
-        BitSet forwardMemory = new BitSet();
-        BitSet forwardIndexed = new BitSet();
         BitSet stored = new BitSet();
         BitSet forwardForRegister = new BitSet();
         for (int i = 0; i < size; i++) {
             String[] reads = sortedReads[i];
             int[][] forwardHere = forwardReaching[i];
             for (int r = 0; r < reads.length; r++) {
-                String read = reads[r];
-                BitSet into = !MemoryLocations.isLocation(read) ? forward
-                        : MemoryLocations.isIndexed(read) ? forwardIndexed : forwardMemory;
                 for (int definition : forwardHere[r]) {
-                    into.set(definition);
+                    forward.set(definition);
                 }
             }
             dependencies[i] = toArray(forward);
-            forwardMemory.or(forwardIndexed);
-            memoryDependencies[i] = toArray(forwardMemory);
-            indexedDependencies[i] = toArray(forwardIndexed);
+            memoryDependencies[i] = NONE;
+            indexedDependencies[i] = NONE;
             forward.clear();
-            forwardMemory.clear();
-            forwardIndexed.clear();
             Set<String> storedRegisters = usage[i].stored();
             for (int r = 0; r < reads.length; r++) {
                 if (storedRegisters.contains(reads[r])) {
@@ -266,21 +217,7 @@ public final class DependencyGraph {
             List<CarriedDependency> carriedHere = null;
             int[][] all = allReaching[i];
             for (int r = 0; r < reads.length; r++) {
-                int[] forwardForRead = forwardHere[r];
-                for (int definition : forwardForRead) {
-                    forwardForRegister.set(definition);
-                }
-                for (int definition : all[r]) {
-                    if (!forwardForRegister.get(definition)) {
-                        if (carriedHere == null) {
-                            carriedHere = new ArrayList<>();
-                        }
-                        carriedHere.add(new CarriedDependency(definition, reads[r]));
-                    }
-                }
-                for (int definition : forwardForRead) {
-                    forwardForRegister.clear(definition);
-                }
+                carriedHere = addCarried(carriedHere, forwardHere[r], all[r], reads[r], forwardForRegister);
             }
             carried.add(carriedHere == null ? List.of() : carriedHere);
         }
@@ -302,30 +239,156 @@ public final class DependencyGraph {
 
         this.chainLength = new int[size];
         this.longest = new int[size];
-        for (int i : order) {
-            int best = longestWriter(i, dependencies[i], -1);
-            if (memoryDependencies[i].length != 0) {
-                String[] reads = sortedReads[i];
-                for (int r = 0; r < reads.length; r++) {
-                    if (memory.isFrame(reads[r]) && !MemoryLocations.isIndexed(reads[r])) {
-                        best = longestWriter(i, forwardReaching[i][r], best);
+        this.extended = new boolean[size];
+        chains(controlFlow, order, positionOf, dependencies, null, chainLength, longest, extended);
+    }
+
+    /**
+     * {@code registers}' graph with dependencies through {@code memory}'s locations added.
+     * Everything through registers alone (dependencies, stores' dependencies, carried
+     * writers) is the same as {@code registers}', so it is shared, not rebuilt; only the
+     * locations' reaching definitions are solved. Straight-line chains are shared too
+     * unless a load reads a frame slot a store reaches within the iteration: chains follow
+     * a spilled value through its slot to its reload, so then they are found again.
+     */
+    private DependencyGraph(DependencyGraph registers, RegisterFlow registerFlow, MemoryLocations memory,
+            boolean indexed) {
+        if (registers.memory != null || registerFlow.controlFlow != registers.controlFlow) {
+            throw new IllegalArgumentException("not the register graph of this register flow");
+        }
+        this.controlFlow = registers.controlFlow;
+        this.memory = memory;
+        this.usage = registers.usage;
+        this.dependencies = registers.dependencies;
+        this.storedDependencies = registers.storedDependencies;
+        this.carriedWriters = registers.carriedWriters;
+        this.order = registers.order;
+        this.positionOf = registers.positionOf;
+        int size = order.length;
+        String[][] locationReads = new String[size][];
+        String[][] locationWrites = new String[size][];
+        boolean[] known = new boolean[size];
+        for (int i = 0; i < size; i++) {
+            locationReads[i] = sortedDistinct(List.of(), memory.loads(i, indexed));
+            locationWrites[i] = distinct(List.of(), memory.stores(i, indexed));
+            known[i] = usage[i].known();
+        }
+        ReachingDefinitions locations = new ReachingDefinitions(controlFlow, known, locationReads, locationWrites, memory);
+        this.memoryDependencies = new int[size][];
+        this.indexedDependencies = new int[size][];
+        this.carried = new ArrayList<>(size);
+        BitSet forwardMemory = new BitSet();
+        BitSet forwardIndexed = new BitSet();
+        BitSet forwardForRegister = new BitSet();
+        BitSet forwardFrame = new BitSet();
+        // Each instruction's within-iteration writers of the frame slots it loads, null for none.
+        int[][] frameWriters = null;
+        for (int i = 0; i < size; i++) {
+            String[] here = locationReads[i];
+            if (here.length == 0) {
+                memoryDependencies[i] = NONE;
+                indexedDependencies[i] = NONE;
+                carried.add(registers.carried.get(i));
+                continue;
+            }
+            for (int b = 0; b < here.length; b++) {
+                boolean isIndexed = MemoryLocations.isIndexed(here[b]);
+                BitSet into = isIndexed ? forwardIndexed : forwardMemory;
+                boolean frame = !isIndexed && memory.isFrame(here[b]);
+                for (int definition : locations.forward(i, b)) {
+                    into.set(definition);
+                    if (frame) {
+                        forwardFrame.set(definition);
                     }
                 }
+            }
+            if (!forwardFrame.isEmpty()) {
+                if (frameWriters == null) {
+                    frameWriters = new int[size][];
+                }
+                frameWriters[i] = toArray(forwardFrame);
+                forwardFrame.clear();
+            }
+            forwardMemory.or(forwardIndexed);
+            memoryDependencies[i] = toArray(forwardMemory);
+            indexedDependencies[i] = toArray(forwardIndexed);
+            forwardMemory.clear();
+            forwardIndexed.clear();
+            // Carried dependencies of the registers and locations read, in the order of
+            // their names, as one sorted list (no location is a register).
+            String[] registerReads = registerFlow.reads[i];
+            List<CarriedDependency> carriedHere = null;
+            int a = 0;
+            int b = 0;
+            while (a < registerReads.length || b < here.length) {
+                if (b == here.length || a < registerReads.length && registerReads[a].compareTo(here[b]) < 0) {
+                    carriedHere = addCarried(carriedHere, registerFlow.definitions.forward(i, a),
+                            registerFlow.definitions.all(i, a), registerReads[a], forwardForRegister);
+                    a++;
+                } else {
+                    carriedHere = addCarried(carriedHere, locations.forward(i, b), locations.all(i, b), here[b],
+                            forwardForRegister);
+                    b++;
+                }
+            }
+            carried.add(carriedHere == null ? List.of() : carriedHere);
+        }
+        if (frameWriters == null) {
+            this.chainLength = registers.chainLength;
+            this.longest = registers.longest;
+            this.extended = registers.extended;
+        } else {
+            this.chainLength = new int[size];
+            this.longest = new int[size];
+            this.extended = new boolean[size];
+            chains(controlFlow, order, positionOf, dependencies, frameWriters, chainLength, longest, extended);
+        }
+    }
+
+    // Adds the writers of read `name` that reach only round a retreating edge (in `all` but
+    // not `forward`) to `carried`, created if need be; `scratch` is clear before and after.
+    private static List<CarriedDependency> addCarried(List<CarriedDependency> carried, int[] forward, int[] all,
+            String name, BitSet scratch) {
+        for (int definition : forward) {
+            scratch.set(definition);
+        }
+        for (int definition : all) {
+            if (!scratch.get(definition)) {
+                if (carried == null) {
+                    carried = new ArrayList<>();
+                }
+                carried.add(new CarriedDependency(definition, name));
+            }
+        }
+        for (int definition : forward) {
+            scratch.clear(definition);
+        }
+        return carried;
+    }
+
+    // Each instruction's longest straight-line chain in topological `order`: the chain of its
+    // longest writer (through `dependencies`, and `frameWriters` if not null: stores of the
+    // frame slots it loads) in its own innermost loop, latest of equals, plus itself.
+    private static void chains(ControlFlowGraph controlFlow, int[] order, int[] positionOf, int[][] dependencies,
+            int[][] frameWriters, int[] chainLength, int[] longest, boolean[] extended) {
+        for (int i : order) {
+            int loop = controlFlow.innermostLoop(controlFlow.blockOf(i));
+            int best = longestWriter(controlFlow, loop, dependencies[i], -1, chainLength, positionOf);
+            if (frameWriters != null && frameWriters[i] != null) {
+                best = longestWriter(controlFlow, loop, frameWriters[i], best, chainLength, positionOf);
             }
             chainLength[i] = best < 0 ? 1 : chainLength[best] + 1;
             longest[i] = best;
         }
-        this.extended = new boolean[size];
         for (int predecessor : longest) {
             if (predecessor >= 0) {
                 extended[predecessor] = true;
             }
         }
-        this.recurrences = findRecurrences();
     }
 
-    private int longestWriter(int i, int[] writers, int best) {
-        int loop = controlFlow.innermostLoop(controlFlow.blockOf(i));
+    private static int longestWriter(ControlFlowGraph controlFlow, int loop, int[] writers, int best,
+            int[] chainLength, int[] positionOf) {
         for (int dependency : writers) {
             if (controlFlow.innermostLoop(controlFlow.blockOf(dependency)) != loop) {
                 continue;
@@ -420,12 +483,13 @@ public final class DependencyGraph {
 
     /** Builds the graph for {@code instructions}, which must be in address order. */
     public static DependencyGraph of(List<Instruction> instructions, RegisterModel registers) {
-        return new DependencyGraph(ControlFlowGraph.of(instructions), registers, null, false);
+        ControlFlowGraph controlFlow = ControlFlowGraph.of(instructions);
+        return new DependencyGraph(controlFlow, new RegisterFlow(controlFlow, registers));
     }
 
     /** Builds the graph for the instructions of {@code controlFlow}. */
     public static DependencyGraph of(ControlFlowGraph controlFlow, RegisterModel registers) {
-        return new DependencyGraph(controlFlow, registers, null, false);
+        return new DependencyGraph(controlFlow, new RegisterFlow(controlFlow, registers));
     }
 
     /**
@@ -436,13 +500,21 @@ public final class DependencyGraph {
      */
     public static DependencyGraph of(ControlFlowGraph controlFlow, RegisterModel registers, MemoryLocations memory,
             boolean indexed) {
-        return new DependencyGraph(controlFlow, registers, memory, indexed);
+        return build(controlFlow, new RegisterFlow(controlFlow, registers), memory, indexed);
     }
 
-    /** As the other factories, reusing a method's register solution ({@code memory} may be null). */
-    static DependencyGraph of(ControlFlowGraph controlFlow, RegisterFlow registers, MemoryLocations memory,
+    /** The register graph, reusing a method's register solution. */
+    static DependencyGraph of(ControlFlowGraph controlFlow, RegisterFlow registers) {
+        return new DependencyGraph(controlFlow, registers);
+    }
+
+    /**
+     * {@code registers}' graph (the register graph of {@code flow}) with dependencies through
+     * {@code memory}, sharing everything through registers alone.
+     */
+    static DependencyGraph withMemory(DependencyGraph registers, RegisterFlow flow, MemoryLocations memory,
             boolean indexed) {
-        return new DependencyGraph(controlFlow, registers, memory, indexed);
+        return new DependencyGraph(registers, flow, memory, indexed);
     }
 
     // The smallest loop containing blocks a and b (the first of equals), or -1, given each
@@ -493,7 +565,12 @@ public final class DependencyGraph {
         return result;
     }
 
-    private List<Recurrence> findRecurrences() {
+    // Every recurrence, or with onlyIndexed only those carried through indexed memory: then
+    // only dependencies carried through locations are followed (a register's recurrence is
+    // carried in the register). Leaving the others out changes no distance: a scan covers
+    // the positions up to the furthest writer it is for, and distances there depend only on
+    // what comes before them.
+    private List<Recurrence> findRecurrences(boolean onlyIndexed) {
         List<Recurrence> found = new ArrayList<>();
         int size = order.length;
         // Each loop's last instruction in reverse postorder: no path inside the loop goes past it.
@@ -525,6 +602,9 @@ public final class DependencyGraph {
         int[] loopOf = new int[0];
         for (int user = 0; user < size; user++) {
             List<CarriedDependency> fromUser = carried.get(user);
+            if (onlyIndexed) {
+                fromUser = throughLocations(fromUser);
+            }
             if (fromUser.isEmpty()) {
                 continue;
             }
@@ -598,13 +678,29 @@ public final class DependencyGraph {
                     // isn't certain, but its carrier is the register.
                     found.add(new Recurrence(loop, carrier, cycle, Carrier.REGISTER));
                 } else {
-                    found.add(new Recurrence(loop, memory.text(carrier), cycle,
-                            MemoryLocations.isIndexed(carrier) || viaIndexed[dependency.writer()]
-                                    ? Carrier.INDEXED_MEMORY : Carrier.MEMORY));
+                    Carrier kind = MemoryLocations.isIndexed(carrier) || viaIndexed[dependency.writer()]
+                            ? Carrier.INDEXED_MEMORY : Carrier.MEMORY;
+                    if (!onlyIndexed || kind == Carrier.INDEXED_MEMORY) {
+                        found.add(new Recurrence(loop, memory.text(carrier), cycle, kind));
+                    }
                 }
             }
         }
         return List.copyOf(found);
+    }
+
+    // The dependencies carried through memory locations, not registers.
+    private static List<CarriedDependency> throughLocations(List<CarriedDependency> carried) {
+        List<CarriedDependency> locations = null;
+        for (CarriedDependency dependency : carried) {
+            if (MemoryLocations.isLocation(dependency.register())) {
+                if (locations == null) {
+                    locations = new ArrayList<>();
+                }
+                locations.add(dependency);
+            }
+        }
+        return locations == null ? List.of() : locations;
     }
 
     public ControlFlowGraph controlFlow() {
@@ -732,7 +828,25 @@ public final class DependencyGraph {
 
     /** Every loop-carried cycle, one per loop-carried dependency that closes one. */
     public List<Recurrence> recurrences() {
-        return recurrences;
+        List<Recurrence> found = recurrences;
+        if (found == null) {
+            found = findRecurrences(false);
+            recurrences = found;
+        }
+        return found;
+    }
+
+    /**
+     * The {@link Carrier#INDEXED_MEMORY} recurrences of {@link #recurrences()}, in the same
+     * order, found without the rest: only dependencies carried through memory can close
+     * one.
+     */
+    List<Recurrence> indexedRecurrences() {
+        List<Recurrence> found = recurrences;
+        if (found != null) {
+            return found.stream().filter(r -> r.carrier() == Carrier.INDEXED_MEMORY).toList();
+        }
+        return findRecurrences(true);
     }
 
     /**

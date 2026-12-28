@@ -179,6 +179,12 @@ final class ReachingDefinitions {
                     changed = true;
                 }
             }
+            // Without retreating edges every edge goes forward in reverse postorder (a
+            // retreating edge is one that doesn't), so each block's predecessors were solved
+            // before it: one pass is the fixpoint.
+            if (forwardOnly) {
+                break;
+            }
         }
         int[][][] reaching = new int[readIds.length][][];
         BitSet state = new BitSet();
