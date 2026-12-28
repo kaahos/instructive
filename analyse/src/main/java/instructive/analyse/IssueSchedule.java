@@ -289,8 +289,18 @@ public final class IssueSchedule {
     // A throughput kind: forms of one mnemonic can cost differently (add with a shift).
     private record Kind(String mnemonic, double reciprocalThroughput) {}
 
-    private record Decoded(RegisterUsage usage, Set<String> loadInputs, boolean split, int lanes,
+    private record Decoded(RegisterUsage usage, boolean split, int lanes,
             int kindId, int[] reads, boolean[] readIsLoadInput, int[] loadInputIds, int[] writes) {
+    }
+
+    private static final int[] NO_IDS = {};
+    // Shared, all false, by length: most instructions don't load, so no read is a load input.
+    private static final boolean[][] NO_LOAD_INPUTS = new boolean[16][];
+
+    static {
+        for (int i = 0; i < NO_LOAD_INPUTS.length; i++) {
+            NO_LOAD_INPUTS[i] = new boolean[i];
+        }
     }
 
     // The dense id of a register's or location's name.
@@ -306,27 +316,57 @@ public final class IssueSchedule {
         return id;
     }
 
+    private int[] nameIds(Set<String> names) {
+        if (names.isEmpty()) {
+            return NO_IDS;
+        }
+        int[] ids = new int[names.size()];
+        int r = 0;
+        for (String name : names) {
+            ids[r++] = nameId(name);
+        }
+        return ids;
+    }
+
     private Decoded decoded(int index) {
         Decoded d = decoded[index];
         if (d == null) {
             Instruction instruction = controlFlow.instructions().get(index);
-            Optional<InstructionCosts.Cost> c = cost[index];
-            int latency = c.map(InstructionCosts.Cost::latency).orElse(1);
-            double reciprocal = c.map(InstructionCosts.Cost::reciprocalThroughput).orElse(1.0);
+            InstructionCosts.Cost c = cost[index].orElse(null);
+            int latency = c == null ? 1 : c.latency();
+            double reciprocal = c == null ? 1.0 : c.reciprocalThroughput();
             RegisterUsage usage = registers.usage(instruction);
-            Set<String> loadInputs = Set.of();
+            Set<String> reads = usage.reads();
+            int[] readIds = nameIds(reads);
+            int[] loadInputIds = NO_IDS;
+            boolean[] readIsLoadInput = reads.size() < NO_LOAD_INPUTS.length ? NO_LOAD_INPUTS[reads.size()]
+                    : new boolean[reads.size()];
             boolean split = false;
-            if (usage.known() && c.map(InstructionCosts.Cost::mayLoad).orElse(false)) {
+            if (usage.known() && c != null && c.mayLoad()) {
                 // The load's inputs: its address registers and any predicate or mask (SVE's
-                // p, AVX-512's k), which selects the lanes it loads. A predicated ld1d is one
-                // load, not a load and an operation.
-                Set<String> addresses = new LinkedHashSet<>(registers.addresses(instruction));
+                // p, AVX-512's k), which selects the lanes it loads, in that order, each once.
+                // A predicated ld1d is one load, not a load and an operation.
+                Set<String> addresses = registers.addresses(instruction);
                 if (!addresses.isEmpty()) {
-                    usage.reads().stream().filter(IssueSchedule::isPredicate).forEach(addresses::add);
+                    int[] inputs = new int[addresses.size() + reads.size()];
+                    int n = 0;
+                    for (String address : addresses) {
+                        n = addOnce(inputs, n, nameId(address));
+                    }
+                    for (String read : reads) {
+                        if (isPredicate(read)) {
+                            n = addOnce(inputs, n, nameId(read));
+                        }
+                    }
+                    loadInputIds = Arrays.copyOf(inputs, n);
+                    readIsLoadInput = new boolean[reads.size()];
+                    boolean other = false;
+                    for (int r = 0; r < readIds.length; r++) {
+                        readIsLoadInput[r] = contains(loadInputIds, readIds[r]);
+                        other |= !readIsLoadInput[r];
+                    }
+                    split = latency > 1 && other;
                 }
-                loadInputs = Collections.unmodifiableSet(addresses);
-                split = latency > 1 && !addresses.isEmpty()
-                        && usage.reads().stream().anyMatch(read -> !addresses.contains(read));
             }
             // Forms of one mnemonic can cost differently (add with a shift): a kind is both.
             Kind kind = new Kind(instruction.mnemonic(), reciprocal);
@@ -335,28 +375,32 @@ public final class IssueSchedule {
                 kindId = kinds.size();
                 kinds.put(kind, kindId);
             }
-            int[] reads = new int[usage.reads().size()];
-            boolean[] readIsLoadInput = new boolean[reads.length];
-            int r = 0;
-            for (String read : usage.reads()) {
-                readIsLoadInput[r] = loadInputs.contains(read);
-                reads[r++] = nameId(read);
-            }
-            int[] loadInputIds = new int[loadInputs.size()];
-            r = 0;
-            for (String input : loadInputs) {
-                loadInputIds[r++] = nameId(input);
-            }
-            int[] writes = new int[usage.writes().size()];
-            r = 0;
-            for (String write : usage.writes()) {
-                writes[r++] = nameId(write);
-            }
-            d = new Decoded(usage, loadInputs, split, lanes(instruction, sveVectorBytes), kindId, reads,
-                    readIsLoadInput, loadInputIds, writes);
+            d = new Decoded(usage, split, lanes(instruction, sveVectorBytes), kindId, readIds,
+                    readIsLoadInput, loadInputIds, nameIds(usage.writes()));
             decoded[index] = d;
         }
         return d;
+    }
+
+    private static int addOnce(int[] ids, int count, int id) {
+        if (contains(ids, count, id)) {
+            return count;
+        }
+        ids[count] = id;
+        return count + 1;
+    }
+
+    private static boolean contains(int[] ids, int id) {
+        return contains(ids, ids.length, id);
+    }
+
+    private static boolean contains(int[] ids, int count, int id) {
+        for (int i = 0; i < count; i++) {
+            if (ids[i] == id) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

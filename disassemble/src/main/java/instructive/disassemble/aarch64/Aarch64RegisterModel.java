@@ -614,6 +614,26 @@ public final class Aarch64RegisterModel implements RegisterModel {
             }
             number = number * 10 + (c - '0');
         }
-        return number <= limit ? prefix + number : null;
+        if (number > limit) {
+            return null;
+        }
+        // The canonical names, shared: built once, not per operand.
+        return switch (prefix) {
+            case "x" -> X_NAMES[number];
+            case "v" -> V_NAMES[number];
+            default -> P_NAMES[number];
+        };
+    }
+
+    private static final String[] X_NAMES = names("x", 31);
+    private static final String[] V_NAMES = names("v", 32);
+    private static final String[] P_NAMES = names("p", 16);
+
+    private static String[] names(String prefix, int count) {
+        String[] names = new String[count];
+        for (int i = 0; i < count; i++) {
+            names[i] = prefix + i;
+        }
+        return names;
     }
 }
