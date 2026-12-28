@@ -613,14 +613,14 @@ public final class Aarch64Disassembler implements Disassembler {
                 boolean prefetch = mnemonic.equals("prfm");
                 switch (indexing) {
                     case 0 -> {
-                        String unscaled = prefetch ? "prfum" : mnemonic.replaceFirst("^(ld|st)r", "$1ur");
+                        String unscaled = prefetch ? "prfum" : infix(mnemonic, "ur");
                         return of(unscaled, value + ", " + indexed(2, imm9), kind);
                     }
                     case 2 -> {
                         if (prefetch || vector) {
                             return unknown(kind);
                         }
-                        return of(mnemonic.replaceFirst("^(ld|st)r", "$1tr"), value + ", " + indexed(2, imm9), kind);
+                        return of(infix(mnemonic, "tr"), value + ", " + indexed(2, imm9), kind);
                     }
                     default -> {
                         return prefetch ? unknown(kind) : of(mnemonic, value + ", " + indexed(indexing, imm9), kind);
@@ -1261,5 +1261,13 @@ public final class Aarch64Disassembler implements Disassembler {
             }
         }
         return false;
+    }
+
+    // ldr/str with "ur" or "tr" in place of the "r" (ldrsw to ldursw), as
+    // replaceFirst("^(ld|st)r", "$1ur") gave without compiling a pattern on every load.
+    private static String infix(String mnemonic, String replacement) {
+        return mnemonic.startsWith("ldr") || mnemonic.startsWith("str")
+                ? mnemonic.substring(0, 2) + replacement + mnemonic.substring(3)
+                : mnemonic;
     }
 }

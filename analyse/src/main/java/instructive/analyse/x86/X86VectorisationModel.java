@@ -63,11 +63,24 @@ public final class X86VectorisationModel implements VectorisationModel {
     private static final Pattern DISPLACEMENT = Pattern.compile("(0x[0-9a-f]+|\\d+)");
     private static final Pattern WIDE = Pattern.compile("\\b[yz]mm\\d+\\b|\\b(?:xmm|ymm|zmm)word ptr\\b");
     private static final Pattern XMM = Pattern.compile("\\bxmm\\d+\\b");
+    private static final Pattern NUMBERED_PARTIAL = Pattern.compile("r\\d+[dwb]");
+
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher floatingPointMatcher = FLOATING_POINT.matcher("");
+    private final Matcher writeOnlyMatcher = WRITE_ONLY.matcher("");
+    private final Matcher wordMatcher = WORD.matcher("");
+    private final Matcher memoryMatcher = MEMORY.matcher("");
+    private final Matcher displacementMatcher = DISPLACEMENT.matcher("");
+    private final Matcher wideMatcher = WIDE.matcher("");
+    private final Matcher xmmMatcher = XMM.matcher("");
+    private final Matcher numberedPartialMatcher = NUMBERED_PARTIAL.matcher("");
 
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         if (!instruction.isDecoded() || instruction.mnemonic().contains(" ") || instruction.operands().contains("{")
-                || WIDE.matcher(instruction.operands()).find()) {
+                || wideMatcher.reset(instruction.operands()).find()) {
             return Optional.empty();
         }
         String mnemonic = instruction.mnemonic();
@@ -111,7 +124,7 @@ public final class X86VectorisationModel implements VectorisationModel {
             return Optional.empty();
         }
         boolean integer = INTEGER.contains(mnemonic);
-        if (!integer && !FLOATING_POINT.matcher(mnemonic).matches()) {
+        if (!integer && !floatingPointMatcher.reset(mnemonic).matches()) {
             return Optional.empty();
         }
         String width = width(first);
@@ -123,7 +136,7 @@ public final class X86VectorisationModel implements VectorisationModel {
         StringBuilder shape = new StringBuilder(mnemonic).append(' ').append(width);
         // Fused multiply-adds accumulate into the destination.
         boolean readsDestination = mnemonic.startsWith("vf")
-                || (!WRITE_ONLY.matcher(mnemonic).matches() && !(mnemonic.equals("imul") && operands.size() == 3));
+                || (!writeOnlyMatcher.reset(mnemonic).matches() && !(mnemonic.equals("imul") && operands.size() == 3));
         if (readsDestination) {
             sources.add(new Register(X86RegisterModel.canonical(first)));
             shape.append(" _");
@@ -133,7 +146,7 @@ public final class X86VectorisationModel implements VectorisationModel {
             shape.append(", ");
             if (mnemonic.equals("lea")) {
                 // An address computed, not loaded: its registers are the sources.
-                Matcher words = WORD.matcher(operand);
+                Matcher words = wordMatcher.reset(operand);
                 StringBuilder address = new StringBuilder();
                 while (words.find()) {
                     String register = X86RegisterModel.canonical(words.group());
@@ -163,7 +176,7 @@ public final class X86VectorisationModel implements VectorisationModel {
     }
 
     // An integer operation on an element in memory: "add dword ptr [rcx + 4*rdi + 0x10], edx".
-    private static Optional<Operation> update(String mnemonic, List<String> operands) {
+    private Optional<Operation> update(String mnemonic, List<String> operands) {
         if (!UPDATES.contains(mnemonic)) {
             return Optional.empty();
         }
@@ -213,10 +226,10 @@ public final class X86VectorisationModel implements VectorisationModel {
     @Override
     public boolean isVector(Instruction instruction) {
         String operands = instruction.operands();
-        if (WIDE.matcher(operands).find()) {
+        if (wideMatcher.reset(operands).find()) {
             return true;
         }
-        if (instruction.kind() != InstructionKind.SIMD || !XMM.matcher(operands).find()) {
+        if (instruction.kind() != InstructionKind.SIMD || !xmmMatcher.reset(operands).find()) {
             return false;
         }
         String mnemonic = instruction.mnemonic();
@@ -230,8 +243,8 @@ public final class X86VectorisationModel implements VectorisationModel {
 
     // One element in memory, or a constant if it's addressed relative to the instruction
     // pointer; empty if it's addressed another way (a segment) or isn't one element.
-    private static Optional<Operand> memory(String operand, String mnemonic) {
-        Matcher matcher = MEMORY.matcher(operand);
+    private Optional<Operand> memory(String operand, String mnemonic) {
+        Matcher matcher = memoryMatcher.reset(operand);
         if (!matcher.matches() || operand.contains(":")) {
             return Optional.empty();
         }
@@ -256,7 +269,7 @@ public final class X86VectorisationModel implements VectorisationModel {
         long displacement = 0;
         String[] terms = address.split(" ");
         for (int i = 0; i < terms.length; i++) {
-            if (DISPLACEMENT.matcher(terms[i]).matches()) {
+            if (displacementMatcher.reset(terms[i]).matches()) {
                 long value = Long.decode(terms[i]);
                 displacement = i > 0 && terms[i - 1].equals("-") ? -value : value;
             }
@@ -265,11 +278,11 @@ public final class X86VectorisationModel implements VectorisationModel {
     }
 
     // A register's width, as a letter: q, d, w, b for general registers, x for xmm.
-    private static String width(String register) {
+    private String width(String register) {
         if (register.startsWith("xmm")) {
             return "x";
         }
-        if (register.startsWith("r") && !register.matches("r\\d+[dwb]")) {
+        if (register.startsWith("r") && !numberedPartialMatcher.reset(register).matches()) {
             return "q";
         }
         if (register.startsWith("e") || register.endsWith("d")) {

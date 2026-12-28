@@ -7,6 +7,8 @@ import instructive.disassemble.x86.X86RegisterModel;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.Set;
 
 /**
@@ -18,6 +20,12 @@ import java.util.Set;
  * base register, the element's size given by the operand's {@code ptr} keyword.
  */
 public final class X86InductionModel implements InductionModel {
+    private static final Pattern IMMEDIATE = Pattern.compile("-?(?:0x[0-9a-f]+|\\d+)");
+
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher immediateMatcher = IMMEDIATE.matcher("");
 
     @Override
     public Optional<Step> step(Instruction instruction) {
@@ -85,7 +93,7 @@ public final class X86InductionModel implements InductionModel {
         return Optional.empty();
     }
 
-    private static boolean immediate(String operand) {
-        return operand.matches("-?(?:0x[0-9a-f]+|\\d+)");
+    private boolean immediate(String operand) {
+        return immediateMatcher.reset(operand).matches();
     }
 }

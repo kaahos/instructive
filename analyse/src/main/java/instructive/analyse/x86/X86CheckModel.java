@@ -7,6 +7,8 @@ import instructive.disassemble.x86.X86RegisterModel;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.OptionalInt;
 import java.util.Set;
 
@@ -34,6 +36,12 @@ import java.util.Set;
  * ({@code [r12 + 8*r11 + 0xc]}, or {@code [8*r11 + 0xc]} when the heap's base is 0).
  */
 public final class X86CheckModel implements CheckModel {
+    private static final Pattern REQUEST = Pattern.compile("0x[0-9a-f]{1,8}");
+
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher requestMatcher = REQUEST.matcher("");
 
     private static final Set<String> ZERO_BRANCHES = Set.of("je", "jne", "jbe", "ja");
     private static final Set<String> UNSIGNED = Set.of("jae", "ja", "jbe", "jb");
@@ -71,7 +79,7 @@ public final class X86CheckModel implements CheckModel {
     public OptionalInt trapRequest(Instruction instruction) {
         List<String> operands = X86RegisterModel.split(instruction.operands());
         if (!instruction.mnemonic().equals("mov") || operands.size() != 2 || !operands.get(0).equals("esi")
-                || !operands.get(1).matches("0x[0-9a-f]{1,8}")) {
+                || !requestMatcher.reset(operands.get(1)).matches()) {
             return OptionalInt.empty();
         }
         int request = (int) Long.parseLong(operands.get(1).substring(2), 16);

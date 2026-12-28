@@ -30,6 +30,14 @@ public final class Aarch64AllocationModel implements AllocationModel {
     private static final Pattern ADD_REGISTER = Pattern.compile("(x\\d+), (x\\d+), (x\\d+)(?:, .*)?");
     private static final Pattern TWO_REGISTERS = Pattern.compile("(x\\d+|sp), (x\\d+|sp)");
 
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher threadFieldMatcher = THREAD_FIELD.matcher("");
+    private final Matcher addImmediateMatcher = ADD_IMMEDIATE.matcher("");
+    private final Matcher addRegisterMatcher = ADD_REGISTER.matcher("");
+    private final Matcher twoRegistersMatcher = TWO_REGISTERS.matcher("");
+
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
@@ -39,7 +47,7 @@ public final class Aarch64AllocationModel implements AllocationModel {
                 if (!operands.contains("[x28")) {
                     return Optional.empty();
                 }
-                Matcher field = THREAD_FIELD.matcher(operands);
+                Matcher field = threadFieldMatcher.reset(operands);
                 if (!field.matches() || field.group(1).equals(THREAD)) {
                     return Optional.empty();
                 }
@@ -47,23 +55,23 @@ public final class Aarch64AllocationModel implements AllocationModel {
                 return Optional.of(mnemonic.equals("ldr") ? new ThreadLoad(offset) : new ThreadStore(offset, field.group(1)));
             }
             case "add" -> {
-                Matcher immediate = ADD_IMMEDIATE.matcher(operands);
+                Matcher immediate = addImmediateMatcher.reset(operands);
                 if (immediate.matches()) {
                     long size = Long.decode(immediate.group(3)) << (immediate.group(4) == null ? 0 : 12);
                     return Optional.of(new Bump(List.of(immediate.group(2)), OptionalLong.of(size)));
                 }
-                Matcher register = ADD_REGISTER.matcher(operands);
+                Matcher register = addRegisterMatcher.reset(operands);
                 if (register.matches()) {
                     return Optional.of(new Bump(List.of(register.group(2), register.group(3)), OptionalLong.empty()));
                 }
                 return Optional.empty();
             }
             case "mov" -> {
-                Matcher registers = TWO_REGISTERS.matcher(operands);
+                Matcher registers = twoRegistersMatcher.reset(operands);
                 return registers.matches() ? Optional.of(new Move(registers.group(2))) : Optional.empty();
             }
             case "cmp" -> {
-                Matcher registers = TWO_REGISTERS.matcher(operands);
+                Matcher registers = twoRegistersMatcher.reset(operands);
                 return registers.matches()
                         ? Optional.of(new Compare(List.of(registers.group(1), registers.group(2)), OptionalLong.empty()))
                         : Optional.empty();

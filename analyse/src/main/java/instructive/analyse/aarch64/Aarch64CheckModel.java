@@ -34,6 +34,13 @@ public final class Aarch64CheckModel implements CheckModel {
     private static final Pattern TRAP_REQUEST = Pattern.compile("w1, #(-0x[0-9a-f]+|-\\d+)");
     private static final Pattern COMPARE = Pattern.compile("[wx](\\d+), [wx](\\d+)");
     private static final Pattern BASE = Pattern.compile("\\[[wx](\\d+)\\b");
+
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher trapRequestMatcher = TRAP_REQUEST.matcher("");
+    private final Matcher compareMatcher = COMPARE.matcher("");
+    private final Matcher baseMatcher = BASE.matcher("");
     private static final Set<String> UNSIGNED = Set.of("b.hs", "b.hi", "b.ls", "b.lo");
     private static final Set<String> DERIVING = Set.of("lsl", "add", "mov");
 
@@ -49,7 +56,7 @@ public final class Aarch64CheckModel implements CheckModel {
             return Optional.empty();
         }
         Instruction compare = code.get(branch - 1);
-        Matcher operands = COMPARE.matcher(compare.operands());
+        Matcher operands = compareMatcher.reset(compare.operands());
         if (!compare.mnemonic().equals("cmp") || !operands.matches()) {
             return Optional.empty();
         }
@@ -61,7 +68,7 @@ public final class Aarch64CheckModel implements CheckModel {
         if (!instruction.mnemonic().equals("mov") || !instruction.operands().startsWith("w1, #-")) {
             return OptionalInt.empty();
         }
-        Matcher request = TRAP_REQUEST.matcher(instruction.operands());
+        Matcher request = trapRequestMatcher.reset(instruction.operands());
         if (!request.matches()) {
             return OptionalInt.empty();
         }
@@ -78,7 +85,7 @@ public final class Aarch64CheckModel implements CheckModel {
         if (instruction.kind() != InstructionKind.LOAD && instruction.kind() != InstructionKind.STORE) {
             return Set.of();
         }
-        Matcher base = BASE.matcher(instruction.operands());
+        Matcher base = baseMatcher.reset(instruction.operands());
         return base.find() ? Set.of("x" + base.group(1)) : Set.of();
     }
 

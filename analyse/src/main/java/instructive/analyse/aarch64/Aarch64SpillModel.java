@@ -23,14 +23,23 @@ public final class Aarch64SpillModel implements SpillModel {
                 return Optional.empty();
             }
         }
-        String[] operands = instruction.operands().split(", ");
-        if (operands.length != 2) {
+        // Two operands: split(", ") would, for a separator of two characters, compile a
+        // pattern and build a matcher on every call.
+        String text = instruction.operands();
+        while (text.endsWith(", ")) {
+            // split drops trailing empty strings.
+            text = text.substring(0, text.length() - 2);
+        }
+        int comma = text.indexOf(", ");
+        if (comma < 0 || text.indexOf(", ", comma + 2) >= 0) {
             return Optional.empty();
         }
-        if (isVector(operands[0]) && isGeneral(operands[1])) {
+        String first = text.substring(0, comma);
+        String second = text.substring(comma + 2);
+        if (isVector(first) && isGeneral(second)) {
             return Optional.of(Direction.TO_VECTOR);
         }
-        if (isGeneral(operands[0]) && isVector(operands[1])) {
+        if (isGeneral(first) && isVector(second)) {
             return Optional.of(Direction.FROM_VECTOR);
         }
         return Optional.empty();

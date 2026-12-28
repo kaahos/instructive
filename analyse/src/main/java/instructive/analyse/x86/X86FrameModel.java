@@ -26,15 +26,24 @@ public final class X86FrameModel implements FrameModel {
 
     @Override
     public boolean isSafepointPoll(Instruction instruction) {
-        return instruction.mnemonic().equals("test") && instruction.operands().matches("dword ptr \\[r\\w+\\], eax");
+        return instruction.mnemonic().equals("test") && pollMatcher.reset(instruction.operands()).matches();
     }
 
     private static final Pattern SLOT = Pattern.compile(
             "\\b(byte|word|dword|qword|xmmword|ymmword|zmmword) ptr \\[rsp(?: ([+-]) (0x[0-9a-f]+))?\\]");
+    private static final Pattern POLL = Pattern.compile("dword ptr \\[r\\w+\\], eax");
+    private static final Pattern POLLING_WORD = Pattern.compile("r\\w+, qword ptr \\[r15 \\+ 0x[0-9a-f]+\\]");
+
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher slotMatcher = SLOT.matcher("");
+    private final Matcher pollMatcher = POLL.matcher("");
+    private final Matcher pollingWordMatcher = POLLING_WORD.matcher("");
 
     @Override
     public Optional<StackSlot> stackSlot(Instruction instruction) {
-        Matcher matcher = SLOT.matcher(instruction.operands());
+        Matcher matcher = slotMatcher.reset(instruction.operands());
         if (!matcher.find()) {
             return Optional.empty();
         }
@@ -54,6 +63,6 @@ public final class X86FrameModel implements FrameModel {
 
     @Override
     public boolean loadsPollingWord(Instruction instruction) {
-        return instruction.mnemonic().equals("mov") && instruction.operands().matches("r\\w+, qword ptr \\[r15 \\+ 0x[0-9a-f]+\\]");
+        return instruction.mnemonic().equals("mov") && pollingWordMatcher.reset(instruction.operands()).matches();
     }
 }

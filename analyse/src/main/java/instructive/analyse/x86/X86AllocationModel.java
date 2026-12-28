@@ -31,6 +31,15 @@ public final class X86AllocationModel implements AllocationModel {
     // "[rax + 0x10]", "[rax + rbx + 0x10]", "[rax + 8*rbx + 0x10]"
     private static final Pattern ADDRESS = Pattern.compile("\\[([a-z]\\w*)(?: \\+ (?:\\d\\*)?([a-z]\\w*))?(?: \\+ (0x[0-9a-f]+))?\\]");
     private static final Pattern IMMEDIATE = Pattern.compile("0x[0-9a-f]+|\\d+");
+    private static final Pattern WIDE = Pattern.compile("r(ax|bx|cx|dx|si|di|bp|8|9|1[0-4])");
+
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher threadFieldMatcher = THREAD_FIELD.matcher("");
+    private final Matcher addressMatcher = ADDRESS.matcher("");
+    private final Matcher immediateMatcher = IMMEDIATE.matcher("");
+    private final Matcher wideMatcher = WIDE.matcher("");
 
     @Override
     public Optional<Operation> describe(Instruction instruction) {
@@ -43,11 +52,11 @@ public final class X86AllocationModel implements AllocationModel {
         String second = operands.get(1);
         switch (mnemonic) {
             case "mov" -> {
-                Matcher store = THREAD_FIELD.matcher(first);
+                Matcher store = threadFieldMatcher.reset(first);
                 if (store.matches() && wide(second)) {
                     return Optional.of(new ThreadStore(offset(store), X86RegisterModel.canonical(second)));
                 }
-                Matcher load = THREAD_FIELD.matcher(second);
+                Matcher load = threadFieldMatcher.reset(second);
                 if (load.matches() && wide(first)) {
                     return Optional.of(new ThreadLoad(offset(load)));
                 }
@@ -58,7 +67,7 @@ public final class X86AllocationModel implements AllocationModel {
                     return Optional.empty();
                 }
                 String destination = X86RegisterModel.canonical(first);
-                if (IMMEDIATE.matcher(second).matches()) {
+                if (immediateMatcher.reset(second).matches()) {
                     return Optional.of(new Bump(List.of(destination), OptionalLong.of(Long.decode(second))));
                 }
                 return wide(second)
@@ -66,7 +75,7 @@ public final class X86AllocationModel implements AllocationModel {
                         : Optional.empty();
             }
             case "lea" -> {
-                Matcher address = ADDRESS.matcher(second);
+                Matcher address = addressMatcher.reset(second);
                 if (!wide(first) || !address.matches() || X86RegisterModel.canonical(address.group(1)) == null) {
                     return Optional.empty();
                 }
@@ -88,7 +97,7 @@ public final class X86AllocationModel implements AllocationModel {
                 if (!wide(first)) {
                     return Optional.empty();
                 }
-                Matcher field = THREAD_FIELD.matcher(second);
+                Matcher field = threadFieldMatcher.reset(second);
                 if (field.matches()) {
                     return Optional.of(new Compare(List.of(X86RegisterModel.canonical(first)), OptionalLong.of(offset(field))));
                 }
@@ -108,7 +117,7 @@ public final class X86AllocationModel implements AllocationModel {
     }
 
     // A 64-bit general register other than the thread register.
-    private static boolean wide(String operand) {
-        return operand.matches("r(ax|bx|cx|dx|si|di|bp|8|9|1[0-4])");
+    private boolean wide(String operand) {
+        return wideMatcher.reset(operand).matches();
     }
 }

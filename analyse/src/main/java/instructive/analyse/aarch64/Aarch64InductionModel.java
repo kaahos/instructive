@@ -29,10 +29,19 @@ public final class Aarch64InductionModel implements InductionModel {
     private static final Pattern MOVE = Pattern.compile("[wx](\\d+), [wx](\\d+)");
     private static final Pattern BASE = Pattern.compile("\\[([wx]\\d+|sp)\\b");
 
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher indexMatcher = INDEX.matcher("");
+    private final Matcher scaleMatcher = SCALE.matcher("");
+    private final Matcher stepMatcher = STEP.matcher("");
+    private final Matcher moveMatcher = MOVE.matcher("");
+    private final Matcher baseMatcher = BASE.matcher("");
+
     @Override
     public Optional<Step> step(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        Matcher constant = STEP.matcher(instruction.operands());
+        Matcher constant = stepMatcher.reset(instruction.operands());
         if (!(mnemonic.equals("add") || mnemonic.equals("sub")) || !constant.matches()) {
             return Optional.empty();
         }
@@ -45,17 +54,17 @@ public final class Aarch64InductionModel implements InductionModel {
 
     @Override
     public boolean isMove(Instruction instruction) {
-        return instruction.mnemonic().equals("mov") && MOVE.matcher(instruction.operands()).matches();
+        return instruction.mnemonic().equals("mov") && moveMatcher.reset(instruction.operands()).matches();
     }
 
     @Override
     public Set<String> indexes(Instruction instruction) {
         Set<String> indexes = new HashSet<>();
-        Matcher scale = SCALE.matcher(instruction.operands());
+        Matcher scale = scaleMatcher.reset(instruction.operands());
         if (SCALING.contains(instruction.mnemonic()) && scale.matches()) {
             indexes.add("x" + scale.group(1));
         }
-        Matcher index = INDEX.matcher(instruction.operands());
+        Matcher index = indexMatcher.reset(instruction.operands());
         while (index.find()) {
             indexes.add("x" + index.group(1));
         }
@@ -67,7 +76,7 @@ public final class Aarch64InductionModel implements InductionModel {
         if (instruction.kind() != InstructionKind.LOAD && instruction.kind() != InstructionKind.STORE) {
             return Optional.empty();
         }
-        Matcher base = BASE.matcher(instruction.operands());
+        Matcher base = baseMatcher.reset(instruction.operands());
         int size = elementSize(instruction);
         if (!base.find() || size == 0) {
             return Optional.empty();

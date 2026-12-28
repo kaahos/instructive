@@ -33,9 +33,11 @@ record X86Address(String base, String index, int scale, long displacement, int s
         int scale = 1;
         long displacement = 0;
         Matcher terms = TERM.matcher(memory.group(2));
+        // One matcher for every term, not one each.
+        Matcher scaled = SCALED.matcher("");
         while (terms.find()) {
             String term = terms.group(2);
-            Matcher scaled = SCALED.matcher(term);
+            scaled.reset(term);
             if (scaled.matches()) {
                 index = X86RegisterModel.canonical(scaled.group(2));
                 scale = Integer.parseInt(scaled.group(1));

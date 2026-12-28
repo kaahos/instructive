@@ -40,7 +40,7 @@ public final class Aarch64FrameModel implements FrameModel {
         if (!instruction.operands().contains("[sp")) {
             return Optional.empty();
         }
-        Matcher matcher = SLOT.matcher(instruction.operands());
+        Matcher matcher = slotMatcher.reset(instruction.operands());
         if (!matcher.matches()) {
             return Optional.empty();
         }
@@ -81,8 +81,14 @@ public final class Aarch64FrameModel implements FrameModel {
 
     private static final Pattern POLLING_WORD = Pattern.compile("x\\d+, \\[x28, #0x[0-9a-f]+\\]");
 
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher slotMatcher = SLOT.matcher("");
+    private final Matcher pollingWordMatcher = POLLING_WORD.matcher("");
+
     @Override
     public boolean loadsPollingWord(Instruction instruction) {
-        return instruction.mnemonic().equals("ldr") && POLLING_WORD.matcher(instruction.operands()).matches();
+        return instruction.mnemonic().equals("ldr") && pollingWordMatcher.reset(instruction.operands()).matches();
     }
 }

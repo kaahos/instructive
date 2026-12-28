@@ -20,13 +20,20 @@ public final class X86CallTargetModel implements CallTargetModel {
     private static final Pattern IMMEDIATE = Pattern.compile("(r(?:[a-z]{2}|\\d+)), (0x[0-9a-f]+|\\d+)");
     private static final Pattern RIP = Pattern.compile("(r(?:[a-z]{2}|\\d+)), \\[rip(?: ([+-]) (0x[0-9a-f]+|\\d+))?\\]");
 
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher registerMatcher = REGISTER.matcher("");
+    private final Matcher immediateMatcher = IMMEDIATE.matcher("");
+    private final Matcher ripMatcher = RIP.matcher("");
+
     @Override
     public OptionalLong target(List<Instruction> code, int start, int index) {
         Instruction call = code.get(index);
         if (call.kind() == InstructionKind.CALL) {
             return call.branchTarget();
         }
-        if (call.kind() != InstructionKind.INDIRECT_CALL || !REGISTER.matcher(call.operands()).matches()) {
+        if (call.kind() != InstructionKind.INDIRECT_CALL || !registerMatcher.reset(call.operands()).matches()) {
             return OptionalLong.empty();
         }
         String target = call.operands();
@@ -37,12 +44,12 @@ public final class X86CallTargetModel implements CallTargetModel {
             }
             String operands = instruction.operands();
             if (instruction.mnemonic().equals("movabs") || instruction.mnemonic().equals("mov")) {
-                Matcher m = IMMEDIATE.matcher(operands);
+                Matcher m = immediateMatcher.reset(operands);
                 if (m.matches() && m.group(1).equals(target)) {
                     return OptionalLong.of(parse(m.group(2)));
                 }
             } else if (instruction.mnemonic().equals("lea")) {
-                Matcher m = RIP.matcher(operands);
+                Matcher m = ripMatcher.reset(operands);
                 if (m.matches() && m.group(1).equals(target)) {
                     long displacement = m.group(3) == null ? 0 : parse(m.group(3));
                     long next = instruction.address() + instruction.length();

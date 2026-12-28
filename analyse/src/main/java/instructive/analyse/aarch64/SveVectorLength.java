@@ -81,8 +81,9 @@ public final class SveVectorLength {
 
     /** Whether the code uses SVE vector registers at all. */
     public static boolean usesSve(List<Instruction> code) {
+        Matcher z = ANY_Z.matcher("");
         for (Instruction instruction : code) {
-            if (ANY_Z.matcher(instruction.operands().toLowerCase(Locale.ROOT)).find()) {
+            if (z.reset(instruction.operands().toLowerCase(Locale.ROOT)).find()) {
                 return true;
             }
         }

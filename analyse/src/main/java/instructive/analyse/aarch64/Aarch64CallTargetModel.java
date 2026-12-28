@@ -23,6 +23,15 @@ public final class Aarch64CallTargetModel implements CallTargetModel {
     private static final Pattern ADRP = Pattern.compile("x(\\d+), (0x[0-9a-f]+)");
     private static final Pattern ADD = Pattern.compile("x(\\d+), x(\\d+), #(0x[0-9a-f]+|\\d+)");
 
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher registerMatcher = REGISTER.matcher("");
+    private final Matcher moveMatcher = MOVE.matcher("");
+    private final Matcher movkMatcher = MOVK.matcher("");
+    private final Matcher adrpMatcher = ADRP.matcher("");
+    private final Matcher addMatcher = ADD.matcher("");
+
     @Override
     public OptionalLong target(List<Instruction> code, int start, int index) {
         Instruction call = code.get(index);
@@ -32,7 +41,7 @@ public final class Aarch64CallTargetModel implements CallTargetModel {
         if (call.kind() != InstructionKind.INDIRECT_CALL || !call.mnemonic().equals("blr")) {
             return OptionalLong.empty();
         }
-        Matcher register = REGISTER.matcher(call.operands());
+        Matcher register = registerMatcher.reset(call.operands());
         if (!register.matches()) {
             return OptionalLong.empty();
         }
@@ -49,7 +58,7 @@ public final class Aarch64CallTargetModel implements CallTargetModel {
             String operands = instruction.operands();
             switch (instruction.mnemonic()) {
                 case "movk" -> {
-                    Matcher m = MOVK.matcher(operands);
+                    Matcher m = movkMatcher.reset(operands);
                     if (m.matches() && m.group(1).equals(target)) {
                         int shift = m.group(3) == null ? 0 : Integer.parseInt(m.group(3));
                         long mask = 0xFFFFL << shift;
@@ -61,20 +70,20 @@ public final class Aarch64CallTargetModel implements CallTargetModel {
                     }
                 }
                 case "mov", "movz", "movn" -> {
-                    Matcher m = MOVE.matcher(operands);
+                    Matcher m = moveMatcher.reset(operands);
                     if (m.matches() && m.group(1).equals(target)) {
                         return OptionalLong.of(((parse(m.group(2)) & ~keptMask) | kept) + add);
                     }
                 }
                 case "add" -> {
-                    Matcher m = ADD.matcher(operands);
+                    Matcher m = addMatcher.reset(operands);
                     if (m.matches() && m.group(1).equals(target) && m.group(2).equals(target) && keptMask == 0) {
                         add += parse(m.group(3));
                         continue;
                     }
                 }
                 case "adrp" -> {
-                    Matcher m = ADRP.matcher(operands);
+                    Matcher m = adrpMatcher.reset(operands);
                     if (m.matches() && m.group(1).equals(target) && keptMask == 0) {
                         return OptionalLong.of(parse(m.group(2)) + add);
                     }

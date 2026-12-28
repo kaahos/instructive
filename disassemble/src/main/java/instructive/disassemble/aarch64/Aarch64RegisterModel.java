@@ -282,6 +282,12 @@ public final class Aarch64RegisterModel implements RegisterModel {
             "stlxp", "casp", "caspa", "caspl", "caspal");
     // An index register's shift or extension: "lsl #3", "sxtw #2", "uxtw".
     private static final Pattern EXTEND = Pattern.compile("(?:lsl|[su]xt[wx]) #(\\d)|[su]xt[wx]");
+
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. Like kinds, it makes an instance
+    // single-threaded.
+    private final Matcher extendMatcher = EXTEND.matcher("");
+
     // An immediate operand's value: "#0x10", "#-0x8", "#16", "#-1" (#(-?0x[0-9a-f]+|-?\d+)),
     // or null; parsed by hand, since every address and address computation has one to try.
     static Long immediate(String operand) {
@@ -381,7 +387,7 @@ public final class Aarch64RegisterModel implements RegisterModel {
         }
         int scale = 1;
         if (parts.length > 2) {
-            Matcher extend = EXTEND.matcher(parts[2]);
+            Matcher extend = extendMatcher.reset(parts[2]);
             if (!extend.matches()) {
                 return null;
             }
@@ -467,7 +473,7 @@ public final class Aarch64RegisterModel implements RegisterModel {
         }
         int scale = 1;
         if (operands.size() == 4) {
-            Matcher extend = EXTEND.matcher(operands.get(3));
+            Matcher extend = extendMatcher.reset(operands.get(3));
             if (!extend.matches()) {
                 return Optional.empty();
             }

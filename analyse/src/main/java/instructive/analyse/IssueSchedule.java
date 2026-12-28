@@ -17,7 +17,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * When each instruction of a region (one iteration of a loop, or the method from its
@@ -951,10 +950,18 @@ public final class IssueSchedule {
         }
     }
 
-    private static final Pattern PREDICATE = Pattern.compile("[pk]\\d+");
-
-    private static boolean isPredicate(String register) {
-        return PREDICATE.matcher(register).matches();
+    // [pk]\d+, by hand: it is asked of every register a load reads.
+    static boolean isPredicate(String register) {
+        int length = register.length();
+        if (length < 2 || register.charAt(0) != 'p' && register.charAt(0) != 'k') {
+            return false;
+        }
+        for (int i = 1; i < length; i++) {
+            if (register.charAt(i) < '0' || register.charAt(i) > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean fits(Usage used, int start, int span, double share) {

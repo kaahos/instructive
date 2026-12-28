@@ -51,6 +51,14 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
     // Two registers combined into a third, all of one width: "add w13, w0, w12".
     private static final Pattern THREE_REGISTERS = Pattern.compile("([wx])\\d+, \\1\\d+, \\1\\d+");
 
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher addressMatcher = ADDRESS.matcher("");
+    private final Matcher threeRegistersMatcher = THREE_REGISTERS.matcher("");
+    private final Matcher registerMatcher = REGISTER.matcher("");
+    private final Matcher loadPairMatcher = LOAD_PAIR.matcher("");
+
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
@@ -59,7 +67,7 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
             return loadPair(operands);
         }
         if (LOADS.contains(mnemonic) || STORES.contains(mnemonic)) {
-            Matcher address = ADDRESS.matcher(operands);
+            Matcher address = addressMatcher.reset(operands);
             int size = elementSize(instruction);
             List<String> registers = registers(operands);
             if (!address.find() || size == 0 || size == 16 || registers.isEmpty()) {
@@ -92,7 +100,7 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
         // The text with the destination replaced by its width and each source by "_".
         StringBuilder shape = new StringBuilder(mnemonic).append(' ');
         List<Operand> sources = new ArrayList<>();
-        Matcher matcher = REGISTER.matcher(operands);
+        Matcher matcher = registerMatcher.reset(operands);
         boolean destination = true;
         while (matcher.find()) {
             String token = matcher.group();
@@ -115,8 +123,8 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
     }
 
     // Two adjacent elements loaded by "ldp", each as a single "ldr" of its register would load it.
-    private static Optional<Operation> loadPair(String operands) {
-        Matcher pair = LOAD_PAIR.matcher(operands);
+    private Optional<Operation> loadPair(String operands) {
+        Matcher pair = loadPairMatcher.reset(operands);
         if (!pair.matches()) {
             return Optional.empty();
         }
@@ -133,7 +141,7 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
         String mnemonic = instruction.mnemonic();
         String operands = instruction.operands();
         boolean associative = REDUCTIONS.contains(mnemonic) || (mnemonic.equals("mul") && operands.startsWith("w"));
-        if (!associative || !THREE_REGISTERS.matcher(operands).matches() || operands.contains("zr")) {
+        if (!associative || !threeRegistersMatcher.reset(operands).matches() || operands.contains("zr")) {
             return Optional.empty();
         }
         return Optional.of(mnemonic + " " + operands.charAt(0));
@@ -150,9 +158,9 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
                         || operands.startsWith("p") || operands.startsWith("{ v") || operands.startsWith("{ z")));
     }
 
-    private static List<String> registers(String operands) {
+    private List<String> registers(String operands) {
         List<String> found = new ArrayList<>();
-        Matcher matcher = REGISTER.matcher(operands);
+        Matcher matcher = registerMatcher.reset(operands);
         while (matcher.find()) {
             found.add(matcher.group());
         }

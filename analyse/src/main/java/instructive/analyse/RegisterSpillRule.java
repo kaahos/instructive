@@ -54,6 +54,8 @@ public final class RegisterSpillRule {
     public static final double DEFAULT_MINIMUM_SPILL_SHARE = 0.2;
 
     private static final Pattern SLOT = Pattern.compile("\\[[^\\]]*\\]");
+    // Reset for each instruction, not built for it; a rule is applied on one thread.
+    private final Matcher slotMatcher = SLOT.matcher("");
 
     private final FrameModel frames;
     private final SpillModel moves;
@@ -236,8 +238,8 @@ public final class RegisterSpillRule {
         };
     }
 
-    private static String slot(Instruction instruction) {
-        Matcher matcher = SLOT.matcher(instruction.operands());
+    private String slot(Instruction instruction) {
+        Matcher matcher = slotMatcher.reset(instruction.operands());
         return matcher.find() ? matcher.group() : null;
     }
 }

@@ -83,8 +83,10 @@ public final class X86RegisterModel implements RegisterModel {
         }
     }
 
-    private static final Pattern VECTOR = Pattern.compile("[xyz]mm([0-9]|[12][0-9]|3[01])");
-    private static final Pattern MASK = Pattern.compile("k[0-7]");
+    // Vector registers ([xyz]mm0 to 31) by their xmm name, and masks (k0 to k7) as
+    // themselves: canonical is asked of every word of every operand, so a lookup rather
+    // than two patterns.
+    private static final Map<String, String> VECTORS_AND_MASKS = vectorsAndMasks();
     private static final Pattern WORD = Pattern.compile("\\b[a-z][a-z0-9]*\\b");
 
     private static final Set<String> READ_ONLY = Set.of(
@@ -123,7 +125,7 @@ public final class X86RegisterModel implements RegisterModel {
 
         // movsd and cmpsd are also SSE instructions; the string forms address es:[rdi].
         boolean sse = (mnemonic.equals("movsd") || mnemonic.equals("cmpsd")) && !instruction.operands().contains("es:[");
-        if (STRING.matcher(mnemonic).matches() && !sse) {
+        if (stringMatcher.reset(mnemonic).matches() && !sse) {
             string(mnemonic.substring(0, 4), repeated, reads, writes, stored);
             return new RegisterUsage(reads, writes, stored, true);
         }
@@ -213,7 +215,7 @@ public final class X86RegisterModel implements RegisterModel {
         return new RegisterUsage(reads, writes, stored, true);
     }
 
-    private static void general(String mnemonic, List<String> operands, Set<String> reads, Set<String> writes, Set<String> stored) {
+    private void general(String mnemonic, List<String> operands, Set<String> reads, Set<String> writes, Set<String> stored) {
         if (operands.isEmpty() || mnemonic.startsWith("j") || READ_ONLY.contains(mnemonic)) {
             operands.forEach(operand -> registers(operand, reads));
             return;
@@ -234,9 +236,9 @@ public final class X86RegisterModel implements RegisterModel {
             return;
         }
         boolean readsDestination;
-        if (ACCUMULATES.matcher(mnemonic).matches()) {
+        if (accumulatesMatcher.reset(mnemonic).matches()) {
             readsDestination = true;
-        } else if (operands.size() >= 3 || mnemonic.startsWith("v") || WRITE_ONLY.matcher(mnemonic).matches()) {
+        } else if (operands.size() >= 3 || mnemonic.startsWith("v") || writeOnlyMatcher.reset(mnemonic).matches()) {
             // Three-operand forms and VEX/EVEX write the whole destination; an SSE scalar
             // move between registers only replaces its low element.
             readsDestination = false;
@@ -267,7 +269,7 @@ public final class X86RegisterModel implements RegisterModel {
     }
 
     // A destination register, written, and read too if it's only partly written.
-    private static void destination(String operand, Set<String> reads, Set<String> writes, boolean readsDestination) {
+    private void destination(String operand, Set<String> reads, Set<String> writes, boolean readsDestination) {
         if (isMemory(operand)) {
             registers(operand, reads);
             return;
@@ -318,9 +320,9 @@ public final class X86RegisterModel implements RegisterModel {
     public Set<String> addresses(Instruction instruction) {
         Set<String> addresses = new LinkedHashSet<>();
         if (instruction.isDecoded()) {
-            Matcher memory = MEMORY_OPERAND.matcher(instruction.operands());
+            Matcher memory = memoryOperandMatcher.reset(instruction.operands());
             while (memory.find()) {
-                Matcher word = WORD.matcher(memory.group(1));
+                Matcher word = wordMatcher.reset(memory.group(1));
                 while (word.find()) {
                     String name = canonical(word.group());
                     if (name != null) {
@@ -342,6 +344,16 @@ public final class X86RegisterModel implements RegisterModel {
             "prefetchnta", "prefetchw", "clflush", "clflushopt", "clwb", "cldemote");
     private static final Pattern SIZED = Pattern.compile("(\\w+) ptr ");
 
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then.
+    private final Matcher wordMatcher = WORD.matcher("");
+    private final Matcher writeOnlyMatcher = WRITE_ONLY.matcher("");
+    private final Matcher accumulatesMatcher = ACCUMULATES.matcher("");
+    private final Matcher stringMatcher = STRING.matcher("");
+    private final Matcher memoryOperandMatcher = MEMORY_OPERAND.matcher("");
+    private final Matcher storeOnlyMatcher = STORE_ONLY.matcher("");
+    private final Matcher sizedMatcher = SIZED.matcher("");
+
     @Override
     public List<MemoryAccess> memoryAccesses(Instruction instruction) {
         if (!instruction.isDecoded()) {
@@ -350,7 +362,7 @@ public final class X86RegisterModel implements RegisterModel {
         String[] words = instruction.mnemonic().split(" ");
         String mnemonic = words[words.length - 1];
         boolean sse = (mnemonic.equals("movsd") || mnemonic.equals("cmpsd")) && !instruction.operands().contains("es:[");
-        if (NO_ACCESS.contains(mnemonic) || (STRING.matcher(mnemonic).matches() && !sse)) {
+        if (NO_ACCESS.contains(mnemonic) || (stringMatcher.reset(mnemonic).matches() && !sse)) {
             return List.of();
         }
         List<String> operands = split(instruction.operands());
@@ -365,7 +377,7 @@ public final class X86RegisterModel implements RegisterModel {
             boolean destination = i == 0 && (operands.size() > 1
                     ? !READ_ONLY.contains(mnemonic) && !mnemonic.startsWith("j")
                     : UNARY_UPDATES.contains(mnemonic) || mnemonic.startsWith("set"));
-            boolean loads = !destination || !STORE_ONLY.matcher(mnemonic).matches();
+            boolean loads = !destination || !storeOnlyMatcher.reset(mnemonic).matches();
             Address address = address(operand);
             int size = address == null ? 0 : size(operand);
             accesses.add(new MemoryAccess(address == null ? new Address(null, null, 1, 0) : address, size, loads,
@@ -379,8 +391,8 @@ public final class X86RegisterModel implements RegisterModel {
 
     // The address of a memory operand, "dword ptr [rdx + 4*r9 + 0x10]"; null if it has a
     // register the model doesn't track (rip) or a vector index (VSIB).
-    private static Address address(String operand) {
-        Matcher memory = MEMORY_OPERAND.matcher(operand);
+    private Address address(String operand) {
+        Matcher memory = memoryOperandMatcher.reset(operand);
         if (!memory.find()) {
             return null;
         }
@@ -427,8 +439,8 @@ public final class X86RegisterModel implements RegisterModel {
         return GENERAL.get(name);
     }
 
-    private static int size(String operand) {
-        Matcher sized = SIZED.matcher(operand);
+    private int size(String operand) {
+        Matcher sized = sizedMatcher.reset(operand);
         if (!sized.find()) {
             return 0;
         }
@@ -484,11 +496,20 @@ public final class X86RegisterModel implements RegisterModel {
         if (general != null) {
             return general;
         }
-        Matcher vector = VECTOR.matcher(register);
-        if (vector.matches()) {
-            return "xmm" + vector.group(1);
+        return VECTORS_AND_MASKS.get(register);
+    }
+
+    private static Map<String, String> vectorsAndMasks() {
+        Map<String, String> names = new HashMap<>();
+        for (int i = 0; i < 32; i++) {
+            for (String prefix : new String[] {"xmm", "ymm", "zmm"}) {
+                names.put(prefix + i, "xmm" + i);
+            }
         }
-        return MASK.matcher(register).matches() ? register : null;
+        for (int i = 0; i < 8; i++) {
+            names.put("k" + i, "k" + i);
+        }
+        return Map.copyOf(names);
     }
 
     /** Whether an operand, as {@link #split} gives it, addresses memory. */
@@ -519,8 +540,8 @@ public final class X86RegisterModel implements RegisterModel {
     }
 
     // Every register named in an operand: address registers, masks, the register itself.
-    private static void registers(String operand, Set<String> into) {
-        Matcher matcher = WORD.matcher(operand);
+    private void registers(String operand, Set<String> into) {
+        Matcher matcher = wordMatcher.reset(operand);
         while (matcher.find()) {
             String name = canonical(matcher.group());
             if (name != null) {
@@ -537,7 +558,7 @@ public final class X86RegisterModel implements RegisterModel {
         }
     }
 
-    private static void masks(String operand, Set<String> into) {
+    private void masks(String operand, Set<String> into) {
         int brace = operand.indexOf('{');
         if (brace >= 0) {
             registers(operand.substring(brace), into);
