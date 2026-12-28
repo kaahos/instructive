@@ -488,6 +488,58 @@ public final class IssueSchedule {
         }
     }
 
+    /**
+     * The share of each cycle the starts of one kind have used, from {@code base}: a state
+     * never starts an instruction before its dispatch cycle, which only increases, so a copy
+     * keeps only the cycles from there.
+     */
+    private static final class Usage {
+        private static final double[] NONE = new double[0];
+        final Object owner;
+        private int base;
+        private double[] shares;
+
+        Usage(Object owner, int base) {
+            this.owner = owner;
+            this.base = base;
+            this.shares = NONE;
+        }
+
+        private Usage(Object owner, int base, double[] shares) {
+            this.owner = owner;
+            this.base = base;
+            this.shares = shares;
+        }
+
+        // A copy owned by `owner`, without the cycles before `from`.
+        Usage from(Object owner, int from) {
+            int start = Math.max(base, from);
+            int end = base + shares.length;
+            return start >= end ? new Usage(owner, from)
+                    : new Usage(owner, start, Arrays.copyOfRange(shares, start - base, end - base));
+        }
+
+        double get(int cycle) {
+            int i = cycle - base;
+            return i >= 0 && i < shares.length ? shares[i] : 0.0;
+        }
+
+        void add(int cycle, double share) {
+            if (shares.length == 0) {
+                base = cycle;
+                shares = new double[8];
+            } else if (cycle < base) {
+                double[] grown = new double[shares.length + (base - cycle)];
+                System.arraycopy(shares, 0, grown, base - cycle, shares.length);
+                shares = grown;
+                base = cycle;
+            } else if (cycle - base >= shares.length) {
+                shares = Arrays.copyOf(shares, Math.max(shares.length * 2, cycle - base + 1));
+            }
+            shares[cycle - base] += share;
+        }
+    }
+
     // Whether row r can start at `start` beside the other rows of its kind on the path.
     private boolean throughputAllows(List<Integer> path, int r, int start) {
         Row row = rows.get(r);
@@ -514,18 +566,36 @@ public final class IssueSchedule {
         // The row on this path that last wrote each register, and the condition flags.
         final Map<String, Integer> writer = new HashMap<>();
         int flagWriter = -1;
-        // Per kind of instruction, the share of each cycle its starts have used.
-        final Map<String, Map<Integer, Double>> used = new HashMap<>();
+        // Per kind of instruction, the share of each cycle its starts have used. Shared with
+        // copies until written (copy on write): a block uses few of the kinds.
+        final Map<String, Usage> used = new HashMap<>();
+        // Marks the usages this state may write in place; replaced when copied, so the
+        // copy and the original both copy a shared usage before writing it.
+        Object owner = new Object();
         int lastRow = -1;
         int dispatchCycle;
         int dispatched;
+
+        // The usage of a kind to write to, this state's own.
+        Usage usageToWrite(String kind) {
+            Usage usage = used.get(kind);
+            if (usage == null) {
+                usage = new Usage(owner, dispatchCycle);
+                used.put(kind, usage);
+            } else if (usage.owner != owner) {
+                usage = usage.from(owner, dispatchCycle);
+                used.put(kind, usage);
+            }
+            return usage;
+        }
 
         State copy() {
             State copy = new State();
             copy.ready.putAll(ready);
             copy.writer.putAll(writer);
             copy.flagWriter = flagWriter;
-            used.forEach((kind, cycles) -> copy.used.put(kind, new HashMap<>(cycles)));
+            copy.used.putAll(used);
+            owner = new Object();
             copy.lastRow = lastRow;
             copy.dispatchCycle = dispatchCycle;
             copy.dispatched = dispatched;
@@ -834,14 +904,14 @@ public final class IssueSchedule {
         // Throughput: an instruction takes rtput of a cycle (at most 1 per cycle), for
         // ceil(rtput) cycles.
         // Forms of one mnemonic can cost differently (add with a shift): a kind is both.
-        Map<Integer, Double> used = state.used.computeIfAbsent(decoded.kind(), kind -> new HashMap<>());
+        Usage used = state.usageToWrite(decoded.kind());
         double share = Math.min(1, reciprocal);
         int span = Math.max(1, (int) Math.ceil(reciprocal - EPSILON));
         while (!fits(used, start, span, share)) {
             start++;
         }
         for (int cycle = start; cycle < start + span; cycle++) {
-            used.merge(cycle, share, Double::sum);
+            used.add(cycle, share);
         }
         int cycles = Math.max(1, latency - loadCycles);
         for (String write : usage.writes()) {
@@ -874,6 +944,15 @@ public final class IssueSchedule {
 
     private static boolean isPredicate(String register) {
         return PREDICATE.matcher(register).matches();
+    }
+
+    private static boolean fits(Usage used, int start, int span, double share) {
+        for (int c = start; c < start + span; c++) {
+            if (used.get(c) + share > 1 + EPSILON) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean fits(Map<Integer, Double> used, int start, int span, double share) {
