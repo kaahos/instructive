@@ -149,7 +149,7 @@ public final class LongDependencyChainRule {
                     : recurrence.length() < minimumRecurrenceLength) {
                 continue;
             }
-            if (reported.stream().anyMatch(done -> recurrence.cycle().stream().allMatch(done::get))) {
+            if (containedInAny(recurrence.cycle(), reported)) {
                 continue;
             }
             reported.add(Bits.of(recurrence.cycle()));
@@ -188,11 +188,15 @@ public final class LongDependencyChainRule {
             List<Integer> chain = graph.longestChainEndingAt(i);
             // A chain into a recurrence, such as the first element's load and then the
             // cycle, is part of the recurrence's finding.
-            if (reportedInstructions.stream().anyMatch(r -> chain.stream().allMatch(r::get))) {
+            if (containedInAny(chain, reportedInstructions)) {
                 continue;
             }
-            int first = chain.stream().mapToInt(Integer::intValue).min().orElseThrow();
-            int last = chain.stream().mapToInt(Integer::intValue).max().orElseThrow();
+            int first = Integer.MAX_VALUE;
+            int last = Integer.MIN_VALUE;
+            for (int index : chain) {
+                first = Math.min(first, index);
+                last = Math.max(last, index);
+            }
             List<Instruction> path = instructions(graph, chain);
             findings.add(new DependencyChain(DependencyChain.Kind.STRAIGHT_LINE, path, path,
                     sum(sampleCounts, chain), before[last + 1] - before[first], Optional.empty(), OptionalLong.empty()));
@@ -238,6 +242,21 @@ public final class LongDependencyChainRule {
     // An atomic update: FetchInLoopRule reports those.
     private static boolean isAtomic(Instruction instruction) {
         return instruction.kind() == InstructionKind.ATOMIC || instruction.mnemonic().startsWith("lock");
+    }
+
+    // Whether some one of the sets holds every index: asked of every straight-line chain
+    // against every reported recurrence, so plain loops rather than streams of boxes.
+    private static boolean containedInAny(List<Integer> indexes, List<BitSet> sets) {
+        for (BitSet set : sets) {
+            boolean all = true;
+            for (int i = 0, n = indexes.size(); i < n && all; i++) {
+                all = set.get(indexes.get(i));
+            }
+            if (all) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static List<Instruction> instructions(DependencyGraph graph, List<Integer> indexes) {

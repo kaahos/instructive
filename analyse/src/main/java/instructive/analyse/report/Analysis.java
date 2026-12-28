@@ -59,6 +59,7 @@ import instructive.disassemble.RegisterModel;
 import instructive.recording.Environment;
 import instructive.recording.MethodRecord;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -511,15 +512,47 @@ public final class Analysis {
     private static <T> void add(List<Finding> findings, String rule, List<T> found, ToLongFunction<T> samples,
             Function<T, String> summary, Function<T, List<Instruction>> implicated) {
         for (T finding : found) {
-            List<Long> addresses = implicated.apply(finding).stream().filter(Objects::nonNull)
-                    .map(Instruction::address).distinct().sorted().toList();
-            findings.add(new Finding(rule, samples.applyAsLong(finding), summary.apply(finding), addresses));
+            findings.add(new Finding(rule, samples.applyAsLong(finding), summary.apply(finding),
+                    addresses(implicated.apply(finding))));
         }
+    }
+
+    // The distinct addresses of the instructions (nulls left out), ascending: sorted as
+    // primitives and boxed once, since every finding has a list (most are minor ones,
+    // never printed).
+    private static List<Long> addresses(List<Instruction> instructions) {
+        long[] addresses = new long[instructions.size()];
+        int count = 0;
+        for (Instruction instruction : instructions) {
+            if (instruction != null) {
+                addresses[count++] = instruction.address();
+            }
+        }
+        Arrays.sort(addresses, 0, count);
+        int distinct = 0;
+        for (int i = 0; i < count; i++) {
+            if (distinct == 0 || addresses[i] != addresses[distinct - 1]) {
+                addresses[distinct++] = addresses[i];
+            }
+        }
+        Long[] boxed = new Long[distinct];
+        for (int i = 0; i < distinct; i++) {
+            boxed[i] = addresses[i];
+        }
+        return List.of(boxed);
     }
 
     @SafeVarargs
     private static List<Instruction> concat(List<Instruction>... lists) {
-        return Stream.of(lists).flatMap(List::stream).toList();
+        int size = 0;
+        for (List<Instruction> list : lists) {
+            size += list.size();
+        }
+        List<Instruction> all = new ArrayList<>(size);
+        for (List<Instruction> list : lists) {
+            all.addAll(list);
+        }
+        return all;
     }
 
     private static Map<String, String> rules() {
