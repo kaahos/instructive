@@ -83,6 +83,8 @@ import java.util.stream.Stream;
  * Applies every rule in {@code instructive.analyse} to one recorded method and describes
  * each finding in one line: what was found, where (as offsets from the method's first
  * instruction, as {@link ProfileListing} shows them) and how many samples it covers.
+ *
+ * <p>Not thread-safe: an instance reuses its working buffers from one method to the next.
  */
 public final class Analysis {
     /** Each rule's name, as findings are labelled, and what its findings mean, in a sentence. */
@@ -101,6 +103,9 @@ public final class Analysis {
     private final RegisterModel registers;
     // Working buffers the methods' graphs are solved in, reused from one to the next.
     private final Scratch scratch = new Scratch();
+    // The method being analysed's counters by byte offset from its code's start (zero where
+    // there are none), reused from method to method: what the rules' sample counts read.
+    private int[] countsByOffset = new int[0];
     private final InductionModel induction;
     private final CheckModel checks;
     private final BranchModel branches;
@@ -340,16 +345,61 @@ public final class Analysis {
         }
         long base = method.codeBegin();
         List<Instruction> code = disassembler.decodeAll(method.code(), base);
-        ToLongFunction<Instruction> samples = instruction -> method.countAt((int) (instruction.address() - base));
+        try {
+            return analyse(method, base, code, expandCounts(method));
+        } finally {
+            clearCounts(method);
+        }
+    }
+
+    // The method's counters at their offsets in countsByOffset, which is long enough for its
+    // code and zero elsewhere: a rule's sample count is then an array read, not a search of
+    // the counters (rules asked about 15 times an instruction).
+    private int[] expandCounts(MethodRecord method) {
+        int length = method.code().length;
+        if (countsByOffset.length < length) {
+            countsByOffset = new int[Math.max(length, countsByOffset.length * 2)];
+        }
+        int[] offsets = method.pcOffsets();
+        int[] counts = method.counts();
+        for (int k = 0; k < offsets.length; k++) {
+            if (offsets[k] >= 0 && offsets[k] < length) {
+                countsByOffset[offsets[k]] = counts[k];
+            }
+        }
+        return countsByOffset;
+    }
+
+    // Zeroes what expandCounts set, for the next method.
+    private void clearCounts(MethodRecord method) {
+        for (int offset : method.pcOffsets()) {
+            if (offset >= 0 && offset < countsByOffset.length) {
+                countsByOffset[offset] = 0;
+            }
+        }
+    }
+
+    private MethodAnalysis analyse(MethodRecord method, long base, List<Instruction> code, int[] countAt) {
+        // The samples at each instruction's address, as MethodRecord.countAt gives them.
+        ToLongFunction<Instruction> samples = instruction -> countAt[(int) (instruction.address() - base)];
         Describer describe = new Describer(base);
         List<Finding> findings = new ArrayList<>();
-        // LowIpcRule.infer's region, kept to say which instructions its taken paths run.
-        ToLongFunction<Instruction> bytes = everyByte(method, base);
+        // Every byte's samples, as charts count them: LowIpcRule.infer's region's.
+        long[] bytes = new long[code.size()];
+        for (int i = 0; i < bytes.length; i++) {
+            Instruction instruction = code.get(i);
+            int offset = (int) (instruction.address() - base);
+            long total = 0;
+            for (int b = 0; b < instruction.length(); b++) {
+                total += countAt[offset + b];
+            }
+            bytes[i] = total;
+        }
         // Every rule analyses the same graphs, built once (each rule building its own was most
         // of the analysis's time).
         MethodGraphs graphs = MethodGraphs.of(code, registers, scratch);
         IssueSchedule hot = code.isEmpty() ? null : IssueSchedule.ofHottestRegion(graphs,
-                branches, microarchitecture.costs(), code.stream().mapToLong(bytes).toArray());
+                branches, microarchitecture.costs(), bytes);
         // Not inferred, and so no LowIpc finding, when the hot region calls into the interpreter.
         Optional<String> ipcWithheld = hot == null ? Optional.empty() : ipcWithheld(hot, code, method);
         Optional<InferredIpc> ipc = hot == null || ipcWithheld.isPresent() ? Optional.empty() : hot.inferredIpc();
@@ -431,7 +481,32 @@ public final class Analysis {
      * {@code codeBegin}, counting every byte of an instruction (as charts do).
      */
     public static long[] samples(MethodRecord method, List<Instruction> code) {
-        return code.stream().mapToLong(everyByte(method, method.codeBegin())).toArray();
+        // One walk of the counters alongside the instructions, in address order.
+        int[] offsets = method.pcOffsets();
+        int[] counts = method.counts();
+        long base = method.codeBegin();
+        long[] samples = new long[code.size()];
+        int k = 0;
+        int previous = Integer.MIN_VALUE;
+        for (int i = 0; i < samples.length; i++) {
+            Instruction instruction = code.get(i);
+            int start = (int) (instruction.address() - base);
+            if (start < previous) {
+                // Not in address order: find the first counter at or after its start again.
+                k = 0;
+            }
+            previous = start;
+            int end = start + instruction.length();
+            while (k < offsets.length && offsets[k] < start) {
+                k++;
+            }
+            long total = 0;
+            for (int j = k; j < offsets.length && offsets[j] < end; j++) {
+                total += counts[j];
+            }
+            samples[i] = total;
+        }
+        return samples;
     }
 
     static ToLongFunction<Instruction> everyByte(MethodRecord method, long base) {
