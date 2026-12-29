@@ -1,7 +1,10 @@
 package instructive.analyse;
 
 import instructive.analyse.CardMarkModel.Add;
+import instructive.analyse.CardMarkModel.CardCheck;
 import instructive.analyse.CardMarkModel.CardIndex;
+import instructive.analyse.CardMarkModel.Compare;
+import instructive.analyse.CardMarkModel.Fence;
 import instructive.analyse.CardMarkModel.Move;
 import instructive.analyse.CardMarkModel.Operation;
 import instructive.disassemble.InstructionKind;
@@ -12,7 +15,6 @@ import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * The roots of values within one loop's body, traced back through adds and moves, for
@@ -120,20 +122,27 @@ final class CardRoots {
     }
 
     private final DependencyGraph graph;
-    private final List<Optional<Operation>> described;
+    private final Operation[] described;
     private final BitSet body;
     // The roots of (user, register), by user then register.
-    private final RegisterCache<Roots> cache = new RegisterCache<>();
+    private final RegisterCache<Roots> cache;
     // Built on first use: each root of a reference store's address, with the stores whose
     // address it is a root of; each root of a card index's source, with those card indexes.
     // A barrier then looks its store up by its own roots instead of asking every store.
-    private ByRoot storesByAddressRoot;
-    private ByRoot cardIndexesBySourceRoot;
+    private InstructionsByRoot storesByAddressRoot;
+    private InstructionsByRoot cardIndexesBySourceRoot;
+    // Also on first use: each root of a card check's address, with those checks; each root of
+    // a compare with a non-zero value, with those compares; the fences. A barrier's checks
+    // are then looked up, not searched for across the body.
+    private InstructionsByRoot cardChecksByAddressRoot;
+    private InstructionsByRoot nonZeroComparesByRoot;
+    private BitSet fences;
 
-    CardRoots(DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
+    CardRoots(DependencyGraph graph, Operation[] described, BitSet body) {
         this.graph = graph;
         this.described = described;
         this.body = body;
+        this.cache = new RegisterCache<>(Math.max(0, body.nextSetBit(0)));
     }
 
     BitSet body() {
@@ -303,7 +312,7 @@ final class CardRoots {
      */
     BitSet storesAddressedFrom(Roots roots) {
         if (storesByAddressRoot == null) {
-            storesByAddressRoot = new ByRoot();
+            storesByAddressRoot = new InstructionsByRoot();
             for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (graph.instruction(i).kind() != InstructionKind.STORE) {
                     continue;
@@ -324,7 +333,7 @@ final class CardRoots {
      */
     BitSet cardIndexesFrom(Roots roots) {
         if (cardIndexesBySourceRoot == null) {
-            cardIndexesBySourceRoot = new ByRoot();
+            cardIndexesBySourceRoot = new InstructionsByRoot();
             for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (operation(i) instanceof CardIndex index) {
                     index(cardIndexesBySourceRoot, i, List.of(index.source()));
@@ -334,6 +343,52 @@ final class CardRoots {
         return meeting(cardIndexesBySourceRoot, roots);
     }
 
+    /**
+     * The card checks in the body whose address has `root` among its roots, ascending: those
+     * `c` for which {@link #contains}(c, its address, root) holds. Read with
+     * {@link InstructionsByRoot#start} and so on, by `root`.
+     */
+    InstructionsByRoot cardChecksAddressedFrom(int root) {
+        if (cardChecksByAddressRoot == null) {
+            cardChecksByAddressRoot = new InstructionsByRoot();
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                if (operation(i) instanceof CardCheck check) {
+                    index(cardChecksByAddressRoot, i, check.address());
+                }
+            }
+        }
+        return cardChecksByAddressRoot;
+    }
+
+    /**
+     * Whether a compare in the body with a non-zero value compares a value with `root` among
+     * its roots: some {@link Compare} `c`, value not 0, whose register's roots at `c` contain it.
+     */
+    boolean comparedWithNonZero(int root) {
+        if (nonZeroComparesByRoot == null) {
+            nonZeroComparesByRoot = new InstructionsByRoot();
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                if (operation(i) instanceof Compare compare && compare.value() != 0) {
+                    index(nonZeroComparesByRoot, i, List.of(compare.register()));
+                }
+            }
+        }
+        return nonZeroComparesByRoot.has(root);
+    }
+
+    /** The fences in the body, ascending. Not to be changed. */
+    BitSet fences() {
+        if (fences == null) {
+            fences = new BitSet();
+            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                if (operation(i) instanceof Fence) {
+                    fences.set(i);
+                }
+            }
+        }
+        return fences;
+    }
+
     /** A store's address registers: what it reads but doesn't store. */
     static List<String> addressRegisters(RegisterUsage usage) {
         List<String> address = new ArrayList<>(usage.reads());
@@ -341,36 +396,7 @@ final class CardRoots {
         return address;
     }
 
-    // Instructions by root: instructions' and invariants' apart, each by index.
-    private static final class ByRoot {
-        private BitSet[] byInstruction = new BitSet[16];
-        private BitSet[] byInvariant = new BitSet[4];
-
-        BitSet get(int root) {
-            BitSet[] table = isInstruction(root) ? byInstruction : byInvariant;
-            int at = isInstruction(root) ? root : -1 - root;
-            return at < table.length ? table[at] : null;
-        }
-
-        void add(int root, int instruction) {
-            int at = isInstruction(root) ? root : -1 - root;
-            BitSet[] table = isInstruction(root) ? byInstruction : byInvariant;
-            if (at >= table.length) {
-                table = Arrays.copyOf(table, Math.max(at + 1, table.length * 2));
-                if (isInstruction(root)) {
-                    byInstruction = table;
-                } else {
-                    byInvariant = table;
-                }
-            }
-            if (table[at] == null) {
-                table[at] = new BitSet();
-            }
-            table[at].set(instruction);
-        }
-    }
-
-    private void index(ByRoot into, int instruction, List<String> registers) {
+    private void index(InstructionsByRoot into, int instruction, List<String> registers) {
         for (String register : registers) {
             Roots roots = of(instruction, register);
             for (int k = 0; k < roots.size(); k++) {
@@ -379,13 +405,10 @@ final class CardRoots {
         }
     }
 
-    private static BitSet meeting(ByRoot byRoot, Roots roots) {
+    private static BitSet meeting(InstructionsByRoot byRoot, Roots roots) {
         BitSet found = new BitSet();
         for (int k = 0; k < roots.size(); k++) {
-            BitSet with = byRoot.get(roots.root(k));
-            if (with != null) {
-                found.or(with);
-            }
+            byRoot.addTo(roots.root(k), found);
         }
         return found;
     }
@@ -396,6 +419,6 @@ final class CardRoots {
     }
 
     private Operation operation(int i) {
-        return described.get(i).orElse(null);
+        return described[i];
     }
 }

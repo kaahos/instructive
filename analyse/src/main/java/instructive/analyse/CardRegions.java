@@ -2,12 +2,10 @@ package instructive.analyse;
 
 import instructive.analyse.CardMarkModel.Operation;
 import instructive.disassemble.Instruction;
-import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * What {@link CardMarkRule} and {@link G1PostBarrierRule} both work from, built once per
@@ -19,22 +17,22 @@ import java.util.Optional;
 final class CardRegions {
 
     private final DependencyGraph graph;
-    private final List<Optional<Operation>> described;
+    // By index; null for an instruction that is none of the model's operations.
+    private final Operation[] described;
     // By region, which is one of MethodGraphs' loop bodies or cycles: keyed by identity.
     private final Map<BitSet, CardRoots> roots = new IdentityHashMap<>();
 
     CardRegions(MethodGraphs graphs, CardMarkModel model) {
         this.graph = graphs.dependencies();
         List<Instruction> code = graphs.code();
-        List<Optional<Operation>> operations = new ArrayList<>(code.size());
-        for (Instruction instruction : code) {
-            operations.add(model.describe(instruction));
+        this.described = new Operation[code.size()];
+        for (int i = 0; i < described.length; i++) {
+            described[i] = model.describe(code.get(i)).orElse(null);
         }
-        this.described = List.copyOf(operations);
     }
 
-    /** Each instruction's operation, by index. */
-    List<Optional<Operation>> described() {
+    /** Each instruction's operation, by index, null if none. Shared: not to be changed. */
+    Operation[] described() {
         return described;
     }
 

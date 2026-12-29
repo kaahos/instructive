@@ -11,11 +11,24 @@ import java.util.function.Function;
 final class RegisterCache<V> {
     private static final Object[] EMPTY = {};
 
+    // Entries from instruction `base` up: a region's cache holds only its own span.
+    private final int base;
     private Object[][] entries = new Object[16][];
 
-    /** The value for {@code register} at {@code index}, computed by {@code compute} once. */
+    /** A cache for instructions from 0. */
+    RegisterCache() {
+        this(0);
+    }
+
+    /** A cache for instructions from {@code base}: none below it may be asked for. */
+    RegisterCache(int base) {
+        this.base = base;
+    }
+
+    /** The value for {@code register} at {@code instruction}, computed by {@code compute} once. */
     @SuppressWarnings("unchecked")
-    V get(int index, String register, Function<String, V> compute) {
+    V get(int instruction, String register, Function<String, V> compute) {
+        int index = instruction - base;
         if (index >= entries.length) {
             entries = Arrays.copyOf(entries, Math.max(entries.length * 2, index + 1));
         }

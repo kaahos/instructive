@@ -26,6 +26,7 @@ public final class MethodGraphs {
     private DependencyGraph indexedMemoryDependencies;
     private List<BitSet> loopBodies;
     private List<BitSet> cycles;
+    private int[] smallestLoopByBlock;
     private CardMarkModel cardModel;
     private CardRegions cardRegions;
 
@@ -130,6 +131,33 @@ public final class MethodGraphs {
             loopBodies = List.copyOf(bodies);
         }
         return loopBodies;
+    }
+
+    /**
+     * The smallest loop containing instruction {@code i}, by loop index, or -1: of equal
+     * sizes (instructions in {@link #loopBodies()}), the first.
+     */
+    int smallestLoop(int i) {
+        if (smallestLoopByBlock == null) {
+            int[] smallest = new int[controlFlow.blocks().size()];
+            java.util.Arrays.fill(smallest, -1);
+            List<BitSet> bodies = loopBodies();
+            int[] sizes = new int[bodies.size()];
+            for (int loop = 0; loop < sizes.length; loop++) {
+                sizes[loop] = bodies.get(loop).cardinality();
+            }
+            List<ControlFlowGraph.Loop> loops = controlFlow.loops();
+            for (int loop = 0; loop < loops.size(); loop++) {
+                BitSet blocks = loops.get(loop).blocks();
+                for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
+                    if (smallest[block] == -1 || sizes[loop] < sizes[smallest[block]]) {
+                        smallest[block] = loop;
+                    }
+                }
+            }
+            smallestLoopByBlock = smallest;
+        }
+        return smallestLoopByBlock[controlFlow.blockOf(i)];
     }
 
     /** {@link Cycles#of} the control flow. Shared: callers mustn't change them. */

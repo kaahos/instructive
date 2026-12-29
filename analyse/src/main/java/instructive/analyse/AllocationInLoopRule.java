@@ -18,7 +18,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.ToLongFunction;
 
@@ -54,6 +53,9 @@ public final class AllocationInLoopRule {
     /** The default share of the method's samples a loop needs before it is reported. */
     public static final double DEFAULT_MINIMUM_SHARE = 0.1;
 
+    // How many moves a value is traced back through.
+    private static final int MAXIMUM_DEPTH = 8;
+
     private final AllocationModel model;
     private final double minimumShare;
 
@@ -88,11 +90,12 @@ public final class AllocationInLoopRule {
         List<Instruction> code = controlFlow.instructions();
         long[] samples = new long[code.size()];
         long total = 0;
-        List<Optional<Operation>> described = new ArrayList<>();
+        // By index; null for an instruction that is none of the model's operations.
+        Operation[] described = new Operation[code.size()];
         for (int i = 0; i < code.size(); i++) {
             samples[i] = sampleCount.applyAsLong(code.get(i));
             total += samples[i];
-            described.add(model.describe(code.get(i)));
+            described[i] = model.describe(code.get(i)).orElse(null);
         }
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
         List<BitSet> bodies = graphs.loopBodies();
@@ -107,12 +110,12 @@ public final class AllocationInLoopRule {
         Map<BitSet, Tracer> tracers = new IdentityHashMap<>();
         Map<BitSet, Long> headers = new LinkedHashMap<>();
         for (int i = 0; i < code.size(); i++) {
-            if (described.get(i).isEmpty() || !(described.get(i).get() instanceof ThreadStore)) {
+            if (!(described[i] instanceof ThreadStore)) {
                 continue;
             }
             List<BitSet> regions = new ArrayList<>();
             List<Long> regionHeaders = new ArrayList<>();
-            int loop = smallestLoop(controlFlow, bodies, i);
+            int loop = graphs.smallestLoop(i);
             if (loop >= 0) {
                 regions.add(bodies.get(loop));
                 regionHeaders.add(code.get(controlFlow.blocks().get(loops.get(loop).header()).start()).address());
@@ -152,36 +155,30 @@ public final class AllocationInLoopRule {
         return findings;
     }
 
-    // The smallest loop containing instruction `i`, or -1.
-    private static int smallestLoop(ControlFlowGraph controlFlow, List<BitSet> bodies, int i) {
-        int smallest = -1;
-        for (int loop = 0; loop < bodies.size(); loop++) {
-            if (controlFlow.loops().get(loop).contains(controlFlow.blockOf(i))
-                    && (smallest == -1 || bodies.get(loop).cardinality() < bodies.get(smallest).cardinality())) {
-                smallest = loop;
-            }
-        }
-        return smallest;
-    }
-
     // Traces values within one loop's body, through moves.
     private static final class Tracer {
         final DependencyGraph graph;
-        final List<Optional<Operation>> described;
+        final Operation[] described;
         final BitSet body;
         // roots(user, register), by user then register: the walk starts afresh at each, so
         // its result depends on nothing else.
-        final RegisterCache<Roots> cache = new RegisterCache<>();
+        final RegisterCache<Roots> cache;
+        // Built on first use, for every allocation in the body: the compares by the roots
+        // of the registers they read, and the stores by the roots of their address
+        // registers. An allocation looks up its bump and its load instead of scanning the body.
+        private InstructionsByRoot comparesByRoot;
+        private InstructionsByRoot storesByAddressRoot;
 
-        Tracer(DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
+        Tracer(DependencyGraph graph, Operation[] described, BitSet body) {
             this.graph = graph;
             this.described = described;
             this.body = body;
+            this.cache = new RegisterCache<>(Math.max(0, body.nextSetBit(0)));
         }
 
         // The allocation whose new top `store` stores, or null if it isn't one.
         AllocationInLoop.Allocation allocation(int store, long[] samples) {
-            ThreadStore top = (ThreadStore) described.get(store).get();
+            ThreadStore top = (ThreadStore) described[store];
             BitSet fastPath = new BitSet();
             fastPath.set(store);
             // The stored value is a bump of the TLAB's top.
@@ -200,7 +197,7 @@ public final class AllocationInLoopRule {
             }
             Bump add = (Bump) operation(bump);
             fastPath.set(bump);
-            fastPath.or(stored.moves(bump));
+            stored.addMoves(bump, fastPath);
             // One of the bump's sources is the TLAB's top, loaded from the same field.
             int load = -1;
             for (String source : add.sources()) {
@@ -215,7 +212,7 @@ public final class AllocationInLoopRule {
                 }
                 if (found == 1) {
                     load = only;
-                    fastPath.or(roots.moves(load));
+                    roots.addMoves(load, fastPath);
                     break;
                 }
             }
@@ -229,19 +226,8 @@ public final class AllocationInLoopRule {
             }
             // The stores addressed by the new object: its initialisation.
             BitSet initialisation = new BitSet();
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                if (i == store || graph.instruction(i).kind() != InstructionKind.STORE) {
-                    continue;
-                }
-                RegisterUsage usage = graph.usage(i);
-                // Its address registers: what it reads but doesn't store.
-                for (String register : usage.reads()) {
-                    if (!usage.stored().contains(register) && roots(i, register).contains(load)) {
-                        initialisation.set(i);
-                        break;
-                    }
-                }
-            }
+            storesAddressedFrom(load).addTo(load, initialisation);
+            initialisation.clear(store);
             BitSet counted = new BitSet();
             for (int i = fastPath.nextSetBit(0); i >= 0; i = fastPath.nextSetBit(i + 1)) {
                 counted.set(i, i + 2);
@@ -258,17 +244,14 @@ public final class AllocationInLoopRule {
         // Whether a compare in the loop reads the bumped value and another thread field,
         // in memory or loaded into a register. The compare and that load join `fastPath`.
         private boolean compared(int bump, long topOffset, BitSet fastPath) {
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                if (!(operation(i) instanceof Compare compare)) {
-                    continue;
-                }
-                boolean readsBump = false;
+            // Only the compares reading the bumped value, looked up by it, in body order.
+            InstructionsByRoot compares = comparesReading(bump);
+            for (int c = compares.start(bump), last = compares.end(bump); c < last; c++) {
+                int i = compares.instruction(c);
+                Compare compare = (Compare) operation(i);
                 int end = -1;
                 for (String register : compare.registers()) {
                     Roots roots = roots(i, register);
-                    if (roots.contains(bump)) {
-                        readsBump = true;
-                    }
                     for (int k = 0; k < roots.size(); k++) {
                         int root = roots.root(k);
                         if (operation(root) instanceof ThreadLoad field && field.offset() != topOffset) {
@@ -277,7 +260,7 @@ public final class AllocationInLoopRule {
                     }
                 }
                 OptionalLong field = compare.threadField();
-                if (readsBump && (end >= 0 || (field.isPresent() && field.getAsLong() != topOffset))) {
+                if (end >= 0 || (field.isPresent() && field.getAsLong() != topOffset)) {
                     fastPath.set(i);
                     if (end >= 0) {
                         fastPath.set(end);
@@ -288,6 +271,48 @@ public final class AllocationInLoopRule {
             return false;
         }
 
+        // The compares in the body with `root` among the roots of a register they read:
+        // the index, to read by `root`.
+        private InstructionsByRoot comparesReading(int root) {
+            if (comparesByRoot == null) {
+                comparesByRoot = new InstructionsByRoot();
+                for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                    if (operation(i) instanceof Compare compare) {
+                        for (String register : compare.registers()) {
+                            index(comparesByRoot, i, roots(i, register));
+                        }
+                    }
+                }
+            }
+            return comparesByRoot;
+        }
+
+        // The stores in the body with `root` among the roots of an address register (one it
+        // reads but doesn't store): the index, to read by `root`.
+        private InstructionsByRoot storesAddressedFrom(int root) {
+            if (storesByAddressRoot == null) {
+                storesByAddressRoot = new InstructionsByRoot();
+                for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
+                    if (graph.instruction(i).kind() != InstructionKind.STORE) {
+                        continue;
+                    }
+                    RegisterUsage usage = graph.usage(i);
+                    for (String register : usage.reads()) {
+                        if (!usage.stored().contains(register)) {
+                            index(storesByAddressRoot, i, roots(i, register));
+                        }
+                    }
+                }
+            }
+            return storesByAddressRoot;
+        }
+
+        private static void index(InstructionsByRoot into, int instruction, Roots roots) {
+            for (int k = 0; k < roots.size(); k++) {
+                into.add(roots.root(k), instruction);
+            }
+        }
+
         // The instructions in the body that may compute `register`'s value at `user`, in
         // this iteration or from the one before, each with the moves on the way. More than
         // one can reach where the control flow graph lets an uncommon trap's call fall
@@ -295,29 +320,38 @@ public final class AllocationInLoopRule {
         private Roots roots(int user, String register) {
             return cache.get(user, register, r -> {
                 Roots roots = new Roots();
-                roots(user, r, new BitSet(), roots, 0);
+                roots(user, r, new int[MAXIMUM_DEPTH + 1], 0, roots);
                 return roots;
             });
         }
 
-        private void roots(int user, String register, BitSet moves, Roots roots, int depth) {
-            if (depth > 8) {
+        // `moves` holds the moves on the way, the first `depth` of them: one path, extended
+        // and restored, copied only when a root is recorded.
+        private void roots(int user, String register, int[] moves, int depth, Roots roots) {
+            if (depth > MAXIMUM_DEPTH) {
                 return;
             }
             for (int writer : graph.writersIn(user, register, body)) {
-                if (operation(writer) instanceof Move move && !moves.get(writer)) {
-                    // One path, extended and restored: copied only when a root is recorded.
-                    moves.set(writer);
-                    roots(writer, move.source(), moves, roots, depth + 1);
-                    moves.clear(writer);
+                if (operation(writer) instanceof Move move && !onPath(moves, depth, writer)) {
+                    moves[depth] = writer;
+                    roots(writer, move.source(), moves, depth + 1, roots);
                 } else {
-                    roots.addIfAbsent(writer, moves);
+                    roots.addIfAbsent(writer, moves, depth);
                 }
             }
         }
 
+        private static boolean onPath(int[] moves, int depth, int writer) {
+            for (int k = 0; k < depth; k++) {
+                if (moves[k] == writer) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private Operation operation(int i) {
-            return described.get(i).orElse(null);
+            return described[i];
         }
     }
 
@@ -325,7 +359,7 @@ public final class AllocationInLoopRule {
     // to it (a handful: searched in order). Not changed once cached.
     private static final class Roots {
         private int[] roots = new int[2];
-        private BitSet[] moves = new BitSet[2];
+        private int[][] moves = new int[2][];
         private int size;
 
         int size() {
@@ -340,13 +374,15 @@ public final class AllocationInLoopRule {
             return indexOf(root) >= 0;
         }
 
-        // The moves on the way to a root it contains.
-        BitSet moves(int root) {
-            return moves[indexOf(root)];
+        // Adds the moves on the way to a root it contains to `into`.
+        void addMoves(int root, BitSet into) {
+            for (int move : moves[indexOf(root)]) {
+                into.set(move);
+            }
         }
 
-        // Records a root, with a copy of the moves, unless already there.
-        void addIfAbsent(int root, BitSet path) {
+        // Records a root, with a copy of the first `length` moves of `path`, unless already there.
+        void addIfAbsent(int root, int[] path, int length) {
             if (contains(root)) {
                 return;
             }
@@ -355,7 +391,7 @@ public final class AllocationInLoopRule {
                 moves = java.util.Arrays.copyOf(moves, size * 2);
             }
             roots[size] = root;
-            moves[size++] = (BitSet) path.clone();
+            moves[size++] = java.util.Arrays.copyOf(path, length);
         }
 
         private int indexOf(int root) {

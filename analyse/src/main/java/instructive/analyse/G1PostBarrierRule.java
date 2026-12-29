@@ -1,11 +1,6 @@
 package instructive.analyse;
 
-import instructive.analyse.CardMarkModel.Add;
 import instructive.analyse.CardMarkModel.CardCheck;
-import instructive.analyse.CardMarkModel.CardIndex;
-import instructive.analyse.CardMarkModel.Compare;
-import instructive.analyse.CardMarkModel.Fence;
-import instructive.analyse.CardMarkModel.Move;
 import instructive.analyse.CardMarkModel.Operation;
 import instructive.analyse.CardMarkModel.RegionShift;
 import instructive.analyse.CardMarkModel.Xor;
@@ -13,13 +8,12 @@ import instructive.disassemble.Instruction;
 import instructive.disassemble.RegisterModel;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Arrays;
 import java.util.Comparator;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.ToLongFunction;
 
 /**
@@ -103,7 +97,7 @@ public final class G1PostBarrierRule {
         long[] samples = new long[code.size()];
         long total = 0;
         CardRegions cards = graphs.cardRegions(model);
-        List<Optional<Operation>> described = cards.described();
+        Operation[] described = cards.described();
         for (int i = 0; i < code.size(); i++) {
             samples[i] = sampleCount.applyAsLong(code.get(i));
             total += samples[i];
@@ -115,17 +109,15 @@ public final class G1PostBarrierRule {
         // Each barrier, found from its region check, in the smallest natural loop
         // containing it, or else the cycle.
         Map<BitSet, Long> headers = new LinkedHashMap<>();
-        // Roots traced in a region are kept for every region shift in it.
-        Map<BitSet, CardRoots> rootsByRegion = new IdentityHashMap<>();
         Map<BitSet, List<G1PostBarrierInLoop.Barrier>> byLoop = new LinkedHashMap<>();
         Map<BitSet, BitSet> barrierInstructions = new LinkedHashMap<>();
         for (int i = 0; i < code.size(); i++) {
-            if (described.get(i).isEmpty() || !(described.get(i).get() instanceof RegionShift)) {
+            if (!(described[i] instanceof RegionShift)) {
                 continue;
             }
             List<BitSet> regions = new ArrayList<>();
             List<Long> regionHeaders = new ArrayList<>();
-            int loop = smallestLoop(controlFlow, bodies, i);
+            int loop = graphs.smallestLoop(i);
             if (loop >= 0) {
                 regions.add(bodies.get(loop));
                 regionHeaders.add(code.get(controlFlow.blocks().get(loops.get(loop).header()).start()).address());
@@ -173,27 +165,15 @@ public final class G1PostBarrierRule {
         return findings;
     }
 
-    // The smallest loop containing instruction `i`, or -1.
-    private static int smallestLoop(ControlFlowGraph controlFlow, List<BitSet> bodies, int i) {
-        int smallest = -1;
-        for (int loop = 0; loop < bodies.size(); loop++) {
-            if (controlFlow.loops().get(loop).contains(controlFlow.blockOf(i))
-                    && (smallest == -1 || bodies.get(loop).cardinality() < bodies.get(smallest).cardinality())) {
-                smallest = loop;
-            }
-        }
-        return smallest;
-    }
-
     // Traces values within one loop's body, through adds and moves.
     private static final class Tracer {
         final ControlFlowGraph controlFlow;
         final DependencyGraph graph;
-        final List<Optional<Operation>> described;
+        final Operation[] described;
         final BitSet body;
         final CardRoots roots;
 
-        Tracer(ControlFlowGraph controlFlow, DependencyGraph graph, List<Optional<Operation>> described, CardRoots roots) {
+        Tracer(ControlFlowGraph controlFlow, DependencyGraph graph, Operation[] described, CardRoots roots) {
             this.controlFlow = controlFlow;
             this.graph = graph;
             this.described = described;
@@ -266,8 +246,9 @@ public final class G1PostBarrierRule {
             for (int i = crossing.nextSetBit(0); i >= 0; i = crossing.nextSetBit(i + 1)) {
                 blocks.set(controlFlow.blockOf(i));
             }
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                if (operation(i) instanceof Fence && blocks.get(controlFlow.blockOf(i))) {
+            BitSet fences = roots.fences();
+            for (int i = fences.nextSetBit(0); i >= 0; i = fences.nextSetBit(i + 1)) {
+                if (blocks.get(controlFlow.blockOf(i))) {
                     crossing.set(i);
                 }
             }
@@ -288,21 +269,19 @@ public final class G1PostBarrierRule {
         // The load or compare of the card that card index `index` addresses against a
         // non-zero constant, or -1.
         private int youngCheck(int index) {
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                if (!(operation(i) instanceof CardCheck check) || !roots.contains(i, check.address(), index)) {
-                    continue;
-                }
+            // The first in the body: the checks are looked up by the card index.
+            InstructionsByRoot checks = roots.cardChecksAddressedFrom(index);
+            for (int k = checks.start(index), end = checks.end(index); k < end; k++) {
+                int i = checks.instruction(k);
+                CardCheck check = (CardCheck) operation(i);
                 if (check.comparedWith().isPresent()) {
                     if (check.comparedWith().getAsLong() != 0) {
                         return i;
                     }
                     continue;
                 }
-                for (int j = body.nextSetBit(0); j >= 0; j = body.nextSetBit(j + 1)) {
-                    if (operation(j) instanceof Compare compare && compare.value() != 0
-                            && roots.of(j, compare.register()).contains(i)) {
-                        return i;
-                    }
+                if (roots.comparedWithNonZero(i)) {
+                    return i;
                 }
             }
             return -1;
@@ -316,7 +295,7 @@ public final class G1PostBarrierRule {
         // Adds to `users` every instruction in the body reading, within the iteration, a
         // value computed from instruction `from`, transitively.
         private void users(int from, BitSet users) {
-            int[] work = new int[body.cardinality() + 1];
+            int[] work = new int[16];
             int size = 0;
             work[size++] = from;
             BitSet seen = new BitSet();
@@ -329,6 +308,9 @@ public final class G1PostBarrierRule {
                     if (body.get(user) && !seen.get(user)) {
                         seen.set(user);
                         users.set(user);
+                        if (size == work.length) {
+                            work = Arrays.copyOf(work, size * 2);
+                        }
                         work[size++] = user;
                     }
                 }
@@ -337,7 +319,7 @@ public final class G1PostBarrierRule {
 
         // An instruction's operation, or null if `root` is an invariant register.
         private Operation operation(int root) {
-            return CardRoots.isInstruction(root) ? described.get(root).orElse(null) : null;
+            return CardRoots.isInstruction(root) ? described[root] : null;
         }
     }
 }
