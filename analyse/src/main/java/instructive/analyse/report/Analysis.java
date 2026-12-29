@@ -29,6 +29,7 @@ import instructive.analyse.InductionModel;
 import instructive.analyse.InferredIpc;
 import instructive.analyse.IssueSchedule;
 import instructive.analyse.MethodGraphs;
+import instructive.analyse.Scratch;
 import instructive.analyse.InlineCacheModel;
 import instructive.analyse.CallTargetModel;
 import instructive.analyse.SplicedCode;
@@ -98,6 +99,8 @@ public final class Analysis {
 
     private final Disassembler disassembler;
     private final RegisterModel registers;
+    // Working buffers the methods' graphs are solved in, reused from one to the next.
+    private final Scratch scratch = new Scratch();
     private final InductionModel induction;
     private final CheckModel checks;
     private final BranchModel branches;
@@ -344,7 +347,7 @@ public final class Analysis {
         ToLongFunction<Instruction> bytes = everyByte(method, base);
         // Every rule analyses the same graphs, built once (each rule building its own was most
         // of the analysis's time).
-        MethodGraphs graphs = MethodGraphs.of(code, registers);
+        MethodGraphs graphs = MethodGraphs.of(code, registers, scratch);
         IssueSchedule hot = code.isEmpty() ? null : IssueSchedule.ofHottestRegion(graphs,
                 branches, microarchitecture.costs(), code.stream().mapToLong(bytes).toArray());
         // Not inferred, and so no LowIpc finding, when the hot region calls into the interpreter.

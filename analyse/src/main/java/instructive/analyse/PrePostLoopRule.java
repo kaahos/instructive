@@ -155,12 +155,16 @@ public final class PrePostLoopRule {
         }
         while (!work.isEmpty()) {
             int i = work.pop();
-            for (int dependency : graph.carriedWritersOf(i)) {
+            Relation carriedRows = graph.carriedWriters();
+            for (int wk = carriedRows.start(i), wEnd = carriedRows.end(i); wk < wEnd; wk++) {
+                int dependency = carriedRows.value(wk);
                 if (writer.get(dependency)) {
                     return true;
                 }
             }
-            for (int dependency : graph.writersOf(i)) {
+            Relation withinRows = graph.writers();
+            for (int wk = withinRows.start(i), wEnd = withinRows.end(i); wk < wEnd; wk++) {
+                int dependency = withinRows.value(wk);
                 if (writer.get(dependency)) {
                     return true;
                 }

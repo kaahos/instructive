@@ -317,7 +317,9 @@ public final class G1PostBarrierRule {
             seen.set(from);
             while (size > 0) {
                 int writer = work[--size];
-                for (int user : graph.users(writer)) {
+                Relation userRows = graph.users();
+                for (int wk = userRows.start(writer), wEnd = userRows.end(writer); wk < wEnd; wk++) {
+                    int user = userRows.value(wk);
                     if (body.get(user) && !seen.get(user)) {
                         seen.set(user);
                         users.set(user);

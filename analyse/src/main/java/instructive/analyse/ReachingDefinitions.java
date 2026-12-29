@@ -1,6 +1,5 @@
 package instructive.analyse;
 
-import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,10 +21,10 @@ import java.util.function.ToIntFunction;
 final class ReachingDefinitions {
 
     private static final int[] NONE = new int[0];
-    private static final int[][] NO_READS = new int[0][];
-
-    private final int[][][] all;
-    private final int[][][] forward;
+    // Each read's writers, as rows of slots: instruction i's read r is slot readStart[i] + r.
+    private final int[] readStart;
+    private final Relation all;
+    private final Relation forward;
     // Each name's number (-1 for a name with none); each instruction's written names.
     private final ToIntFunction<String> ids;
     private final int[][] writtenIds;
@@ -35,7 +34,7 @@ final class ReachingDefinitions {
      * ({@code writes[i]}, distinct) and whether its usage is {@code known}.
      */
     static ReachingDefinitions ofNames(ControlFlowGraph controlFlow, boolean[] known, String[][] reads,
-            String[][] writes, MemoryLocations memory) {
+            String[][] writes, Scratch scratch, MemoryLocations memory) {
         int size = reads.length;
         // Each name written by a known instruction, numbered as met.
         Map<String, Integer> ids = new HashMap<>();
@@ -82,7 +81,7 @@ final class ReachingDefinitions {
             }
             frameIds = n == 0 ? NONE : java.util.Arrays.copyOf(found, n);
         }
-        return new ReachingDefinitions(controlFlow, known, readIds, writtenIds, ids.size(), name -> {
+        return new ReachingDefinitions(controlFlow, known, readIds, writtenIds, ids.size(), scratch, name -> {
             Integer id = ids.get(name);
             return id == null ? -1 : id;
         }, memory, frameIds);
@@ -93,19 +92,20 @@ final class ReachingDefinitions {
      * instruction {@code i} (-1 for a name nothing writes), given the names each writes
      * ({@code writtenIds[i]}, distinct; ignored where its usage isn't {@code known}), with
      * {@code ids} giving a name's number. The arrays are kept: callers mustn't change them.
+     * The bit sets solved in are {@code scratch}'s.
      */
     ReachingDefinitions(ControlFlowGraph controlFlow, boolean[] known, int[][] readIds, int[][] writtenIds, int names,
-            ToIntFunction<String> ids) {
-        this(controlFlow, known, readIds, writtenIds, names, ids, null, NONE);
+            Scratch scratch, ToIntFunction<String> ids) {
+        this(controlFlow, known, readIds, writtenIds, names, scratch, ids, null, NONE);
     }
 
     /**
-     * As {@link #ReachingDefinitions(ControlFlowGraph, boolean[], int[][], int[][], int, ToIntFunction)},
+     * As {@link #ReachingDefinitions(ControlFlowGraph, boolean[], int[][], int[][], int, Scratch, ToIntFunction)},
      * where an instruction that changes the frame ({@code memory}, if not null) kills the
      * definitions of the frame's names ({@code frameIds}).
      */
     private ReachingDefinitions(ControlFlowGraph controlFlow, boolean[] known, int[][] readIds, int[][] writtenIds,
-            int names, ToIntFunction<String> ids, MemoryLocations memory, int[] frameIds) {
+            int names, Scratch scratch, ToIntFunction<String> ids, MemoryLocations memory, int[] frameIds) {
         int size = readIds.length;
         this.ids = ids;
         // How many definitions each name has.
@@ -127,25 +127,28 @@ final class ReachingDefinitions {
         int total = start[names];
         // Each definition's instruction; each instruction's definitions.
         int[] instruction = new int[total];
-        int[][] definitions = new int[size][];
+        // Instruction i's k-th write is definition definitions[writeStart[i] + k].
+        int[] writeStart = new int[size + 1];
+        for (int i = 0; i < size; i++) {
+            writeStart[i + 1] = writeStart[i] + writtenIds[i].length;
+        }
+        int[] definitions = new int[total];
         int[] next = java.util.Arrays.copyOf(start, names);
         for (int i = 0; i < size; i++) {
-            if (writtenIds[i].length == 0) {
-                definitions[i] = NONE;
-                continue;
-            }
-            definitions[i] = new int[writtenIds[i].length];
             for (int k = 0; k < writtenIds[i].length; k++) {
                 int definition = next[writtenIds[i][k]]++;
                 instruction[definition] = i;
-                definitions[i][k] = definition;
+                definitions[writeStart[i] + k] = definition;
             }
         }
         // Each block's effect: the definitions it generates, and the names whose definitions
         // it kills (all of them after an instruction of unknown usage). Kept as lists, not as
         // sets as wide as every definition: a block writes a few names.
         List<ControlFlowGraph.BasicBlock> blocks = controlFlow.blocks();
-        Effect[] effects = new Effect[blocks.size()];
+        // Rows by block: the definitions each generates, the names it kills.
+        Relation.Builder generatedBy = new Relation.Builder(blocks.size(), scratch);
+        Relation.Builder killedBy = new Relation.Builder(blocks.size(), scratch);
+        boolean[] killsEverything = new boolean[blocks.size()];
         // Per name: its last definition in the block, valid while generatedStamp is the
         // stamp (moved on at the block and at each instruction of unknown usage).
         int[] lastDefinition = new int[names];
@@ -153,7 +156,8 @@ final class ReachingDefinitions {
         int stamp = 0;
         boolean[] named = new boolean[names];
         int[] killed = new int[16];
-        for (ControlFlowGraph.BasicBlock block : blocks) {
+        for (int b = 0; b < blocks.size(); b++) {
+            ControlFlowGraph.BasicBlock block = blocks.get(b);
             stamp++;
             boolean killsAll = false;
             int killedCount = 0;
@@ -179,7 +183,7 @@ final class ReachingDefinitions {
                 }
                 for (int k = 0; k < writtenIds[i].length; k++) {
                     int id = writtenIds[i][k];
-                    lastDefinition[id] = definitions[i][k];
+                    lastDefinition[id] = definitions[writeStart[i] + k];
                     generatedStamp[id] = stamp;
                     if (!named[id]) {
                         named[id] = true;
@@ -190,39 +194,33 @@ final class ReachingDefinitions {
                     }
                 }
             }
-            int[] kills = java.util.Arrays.copyOf(killed, killedCount);
-            int generatedCount = 0;
-            for (int id : kills) {
-                named[id] = false;
-                if (generatedStamp[id] == stamp) {
-                    generatedCount++;
-                }
-            }
             // The last definition of each name written since the last unknown instruction.
-            int[] generated = generatedCount == 0 ? NONE : new int[generatedCount];
-            int g = 0;
-            for (int id : kills) {
+            for (int k = 0; k < killedCount; k++) {
+                int id = killed[k];
+                named[id] = false;
+                killedBy.add(id);
                 if (generatedStamp[id] == stamp) {
-                    generated[g++] = lastDefinition[id];
+                    generatedBy.add(lastDefinition[id]);
                 }
             }
-            effects[block.index()] = new Effect(generated, kills, killsAll);
+            killedBy.endRow();
+            generatedBy.endRow();
+            killsEverything[b] = killsAll;
         }
-        // Results are only read, so equal ones are shared: one array per lone writer, and a
-        // forward result equal to the full one is that array.
-        int[][] single = new int[size][];
-        // The blocks' exits, reused by the second solve.
-        BitSet[] out = new BitSet[controlFlow.blocks().size()];
-        for (int b = 0; b < out.length; b++) {
-            out[b] = new BitSet(total);
+        Effects effects = new Effects(generatedBy.build(), killedBy.build(), killsEverything);
+        readStart = new int[size + 1];
+        for (int i = 0; i < size; i++) {
+            readStart[i + 1] = readStart[i] + readIds[i].length;
         }
-        all = solve(controlFlow, effects, known, readIds, writtenIds, definitions, start, instruction,
-                memory, frameIds, false, total, single, null, out);
-        for (BitSet exit : out) {
-            exit.clear();
-        }
-        forward = solve(controlFlow, effects, known, readIds, writtenIds, definitions, start, instruction,
-                memory, frameIds, true, total, single, all, out);
+        // Bit sets of definitions as words: the blocks' exits, a row each in one matrix, and
+        // one to work in.
+        int words = (total + 63) >>> 6;
+        int cells = blocks.size() * words;
+        long[] work = scratch.bits(words);
+        all = solve(controlFlow, effects, known, readIds, writtenIds, writeStart, definitions, start, instruction,
+                memory, frameIds, false, words, readStart[size], scratch.blockBits(cells), work, scratch);
+        forward = solve(controlFlow, effects, known, readIds, writtenIds, writeStart, definitions, start, instruction,
+                memory, frameIds, true, words, readStart[size], scratch.blockBits(cells), work, scratch);
     }
 
     /** The number of a name some known instruction writes, or -1 if none does. */
@@ -240,67 +238,107 @@ final class ReachingDefinitions {
         return false;
     }
 
-    /** The writers of read {@code r} of instruction {@code i} reaching it, ascending. */
-    int[] all(int i, int r) {
-        return all[i][r];
+    /** The slot of read {@code r} of instruction {@code i}: its row in {@link #all} and {@link #forward}. */
+    int slot(int i, int r) {
+        return readStart[i] + r;
     }
 
-    /** As {@link #all}, without retreating edges: within one pass through the code. */
-    int[] forward(int i, int r) {
-        return forward[i][r];
+    /** The writers reaching each read, by {@linkplain #slot slot}, ascending. */
+    Relation all() {
+        return all;
+    }
+
+    /**
+     * As {@link #all}, without retreating edges: within one pass through the code. Each row
+     * is part of the same row of {@link #all}, so equal to it when as long.
+     */
+    Relation forward() {
+        return forward;
     }
 
     // The definitions reaching a block's entry, into `into`: the union of its predecessors'
-    // exits (without retreating edges if forwardOnly).
+    // exits (rows of `out`, `words` long; without retreating edges if forwardOnly).
     private static void entry(ControlFlowGraph controlFlow, List<ControlFlowGraph.BasicBlock> blocks, int block,
-            BitSet[] out, boolean forwardOnly, BitSet into) {
-        into.clear();
+            long[] out, int words, boolean forwardOnly, long[] into) {
+        java.util.Arrays.fill(into, 0, words, 0);
         List<Integer> predecessors = blocks.get(block).predecessors();
         for (int p = 0, n = predecessors.size(); p < n; p++) {
             int predecessor = predecessors.get(p);
             if (forwardOnly && controlFlow.isRetreating(predecessor, block)) {
                 continue;
             }
-            into.or(out[predecessor]);
+            for (int w = 0, row = predecessor * words; w < words; w++) {
+                into[w] |= out[row + w];
+            }
         }
     }
 
-    // A block's effect on the definitions reaching its end: those of `kills` (or all, if
-    // killsAll) are cleared, then `generated` set.
-    private record Effect(int[] generated, int[] kills, boolean killsAll) {
-        void apply(BitSet into, int[] start) {
-            if (killsAll) {
-                into.clear();
+    // Clears bits [from, to) of `bits`.
+    private static void clear(long[] bits, int from, int to) {
+        if (from >= to) {
+            return;
+        }
+        int first = from >>> 6;
+        int last = (to - 1) >>> 6;
+        long firstMask = -1L << from;
+        long lastMask = -1L >>> -to;
+        if (first == last) {
+            bits[first] &= ~(firstMask & lastMask);
+            return;
+        }
+        bits[first] &= ~firstMask;
+        for (int w = first + 1; w < last; w++) {
+            bits[w] = 0;
+        }
+        bits[last] &= ~lastMask;
+    }
+
+    // The first set bit of `bits` in [from, to), or -1.
+    private static int nextSetBit(long[] bits, int from, int to) {
+        if (from >= to) {
+            return -1;
+        }
+        int w = from >>> 6;
+        long word = bits[w] & (-1L << from);
+        while (true) {
+            if (word != 0) {
+                int bit = (w << 6) + Long.numberOfTrailingZeros(word);
+                return bit < to ? bit : -1;
+            }
+            if (++w << 6 >= to) {
+                return -1;
+            }
+            word = bits[w];
+        }
+    }
+
+    // The blocks' effects on the definitions reaching their ends: block b clears those of the
+    // names of its row of `kills` (or all, if killsAll[b]), then sets its row of `generated`.
+    private record Effects(Relation generated, Relation kills, boolean[] killsAll) {
+        void apply(int block, long[] into, int words, int[] start) {
+            if (killsAll[block]) {
+                java.util.Arrays.fill(into, 0, words, 0);
             } else {
-                for (int id : kills) {
-                    into.clear(start[id], start[id + 1]);
+                for (int k = kills.start(block), e = kills.end(block); k < e; k++) {
+                    int id = kills.value(k);
+                    clear(into, start[id], start[id + 1]);
                 }
             }
-            for (int definition : generated) {
-                into.set(definition);
+            for (int k = generated.start(block), e = generated.end(block); k < e; k++) {
+                int definition = generated.value(k);
+                into[definition >>> 6] |= 1L << definition;
             }
         }
     }
 
-    // The one-writer array for `writer`, shared.
-    private static int[] single(int[][] single, int writer) {
-        int[] writers = single[writer];
-        if (writers == null) {
-            writers = single[writer] = new int[] {writer};
-        }
-        return writers;
-    }
-
-    private static int[][][] solve(ControlFlowGraph controlFlow, Effect[] effects, boolean[] known,
-            int[][] readIds, int[][] writtenIds, int[][] definitions, int[] start, int[] instruction,
-            MemoryLocations memory, int[] frameIds, boolean forwardOnly, int total, int[][] single, int[][][] same,
-            BitSet[] out) {
+    private static Relation solve(ControlFlowGraph controlFlow, Effects effects, boolean[] known,
+            int[][] readIds, int[][] writtenIds, int[] writeStart, int[] definitions, int[] start, int[] instruction,
+            MemoryLocations memory, int[] frameIds, boolean forwardOnly, int words, int slots, long[] out, long[] exit,
+            Scratch scratch) {
         List<ControlFlowGraph.BasicBlock> blocks = controlFlow.blocks();
         int count = blocks.size();
-        // Only each block's exit is kept (`out`, empty): its entry is the union of its
-        // predecessors' exits, worked out again where needed. Sized for every definition up
-        // front: they fill in, and growing copies the words.
-        BitSet exit = new BitSet(total);
+        // Only each block's exit is kept (`out`'s rows, empty): its entry is the union of its
+        // predecessors' exits, worked out again where needed, in `exit`.
         int[] order = controlFlow.reversePostorder();
         // A block is evaluated again only when a predecessor's exit changed: the same
         // fixpoint as passes over every block, without the passes that confirm it.
@@ -314,12 +352,11 @@ final class ReachingDefinitions {
                     continue;
                 }
                 dirty[block] = false;
-                entry(controlFlow, blocks, block, out, forwardOnly, exit);
-                effects[block].apply(exit, start);
-                if (!exit.equals(out[block])) {
-                    BitSet previous = out[block];
-                    out[block] = exit;
-                    exit = previous;
+                entry(controlFlow, blocks, block, out, words, forwardOnly, exit);
+                effects.apply(block, exit, words, start);
+                int row = block * words;
+                if (java.util.Arrays.mismatch(exit, 0, words, out, row, row + words) >= 0) {
+                    System.arraycopy(exit, 0, out, row, words);
                     changed = true;
                     List<Integer> successors = blocks.get(block).successors();
                     for (int s = 0, n = successors.size(); s < n; s++) {
@@ -340,15 +377,17 @@ final class ReachingDefinitions {
         // definitions reaching the block's entry, worked out once per block if any read
         // needs them, and scanned once per name.
         int names = start.length - 1;
-        int[][][] reaching = new int[readIds.length][][];
-        BitSet state = new BitSet(total);
-        int[] found = new int[16];
+        // Rows in slot order: blocks cover the instructions in order.
+        Relation.Builder reaching = new Relation.Builder(slots, scratch);
+        long[] state = exit;
         // Per name: its last definition in the block, valid while lastStamp is the stamp;
-        // its writers at the block's entry, valid while scanStamp is the block's.
+        // its writers at the block's entry, valid while scanStamp is the block's: the
+        // values scannedFrom to scannedTo of the rows built.
         int[] lastDefinition = new int[names];
         int[] lastStamp = new int[names];
         int[] scanStamp = new int[names];
-        int[][] scanned = new int[names][];
+        int[] scannedFrom = new int[names];
+        int[] scannedTo = new int[names];
         // Per frame name: the block's stamp once a change of frame in it has killed the
         // name's definitions, so a read of it after has none until the block writes it.
         int[] frameKilled = new int[names];
@@ -358,46 +397,32 @@ final class ReachingDefinitions {
             boolean entryKnown = false;
             boolean killedAll = false;
             for (int i = block.start(); i < block.end(); i++) {
-                int[][] here = readIds[i].length == 0 ? NO_READS : new int[readIds[i].length][];
-                for (int r = 0; r < here.length; r++) {
+                for (int r = 0; r < readIds[i].length; r++) {
                     int id = readIds[i][r];
                     if (id < 0 || start[id] == start[id + 1]) {
                         // Nothing writes it (numbers are shared beyond this code).
-                        here[r] = NONE;
                     } else if (lastStamp[id] == stamp) {
-                        here[r] = single(single, instruction[lastDefinition[id]]);
+                        reaching.add(instruction[lastDefinition[id]]);
                     } else if (killedAll || frameKilled[id] == blockStamp) {
-                        here[r] = NONE;
+                        // Killed by an instruction of unknown usage or a change of frame, not
+                        // written since.
                     } else if (scanStamp[id] == blockStamp) {
-                        here[r] = scanned[id];
+                        reaching.repeat(scannedFrom[id], scannedTo[id]);
                     } else {
                         if (!entryKnown) {
-                            entry(controlFlow, blocks, block.index(), out, forwardOnly, state);
+                            entry(controlFlow, blocks, block.index(), out, words, forwardOnly, state);
                             entryKnown = true;
                         }
-                        int n = 0;
-                        for (int d = state.nextSetBit(start[id]); d >= 0 && d < start[id + 1]; d = state.nextSetBit(d + 1)) {
-                            if (n == found.length) {
-                                found = java.util.Arrays.copyOf(found, n * 2);
-                            }
-                            found[n++] = instruction[d];
+                        scannedFrom[id] = reaching.position();
+                        int end = start[id + 1];
+                        for (int d = nextSetBit(state, start[id], end); d >= 0; d = nextSetBit(state, d + 1, end)) {
+                            reaching.add(instruction[d]);
                         }
-                        int[] writers;
-                        if (n == 0) {
-                            writers = NONE;
-                        } else if (n == 1) {
-                            writers = single(single, found[0]);
-                        } else if (same != null && java.util.Arrays.equals(same[i][r], 0, same[i][r].length, found, 0, n)) {
-                            writers = same[i][r];
-                        } else {
-                            writers = java.util.Arrays.copyOf(found, n);
-                        }
-                        here[r] = writers;
-                        scanned[id] = writers;
+                        scannedTo[id] = reaching.position();
                         scanStamp[id] = blockStamp;
                     }
+                    reaching.endRow();
                 }
-                reaching[i] = here;
                 if (!known[i]) {
                     // Every definition is killed: nothing written before reaches past here.
                     killedAll = true;
@@ -412,11 +437,11 @@ final class ReachingDefinitions {
                 }
                 for (int k = 0; k < writtenIds[i].length; k++) {
                     int id = writtenIds[i][k];
-                    lastDefinition[id] = definitions[i][k];
+                    lastDefinition[id] = definitions[writeStart[i] + k];
                     lastStamp[id] = stamp;
                 }
             }
         }
-        return reaching;
+        return reaching.build();
     }
 }

@@ -265,8 +265,9 @@ public final class FailedCheckRule {
     // The instructions writing `register` that reach instruction `i`.
     private static BitSet writersOf(DependencyGraph graph, int i, String register) {
         BitSet writers = new BitSet();
-        for (int[] dependencies : new int[][] {graph.writersOf(i), graph.carriedWritersOf(i)}) {
-            for (int writer : dependencies) {
+        for (Relation dependencies : graph.allWriters()) {
+            for (int wk = dependencies.start(i), wEnd = dependencies.end(i); wk < wEnd; wk++) {
+                int writer = dependencies.value(wk);
                 if (graph.usage(writer).writes().contains(register)) {
                     writers.set(writer);
                 }

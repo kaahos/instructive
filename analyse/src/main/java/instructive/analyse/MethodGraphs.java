@@ -29,8 +29,12 @@ public final class MethodGraphs {
     private CardMarkModel cardModel;
     private CardRegions cardRegions;
 
-    private MethodGraphs(ControlFlowGraph controlFlow, RegisterModel registers) {
+    // Where the graphs are solved: the analysis's, reused from method to method.
+    private final Scratch scratch;
+
+    private MethodGraphs(ControlFlowGraph controlFlow, RegisterModel registers, Scratch scratch) {
         this.controlFlow = Objects.requireNonNull(controlFlow);
+        this.scratch = Objects.requireNonNull(scratch);
         // Remembered per instruction: the graphs and rules ask about the same instructions.
         this.registers = CachingRegisterModel.of(registers, controlFlow);
     }
@@ -40,12 +44,17 @@ public final class MethodGraphs {
      * null for rules that only need control flow.
      */
     public static MethodGraphs of(List<Instruction> code, RegisterModel registers) {
-        return new MethodGraphs(ControlFlowGraph.of(code), registers);
+        return new MethodGraphs(ControlFlowGraph.of(code), registers, new Scratch());
+    }
+
+    /** As {@link #of(List, RegisterModel)}, solving in {@code scratch}'s buffers. */
+    public static MethodGraphs of(List<Instruction> code, RegisterModel registers, Scratch scratch) {
+        return new MethodGraphs(ControlFlowGraph.of(code), registers, scratch);
     }
 
     /** The graphs of {@code controlFlow}'s code. */
     public static MethodGraphs of(ControlFlowGraph controlFlow, RegisterModel registers) {
-        return new MethodGraphs(controlFlow, registers);
+        return new MethodGraphs(controlFlow, registers, new Scratch());
     }
 
     /** The instructions, in address order. */
@@ -72,7 +81,7 @@ public final class MethodGraphs {
     // The registers' reaching definitions, which every dependency graph of the method shares.
     private DependencyGraph.RegisterFlow registerFlow() {
         if (registerFlow == null) {
-            registerFlow = new DependencyGraph.RegisterFlow(controlFlow, registers());
+            registerFlow = new DependencyGraph.RegisterFlow(controlFlow, registers(), scratch);
         }
         return registerFlow;
     }

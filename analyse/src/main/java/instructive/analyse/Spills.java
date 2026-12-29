@@ -181,8 +181,9 @@ public final class Spills {
             boolean[] allFromVector = new boolean[code.size()];
             java.util.Arrays.fill(allFromVector, true);
             for (int i = 0; i < code.size(); i++) {
-                for (int[] writers : new int[][] {graph.writersOf(i), graph.carriedWritersOf(i)}) {
-                    for (int writer : writers) {
+                for (Relation writers : graph.allWriters()) {
+                    for (int wk = writers.start(i), wEnd = writers.end(i); wk < wEnd; wk++) {
+                        int writer = writers.value(wk);
                         if (toVector[writer]) {
                             read[writer] = true;
                             allFromVector[writer] &= moves.transfer(code.get(i)).orElse(null)
@@ -202,10 +203,14 @@ public final class Spills {
                 continue;
             }
             List<Integer> writers = new ArrayList<>();
-            for (int writer : graph.writersOf(i)) {
+            Relation withinRows = graph.writers();
+            for (int wk = withinRows.start(i), wEnd = withinRows.end(i); wk < wEnd; wk++) {
+                int writer = withinRows.value(wk);
                 writers.add(writer);
             }
-            for (int writer : graph.carriedWritersOf(i)) {
+            Relation carriedRows = graph.carriedWriters();
+            for (int wk = carriedRows.start(i), wEnd = carriedRows.end(i); wk < wEnd; wk++) {
+                int writer = carriedRows.value(wk);
                 writers.add(writer);
             }
             if (!writers.isEmpty() && writers.stream().allMatch(writer -> kinds.get(writer) == Kind.VECTOR_SPILL)) {

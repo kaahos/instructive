@@ -201,7 +201,9 @@ public final class UnpredictableBranchRule {
             if (model.loads(graph.instruction(i))) {
                 return i;
             }
-            for (int writer : graph.writersOf(i)) {
+            Relation withinRows = graph.writers();
+            for (int wk = withinRows.start(i), wEnd = withinRows.end(i); wk < wEnd; wk++) {
+                int writer = withinRows.value(wk);
                 if (loop.contains(controlFlow.blockOf(writer))) {
                     work.push(writer);
                 }

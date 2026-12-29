@@ -219,7 +219,9 @@ public final class SlowInstructionRule {
             for (int step = 0; step < DEPENDENT_STEPS && !frontier.isEmpty(); step++) {
                 List<Integer> next = new ArrayList<>();
                 for (int producer : frontier) {
-                    for (int user : users.users(producer)) {
+                    Relation userRows = users.users();
+                    for (int wk = userRows.start(producer), wEnd = userRows.end(producer); wk < wEnd; wk++) {
+                        int user = userRows.value(wk);
                         if (region.get(user) && !reached.get(user)) {
                             reached.set(user);
                             next.add(user);

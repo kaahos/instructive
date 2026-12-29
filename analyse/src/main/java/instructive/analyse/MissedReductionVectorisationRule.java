@@ -221,7 +221,9 @@ public final class MissedReductionVectorisationRule {
         // iteration. Anything else (a prefix sum's stores) makes it a scan.
         for (int position = 0; position < cycle.size(); position++) {
             int next = position + 1 < cycle.size() ? cycle.get(position + 1) : -1;
-            for (int user : users.users(cycle.get(position))) {
+            Relation userRows = users.users();
+            for (int wk = userRows.start(cycle.get(position)), wEnd = userRows.end(cycle.get(position)); wk < wEnd; wk++) {
+                int user = userRows.value(wk);
                 if (body.get(user) && user != next) {
                     return null;
                 }
@@ -234,8 +236,9 @@ public final class MissedReductionVectorisationRule {
     // reaches `node`, from this iteration or the one before.
     private static boolean onlyWriter(DependencyGraph graph, BitSet body, int node, int previous, String register) {
         boolean found = false;
-        for (int[] writers : new int[][] {graph.writersOf(node), graph.carriedWritersOf(node)}) {
-            for (int writer : writers) {
+        for (Relation writers : graph.allWriters()) {
+            for (int wk = writers.start(node), wEnd = writers.end(node); wk < wEnd; wk++) {
+                int writer = writers.value(wk);
                 if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
                     if (writer != previous) {
                         return false;
@@ -297,8 +300,9 @@ public final class MissedReductionVectorisationRule {
         for (Element element : lanes) {
             BitSet nodes = element.nodes;
             for (int node = nodes.nextSetBit(0); node >= 0; node = nodes.nextSetBit(node + 1)) {
-                for (int[] writers : new int[][] {graph.writersOf(node), graph.carriedWritersOf(node)}) {
-                    for (int writer : writers) {
+                for (Relation writers : graph.allWriters()) {
+                    for (int wk = writers.start(node), wEnd = writers.end(node); wk < wEnd; wk++) {
+                        int writer = writers.value(wk);
                         Element other = owner.get(writer);
                         if (other != null && other != element) {
                             return List.of();
