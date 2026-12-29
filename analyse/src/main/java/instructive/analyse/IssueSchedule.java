@@ -439,7 +439,7 @@ public final class IssueSchedule {
             InstructionCosts.Cost c = cost[index].orElse(null);
             int latency = c == null ? 1 : c.latency();
             double reciprocal = c == null ? 1.0 : c.reciprocalThroughput();
-            RegisterUsage usage = registers.usage(instruction);
+            RegisterUsage usage = registers.usage(index);
             RegisterNumbers.Numbered numbered = registers.numbered(index);
             Set<String> reads = usage.reads();
             int[] readIds = names.registers(numbered.reads());
@@ -451,7 +451,7 @@ public final class IssueSchedule {
                 // The load's inputs: its address registers and any predicate or mask (SVE's
                 // p, AVX-512's k), which selects the lanes it loads, in that order, each once.
                 // A predicated ld1d is one load, not a load and an operation.
-                Set<String> addresses = registers.addresses(instruction);
+                Set<String> addresses = registers.addresses(index);
                 if (!addresses.isEmpty()) {
                     int[] inputs = new int[addresses.size() + reads.size()];
                     int n = 0;

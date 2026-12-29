@@ -75,13 +75,15 @@ public final class MemoryLocations {
         exactStores = new String[size][];
         indexedLoads = new String[size][];
         indexedStores = new String[size][];
+        // By index: the method's cache, the one MethodGraphs shares if it is.
+        CachingRegisterModel caching = CachingRegisterModel.forCode(registers, controlFlow);
         RegisterUsage[] usage = new RegisterUsage[size];
         List<List<MemoryAccess>> accesses = new ArrayList<>(size);
-        Optional<String> stackPointer = registers.stackPointer();
+        Optional<String> stackPointer = caching.stackPointer();
         for (int i = 0; i < size; i++) {
             Instruction instruction = code.get(i);
-            usage[i] = registers.usage(instruction);
-            accesses.add(registers.memoryAccesses(instruction));
+            usage[i] = caching.usage(i);
+            accesses.add(caching.memoryAccesses(i));
             if (stackPointer.isEmpty()) {
                 continue;
             }
@@ -106,7 +108,7 @@ public final class MemoryLocations {
         }
         boolean indexed = false;
         for (int loop = 0; loop < controlFlow.loops().size(); loop++) {
-            Resolver resolver = new Resolver(controlFlow, registers, usage, accesses, loop, stackPointer);
+            Resolver resolver = new Resolver(controlFlow, caching, usage, accesses, loop, stackPointer);
             if (resolver.opaque) {
                 continue;
             }
@@ -300,7 +302,7 @@ public final class MemoryLocations {
     // Matches the accesses of one loop's own instructions (those whose innermost loop it is).
     private static final class Resolver {
         final ControlFlowGraph controlFlow;
-        final RegisterModel registers;
+        final CachingRegisterModel registers;
         final RegisterUsage[] usage;
         final List<List<MemoryAccess>> accesses;
         final int loop;
@@ -315,7 +317,7 @@ public final class MemoryLocations {
         final List<String> storedRoots = new ArrayList<>();
         boolean unknownStores;
 
-        Resolver(ControlFlowGraph controlFlow, RegisterModel registers, RegisterUsage[] usage,
+        Resolver(ControlFlowGraph controlFlow, CachingRegisterModel registers, RegisterUsage[] usage,
                 List<List<MemoryAccess>> accesses, int loop, Optional<String> stackPointer) {
             this.controlFlow = controlFlow;
             this.registers = registers;
@@ -399,8 +401,7 @@ public final class MemoryLocations {
                 if (writer < 0) {
                     return null;
                 }
-                Instruction instruction = controlFlow.instructions().get(writer);
-                Optional<Map.Entry<String, Address>> computed = registers.computedAddress(instruction);
+                Optional<Map.Entry<String, Address>> computed = registers.computedAddress(writer);
                 if (computed.isPresent() && computed.get().getKey().equals(base)) {
                     Address from = computed.get().getValue();
                     if (from.index() != null) {

@@ -187,7 +187,7 @@ public final class RegisterSpillRule {
             }
         }
         boolean stackPointerChanges = members.stream()
-                .anyMatch(i -> registers.usage(code.get(i)).writes().contains(frames.stackPointer()));
+                .anyMatch(i -> graph.usage(i).writes().contains(frames.stackPointer()));
         if (!stackPointerChanges) {
             // Each slot's reloads, then each store to a reloaded slot walked back once.
             Map<String, List<Integer>> reloads = new HashMap<>();

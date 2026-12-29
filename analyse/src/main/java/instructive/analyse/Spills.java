@@ -3,6 +3,7 @@ package instructive.analyse;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
 import instructive.disassemble.RegisterModel;
+import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
@@ -111,6 +112,8 @@ public final class Spills {
     public static Spills find(DependencyGraph graph, RegisterModel registers, FrameModel frames, SpillModel moves) {
         ControlFlowGraph controlFlow = graph.controlFlow();
         List<Instruction> code = controlFlow.instructions();
+        // By index: the method's cache, the one MethodGraphs shares if it is.
+        CachingRegisterModel caching = CachingRegisterModel.forCode(registers, controlFlow);
         Map<Integer, Kind> kinds = new TreeMap<>();
         // Every access to the stack in the method, loops or not: a slot stored before a loop
         // and reloaded in it is a spill all the same.
@@ -125,11 +128,11 @@ public final class Spills {
             if (controlFlow.blocks().get(controlFlow.blockOf(i)).start() == i) {
                 pushed = false;
             }
-            if (!registers.addresses(instruction).contains(frames.stackPointer())) {
+            if (!caching.addresses(i).contains(frames.stackPointer())) {
                 continue;
             }
-            access[i] = stackAccess(instruction, registers).orElse(null);
-            boolean movesSp = registers.usage(instruction).writes().contains(frames.stackPointer());
+            access[i] = stackAccess(instruction, caching.usage(i)).orElse(null);
+            boolean movesSp = caching.usage(i).writes().contains(frames.stackPointer());
             if (movesSp && access[i] == Kind.STACK_SPILL) {
                 pushed = true;
             }
@@ -140,12 +143,12 @@ public final class Spills {
                 pushed = false;
             }
         }
-        CallSequences calls = new CallSequences(controlFlow, registers, frames, access, slots);
+        CallSequences calls = new CallSequences(controlFlow, caching, frames, access, slots);
         for (int i = 0; i < code.size(); i++) {
             if (access[i] == null || controlFlow.innermostLoop(controlFlow.blockOf(i)) < 0) {
                 continue;
             }
-            boolean push = registers.usage(code.get(i)).writes().contains(frames.stackPointer());
+            boolean push = caching.usage(i).writes().contains(frames.stackPointer());
             boolean save = access[i] == Kind.STACK_SPILL;
             boolean slowPath = !controlFlow.runsEveryIteration(controlFlow.blockOf(i),
                     controlFlow.loops().get(controlFlow.innermostLoop(controlFlow.blockOf(i))));
@@ -255,13 +258,13 @@ public final class Spills {
     private static final class CallSequences {
         private final ControlFlowGraph controlFlow;
         private final List<Instruction> code;
-        private final RegisterModel registers;
+        private final CachingRegisterModel registers;
         private final Set<String> callRegisters;
         private final Kind[] access;
         private final FrameModel.StackSlot[] slots;
         private final Map<Integer, Boolean> stores = new HashMap<>();
 
-        CallSequences(ControlFlowGraph controlFlow, RegisterModel registers, FrameModel frames, Kind[] access,
+        CallSequences(ControlFlowGraph controlFlow, CachingRegisterModel registers, FrameModel frames, Kind[] access,
                 FrameModel.StackSlot[] slots) {
             this.controlFlow = controlFlow;
             this.code = controlFlow.instructions();
@@ -302,7 +305,7 @@ public final class Spills {
                 if (access[i] != null) {
                     continue;
                 }
-                if (writesMemory(instruction) || !callRegisters.containsAll(registers.usage(instruction).writes())) {
+                if (writesMemory(i) || !callRegisters.containsAll(registers.usage(i).writes())) {
                     return false;
                 }
             }
@@ -378,17 +381,17 @@ public final class Spills {
             };
         }
 
-        private boolean writesMemory(Instruction instruction) {
-            InstructionKind kind = instruction.kind();
+        private boolean writesMemory(int index) {
+            InstructionKind kind = code.get(index).kind();
             return kind == InstructionKind.STORE || kind == InstructionKind.ATOMIC
-                    || !registers.usage(instruction).stored().isEmpty();
+                    || !registers.usage(index).stored().isEmpty();
         }
     }
 
     // A store to a stack slot is a spill; anything else that reads memory from one a reload.
-    private static Optional<Kind> stackAccess(Instruction instruction, RegisterModel registers) {
+    private static Optional<Kind> stackAccess(Instruction instruction, RegisterUsage usage) {
         InstructionKind kind = instruction.kind();
-        if (kind == InstructionKind.STORE || !registers.usage(instruction).stored().isEmpty()) {
+        if (kind == InstructionKind.STORE || !usage.stored().isEmpty()) {
             return Optional.of(Kind.STACK_SPILL);
         }
         if (kind == InstructionKind.LOAD) {

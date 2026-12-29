@@ -219,7 +219,7 @@ public final class DependencyGraph {
             int[][] writtenIds = new int[size][];
             boolean[] known = new boolean[size];
             for (int i = 0; i < size; i++) {
-                usage[i] = caching.usage(controlFlow.instructions().get(i));
+                usage[i] = caching.usage(i);
                 RegisterNumbers.Numbered n = caching.numbered(i);
                 numbered[i] = n;
                 reads[i] = n.sortedReadNames();
