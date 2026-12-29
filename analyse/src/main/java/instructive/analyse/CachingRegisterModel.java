@@ -55,6 +55,16 @@ final class CachingRegisterModel implements RegisterModel {
         this.numbered = new RegisterNumbers.Numbered[size];
     }
 
+    /**
+     * Instruction {@code index}'s {@linkplain IssueSchedule#laneClass lane class}, by
+     * encoding if the model below remembers encodings.
+     */
+    int laneClass(int index) {
+        Instruction instruction = code.get(index);
+        EncodingCachingRegisterModel.Entry entry = entry(index, instruction);
+        return entry == null ? IssueSchedule.laneClass(instruction) : entry.laneClass(instruction);
+    }
+
     /** The register numbers {@link #numbered} uses. */
     RegisterNumbers numbers() {
         return numbers;

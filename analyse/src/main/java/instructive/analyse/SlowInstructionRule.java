@@ -377,13 +377,9 @@ public final class SlowInstructionRule {
         return cost.mayLoad() ? Math.max(1, cost.latency() - costs.loadLatency()) : cost.latency();
     }
 
-    @SuppressWarnings("unchecked")
+    // Shared with the method's schedule, which asks for the same list's (read only).
     private Optional<InstructionCosts.Cost>[] costs(List<Instruction> code) {
-        Optional<InstructionCosts.Cost>[] cost = new Optional[code.size()];
-        for (int i = 0; i < code.size(); i++) {
-            cost[i] = costs.of(code.get(i));
-        }
-        return cost;
+        return costs.of(code);
     }
 
     private static BitSet instructionsOf(ControlFlowGraph controlFlow, BitSet blocks) {

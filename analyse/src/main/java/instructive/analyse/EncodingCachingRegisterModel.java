@@ -48,6 +48,15 @@ public final class EncodingCachingRegisterModel implements RegisterModel {
         private Object memoryAccesses = UNSET;
         private Object computedAddress = UNSET;
         private RegisterNumbers.Numbered numbered;
+        // IssueSchedule.laneClass, or -1 until asked.
+        private int laneClass = -1;
+
+        int laneClass(Instruction instruction) {
+            if (laneClass < 0) {
+                laneClass = IssueSchedule.laneClass(instruction);
+            }
+            return laneClass;
+        }
 
         Entry(int length, long low, long high) {
             this.length = length;

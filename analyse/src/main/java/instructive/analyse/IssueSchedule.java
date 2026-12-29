@@ -230,10 +230,8 @@ public final class IssueSchedule {
         this.region = region;
         this.entry = entry;
         List<Instruction> code = controlFlow.instructions();
-        cost = new Optional[code.size()];
-        for (int i = 0; i < code.size(); i++) {
-            cost[i] = costs.of(code.get(i));
-        }
+        // Shared with the rules asking for the same code's costs (the slow instruction rule).
+        cost = costs.of(code);
         decoded = new Decoded[code.size()];
         names = new Names(code.size());
         kinds = new HashMap<>();
@@ -435,7 +433,7 @@ public final class IssueSchedule {
                 kindId = kinds.size();
                 kinds.put(kind, kindId);
             }
-            d = new Decoded(usage, split, lanes(instruction, sveVectorBytes), kindId, readIds,
+            d = new Decoded(usage, split, lanes(registers.laneClass(index), sveVectorBytes), kindId, readIds,
                     readIsLoadInput, loadInputIds, names.registers(numbered.writes()));
             decoded[index] = d;
         }
@@ -597,66 +595,150 @@ public final class IssueSchedule {
      * as they dispatch, but the branch is what ends the iteration.
      */
     private void closeIteration(BackEdge edge) {
-        List<Integer> path = new ArrayList<>();
+        // The rows from the loop's first back to the branch, on the way in to each.
+        int length = 0;
+        boolean reached = false;
         for (int r = edge.fromRow(); r >= 0; r = rows.get(r).previous()) {
-            path.add(0, r);
+            length++;
             if (r == edge.toRow()) {
+                reached = true;
                 break;
             }
         }
-        if (path.isEmpty() || path.get(0) != edge.toRow()) {
+        if (!reached) {
             return;
         }
-        int latchBlock = rows.get(edge.fromRow()).block();
-        Set<Integer> latch = new LinkedHashSet<>();
-        for (int i = path.size() - 1; i >= 0 && rows.get(path.get(i)).block() == latchBlock; i--) {
-            latch.add(path.get(i));
+        int[] path = new int[length];
+        int p = length;
+        for (int r = edge.fromRow(); p > 0; r = rows.get(r).previous()) {
+            path[--p] = r;
         }
-        Set<Integer> control = new LinkedHashSet<>();
-        control.add(edge.fromRow());
-        boolean changed = true;
-        while (changed) {
-            changed = false;
-            for (int candidate : latch) {
-                if (control.contains(candidate)) {
-                    continue;
-                }
-                boolean used = false;
-                boolean onlyByControl = true;
-                for (int r : path) {
-                    Row row = rows.get(r);
-                    if (row.dependencies().contains(candidate) || row.addressDependencies().contains(candidate)) {
-                        used = true;
-                        onlyByControl &= control.contains(r);
+        // Positions in the path, by row; the latch: the path's last rows in the branch's block.
+        int[] position = new int[rows.size()];
+        Arrays.fill(position, -1);
+        for (int k = 0; k < length; k++) {
+            position[path[k]] = k;
+        }
+        int latchBlock = rows.get(edge.fromRow()).block();
+        boolean[] latch = new boolean[length];
+        for (int k = length - 1; k >= 0 && rows.get(path[k]).block() == latchBlock; k--) {
+            latch[k] = true;
+        }
+        // Loop control: the branch, and latch rows all of whose users on the path are loop
+        // control (each counts the users not yet in it): the least set closed under that,
+        // which a work list reaches in any order.
+        int[] waitingFor = new int[length];
+        int[][] usersOf = new int[length][];
+        int[] userCount = new int[length];
+        for (int k = 0; k < length; k++) {
+            Row row = rows.get(path[k]);
+            for (List<Integer> producers : List.of(row.dependencies(), row.addressDependencies())) {
+                for (int d = 0, n = producers.size(); d < n; d++) {
+                    int at = position[producers.get(d)];
+                    if (at >= 0 && latch[at]) {
+                        if (usersOf[at] == null) {
+                            usersOf[at] = new int[4];
+                        } else if (userCount[at] == usersOf[at].length) {
+                            usersOf[at] = Arrays.copyOf(usersOf[at], userCount[at] * 2);
+                        }
+                        // A user counts once, however many of its reads the row wrote.
+                        boolean known = false;
+                        for (int u = 0; u < userCount[at] && !known; u++) {
+                            known = usersOf[at][u] == k;
+                        }
+                        if (!known) {
+                            usersOf[at][userCount[at]++] = k;
+                            waitingFor[at]++;
+                        }
                     }
                 }
-                if (used && onlyByControl) {
-                    control.add(candidate);
-                    changed = true;
+            }
+        }
+        boolean[] control = new boolean[length];
+        int[] work = new int[length];
+        int pending = 0;
+        int branch = length - 1;
+        control[branch] = true;
+        work[pending++] = branch;
+        while (pending > 0) {
+            int done = work[--pending];
+            // Every latch row it uses has one user fewer outside loop control.
+            Row row = rows.get(path[done]);
+            for (List<Integer> producers : List.of(row.dependencies(), row.addressDependencies())) {
+                for (int d = 0, n = producers.size(); d < n; d++) {
+                    int at = position[producers.get(d)];
+                    if (at < 0 || !latch[at] || control[at] || !isUserOf(usersOf[at], userCount[at], done)) {
+                        continue;
+                    }
+                    if (--waitingFor[at] == 0) {
+                        control[at] = true;
+                        work[pending++] = at;
+                    }
                 }
             }
         }
         int bodyEnd = 0;
-        for (int r : path) {
-            if (!control.contains(r)) {
-                bodyEnd = Math.max(bodyEnd, rows.get(r).end());
+        for (int k = 0; k < length; k++) {
+            if (!control[k]) {
+                bodyEnd = Math.max(bodyEnd, rows.get(path[k]).end());
             }
         }
-        for (int r : path) {
-            if (!control.contains(r)) {
+        for (int k = 0; k < length; k++) {
+            if (!control[k]) {
                 continue;
             }
+            int r = path[k];
             Row row = rows.get(r);
             int start = Math.max(row.start(), bodyEnd);
             for (int producer : row.dependencies()) {
                 start = Math.max(start, rows.get(producer).end());
             }
-            while (!throughputAllows(path, r, start)) {
+            double[] used = usedByOthers(path, r);
+            double reciprocal = row.cost().map(InstructionCosts.Cost::reciprocalThroughput).orElse(1.0);
+            double share = Math.min(1, reciprocal);
+            int span = Math.max(1, (int) Math.ceil(reciprocal - EPSILON));
+            while (!fits(used, start, span, share)) {
                 start++;
             }
-            int shift = start - row.start();
-            rows.set(r, row.shifted(shift));
+            rows.set(r, row.shifted(start - row.start()));
         }
+    }
+
+    // Whether `user` is one of the first `count` of `users` (a handful).
+    private static boolean isUserOf(int[] users, int count, int user) {
+        for (int u = 0; u < count; u++) {
+            if (users[u] == user) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The share of each cycle the starts of the path's other rows of row r's kind use, for
+    // as long as r's own start would hold a unit: by cycle, summed in path order.
+    private double[] usedByOthers(int[] path, int r) {
+        Row row = rows.get(r);
+        double reciprocal = row.cost().map(InstructionCosts.Cost::reciprocalThroughput).orElse(1.0);
+        // The same kind: the same mnemonic and reciprocal throughput, as decoded() numbers them.
+        int kind = decoded(row.instruction()).kindId();
+        double share = Math.min(1, reciprocal);
+        int span = Math.max(1, (int) Math.ceil(reciprocal - EPSILON));
+        int cycles = 0;
+        for (int other : path) {
+            if (other != r && decoded(rows.get(other).instruction()).kindId() == kind) {
+                cycles = Math.max(cycles, rows.get(other).start() + span);
+            }
+        }
+        double[] used = new double[cycles];
+        for (int other : path) {
+            Row o = rows.get(other);
+            if (other != r && decoded(o.instruction()).kindId() == kind) {
+                for (int c = o.start(); c < o.start() + span; c++) {
+                    used[c] += share;
+                }
+            }
+        }
+        return used;
     }
 
     /**
@@ -712,25 +794,6 @@ public final class IssueSchedule {
     }
 
     // Whether row r can start at `start` beside the other rows of its kind on the path.
-    private boolean throughputAllows(List<Integer> path, int r, int start) {
-        Row row = rows.get(r);
-        double reciprocal = row.cost().map(InstructionCosts.Cost::reciprocalThroughput).orElse(1.0);
-        // The same kind: the same mnemonic and reciprocal throughput, as decoded() numbers them.
-        int kind = decoded(row.instruction()).kindId();
-        double share = Math.min(1, reciprocal);
-        int span = Math.max(1, (int) Math.ceil(reciprocal - EPSILON));
-        Map<Integer, Double> used = new HashMap<>();
-        for (int other : path) {
-            Row o = rows.get(other);
-            if (other != r && decoded(o.instruction()).kindId() == kind) {
-                for (int c = o.start(); c < o.start() + span; c++) {
-                    used.merge(c, share, Double::sum);
-                }
-            }
-        }
-        return fits(used, start, span, share);
-    }
-
     // The scheduling state at the end of a block, copied by each block it leads to.
     private static final class State {
         // By name id: the cycle each register or location is ready in (0 before it is
@@ -964,17 +1027,9 @@ public final class IssueSchedule {
         return own;
     }
 
-    // Whether any of the blocks has samples: samplesOf(blocks) > 0, a word at a time.
+    // Whether any of the blocks has samples, a word at a time.
     private boolean hasSamples(BitSet blocks) {
         return blocks.intersects(sampledBlocks);
-    }
-
-    private long samplesOf(BitSet blocks) {
-        long total = 0;
-        for (int b = blocks.nextSetBit(0); b >= 0; b = blocks.nextSetBit(b + 1)) {
-            total += blockSamples(b);
-        }
-        return total;
     }
 
     // The blocks of arms without samples whose siblings were taken: a sibling has samples
@@ -1008,7 +1063,12 @@ public final class IssueSchedule {
     }
 
     private void buildArms(BitSet reachable) {
-        List<Arm> found = new ArrayList<>();
+        // Each arm's fields but its depth, in the order found; its blocks as a list.
+        List<int[]> fields = new ArrayList<>();
+        List<List<Integer>> blocksOf = new ArrayList<>();
+        List<Long> samplesOf = new ArrayList<>();
+        // How many arms' own blocks each block is among.
+        int[] covering = new int[controlFlow.blocks().size()];
         for (int fork = reachable.nextSetBit(0); fork >= 0; fork = reachable.nextSetBit(fork + 1)) {
             List<Integer> next = forwardSuccessors(fork);
             if (next.size() < 2 || firstRows[fork] < 0) {
@@ -1016,10 +1076,13 @@ public final class IssueSchedule {
             }
             List<BitSet> own = ownBlocks(fork);
             for (int s = 0; s < next.size(); s++) {
+                BitSet mine = own.get(s);
                 List<Integer> blocks = new ArrayList<>();
                 int firstRow = Integer.MAX_VALUE;
                 int lastRow = -1;
-                for (int b = own.get(s).nextSetBit(0); b >= 0; b = own.get(s).nextSetBit(b + 1)) {
+                long samples = 0;
+                for (int b = mine.nextSetBit(0); b >= 0; b = mine.nextSetBit(b + 1)) {
+                    samples += blockSamples(b);
                     if (firstRows[b] >= 0) {
                         blocks.add(b);
                         firstRow = Math.min(firstRow, firstRows[b]);
@@ -1029,26 +1092,21 @@ public final class IssueSchedule {
                 if (blocks.isEmpty()) {
                     continue;
                 }
-                found.add(new Arm(controlFlow.blocks().get(fork).end() - 1, next.get(s), blocks, firstRow, lastRow,
-                        samplesOf(own.get(s)), greyedBlocks[next.get(s)], 0));
-            }
-        }
-        // Depth: the arms whose own blocks contain this arm's first block.
-        List<BitSet> blocksOf = new ArrayList<>();
-        for (Arm arm : found) {
-            BitSet blocks = new BitSet();
-            arm.blocks().forEach(blocks::set);
-            blocksOf.add(blocks);
-        }
-        for (Arm arm : found) {
-            int depth = 0;
-            for (int o = 0; o < found.size(); o++) {
-                if (found.get(o) != arm && blocksOf.get(o).get(arm.target())) {
-                    depth++;
+                for (int b : blocks) {
+                    covering[b]++;
                 }
+                fields.add(new int[] {controlFlow.blocks().get(fork).end() - 1, next.get(s), firstRow, lastRow});
+                blocksOf.add(blocks);
+                samplesOf.add(samples);
             }
-            arms.add(new Arm(arm.branch(), arm.target(), arm.blocks(), arm.firstRow(), arm.lastRow(), arm.samples(),
-                    arm.greyed(), depth));
+        }
+        // Depth: the other arms whose own blocks contain this arm's first block.
+        for (int a = 0; a < fields.size(); a++) {
+            int[] f = fields.get(a);
+            int target = f[1];
+            int depth = covering[target] - (blocksOf.get(a).contains(target) ? 1 : 0);
+            arms.add(new Arm(f[0], target, blocksOf.get(a), f[2], f[3], samplesOf.get(a), greyedBlocks[target],
+                    depth));
         }
         arms.sort(Comparator.comparingInt(Arm::depth).reversed().thenComparingInt(Arm::firstRow));
     }
@@ -1221,9 +1279,9 @@ public final class IssueSchedule {
         return true;
     }
 
-    private static boolean fits(Map<Integer, Double> used, int start, int span, double share) {
+    private static boolean fits(double[] used, int start, int span, double share) {
         for (int c = start; c < start + span; c++) {
-            if (used.getOrDefault(c, 0.0) + share > 1 + EPSILON) {
+            if ((c < used.length ? used[c] : 0.0) + share > 1 + EPSILON) {
                 return false;
             }
         }
@@ -1306,6 +1364,24 @@ public final class IssueSchedule {
      * registers, 1 for everything scalar, including scalar SSE ({@code addsd xmm0, xmm1}).
      */
     public static int lanes(Instruction instruction, int sveVectorBytes) {
+        return lanes(laneClass(instruction), sveVectorBytes);
+    }
+
+    /** The lanes of an instruction of {@link #laneClass} {@code laneClass}: SVE's at {@code sveVectorBytes}. */
+    static int lanes(int laneClass, int sveVectorBytes) {
+        return laneClass == SVE_LANES ? sveVectorBytes / 8 : laneClass;
+    }
+
+    // The lane class of an instruction naming an SVE vector register, whose lanes are the
+    // vector length's.
+    static final int SVE_LANES = 0;
+
+    /**
+     * {@link #lanes(Instruction, int)} before the SVE vector length is known: the lanes, or
+     * {@link #SVE_LANES} for an instruction naming a {@code z} register. It depends only on
+     * the instruction's text, so it can be remembered by encoding.
+     */
+    static int laneClass(Instruction instruction) {
         String operands = instruction.operands().toLowerCase(Locale.ROOT);
         String mnemonic = instruction.mnemonic().toLowerCase(Locale.ROOT);
         if (operands.contains("zmm")) {
@@ -1322,7 +1398,7 @@ public final class IssueSchedule {
             return scalar && !operands.contains("xmmword") ? 1 : 2;
         }
         if (namesSveRegister(operands)) {
-            return sveVectorBytes / 8;
+            return SVE_LANES;
         }
         if (namesFullVector(operands)) {
             return 2;
