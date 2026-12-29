@@ -27,6 +27,16 @@ final class CachingRegisterModel implements RegisterModel {
     private final Set<String>[] addresses;
     private final List<MemoryAccess>[] memoryAccesses;
     private final Optional<Map.Entry<String, Address>>[] computedAddress;
+    // With an encoding cache below: each instruction's entry, looked up once for every kind of
+    // answer (a lookup there hashes the encoding); NO_ENTRY if it has none.
+    private final EncodingCachingRegisterModel texts;
+    private final EncodingCachingRegisterModel.Entry[] entries;
+    private static final EncodingCachingRegisterModel.Entry NO_ENTRY = new EncodingCachingRegisterModel.Entry(0, 0, 0);
+    // Each instruction's registers by number: the encoding cache's numbers if there is one
+    // (shared by every method it serves), else this method's own.
+    private final RegisterNumbers numbers;
+    private final String stackPointer;
+    private final RegisterNumbers.Numbered[] numbered;
 
     @SuppressWarnings("unchecked")
     private CachingRegisterModel(RegisterModel model, ControlFlowGraph controlFlow) {
@@ -38,6 +48,51 @@ final class CachingRegisterModel implements RegisterModel {
         this.addresses = new Set[size];
         this.memoryAccesses = new List[size];
         this.computedAddress = new Optional[size];
+        this.texts = model instanceof EncodingCachingRegisterModel ? (EncodingCachingRegisterModel) model : null;
+        this.entries = texts == null ? null : new EncodingCachingRegisterModel.Entry[size];
+        this.numbers = texts == null ? new RegisterNumbers() : texts.numbers();
+        this.stackPointer = model.stackPointer().orElse(null);
+        this.numbered = new RegisterNumbers.Numbered[size];
+    }
+
+    /** The register numbers {@link #numbered} uses. */
+    RegisterNumbers numbers() {
+        return numbers;
+    }
+
+    /** Instruction {@code index}'s registers by number. */
+    RegisterNumbers.Numbered numbered(int index) {
+        RegisterNumbers.Numbered known = numbered[index];
+        if (known == null) {
+            Instruction instruction = code.get(index);
+            EncodingCachingRegisterModel.Entry entry = entry(index, instruction);
+            known = numbered[index] = entry == null
+                    ? numbers.numbered(usage(instruction), stackPointer)
+                    : entry.numbered(texts, instruction);
+        }
+        return known;
+    }
+
+    /** {@code registers} as a caching model of {@code controlFlow}'s code: itself if it is one. */
+    static CachingRegisterModel forCode(RegisterModel registers, ControlFlowGraph controlFlow) {
+        if (registers instanceof CachingRegisterModel caching && caching.controlFlow == controlFlow) {
+            return caching;
+        }
+        return new CachingRegisterModel(registers instanceof CachingRegisterModel caching ? caching.model : registers,
+                controlFlow);
+    }
+
+    // Instruction i's entry in the encoding cache, or null if it has none (or there's no such cache).
+    private EncodingCachingRegisterModel.Entry entry(int i, Instruction instruction) {
+        if (entries == null) {
+            return null;
+        }
+        EncodingCachingRegisterModel.Entry entry = entries[i];
+        if (entry == null) {
+            entry = texts.entry(instruction);
+            entries[i] = entry == null ? NO_ENTRY : entry;
+        }
+        return entry == NO_ENTRY ? null : entry;
     }
 
     /** {@code model} with a cache of its own for {@code controlFlow}'s code, or null for null. */
@@ -62,7 +117,8 @@ final class CachingRegisterModel implements RegisterModel {
         }
         RegisterUsage known = usage[i];
         if (known == null) {
-            known = usage[i] = model.usage(instruction);
+            EncodingCachingRegisterModel.Entry entry = entry(i, instruction);
+            known = usage[i] = entry == null ? model.usage(instruction) : entry.usage(texts.model(), instruction);
         }
         return known;
     }
@@ -75,7 +131,8 @@ final class CachingRegisterModel implements RegisterModel {
         }
         Set<String> known = addresses[i];
         if (known == null) {
-            known = addresses[i] = model.addresses(instruction);
+            EncodingCachingRegisterModel.Entry entry = entry(i, instruction);
+            known = addresses[i] = entry == null ? model.addresses(instruction) : entry.addresses(texts.model(), instruction);
         }
         return known;
     }
@@ -88,7 +145,8 @@ final class CachingRegisterModel implements RegisterModel {
         }
         List<MemoryAccess> known = memoryAccesses[i];
         if (known == null) {
-            known = memoryAccesses[i] = model.memoryAccesses(instruction);
+            EncodingCachingRegisterModel.Entry entry = entry(i, instruction);
+            known = memoryAccesses[i] = entry == null ? model.memoryAccesses(instruction) : entry.memoryAccesses(texts.model(), instruction);
         }
         return known;
     }
@@ -101,7 +159,8 @@ final class CachingRegisterModel implements RegisterModel {
         }
         Optional<Map.Entry<String, Address>> known = computedAddress[i];
         if (known == null) {
-            known = computedAddress[i] = model.computedAddress(instruction);
+            EncodingCachingRegisterModel.Entry entry = entry(i, instruction);
+            known = computedAddress[i] = entry == null ? model.computedAddress(instruction) : entry.computedAddress(texts.model(), instruction);
         }
         return known;
     }

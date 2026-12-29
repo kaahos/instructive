@@ -134,50 +134,39 @@ public final class DependencyGraph {
         final RegisterUsage[] usage;
         // Each instruction's registers read, sorted, as the solution indexes them.
         final String[][] reads;
+        // Each instruction's registers by number.
+        final RegisterNumbers.Numbered[] numbered;
         final ReachingDefinitions definitions;
 
         RegisterFlow(ControlFlowGraph controlFlow, RegisterModel registers) {
             this.controlFlow = controlFlow;
-            List<Instruction> instructions = controlFlow.instructions();
-            int size = instructions.size();
+            CachingRegisterModel caching = CachingRegisterModel.forCode(registers, controlFlow);
+            int size = controlFlow.instructions().size();
             usage = new RegisterUsage[size];
             reads = new String[size][];
-            String[][] writes = new String[size][];
+            numbered = new RegisterNumbers.Numbered[size];
+            int[][] readIds = new int[size][];
+            int[][] writtenIds = new int[size][];
             boolean[] known = new boolean[size];
-            String stackPointer = registers.stackPointer().orElse(null);
             for (int i = 0; i < size; i++) {
-                usage[i] = registers.usage(instructions.get(i));
-                reads[i] = sortedDistinct(usage[i].reads(), NO_LOCATIONS);
-                writes[i] = withoutStackPointer(distinct(usage[i].writes(), NO_LOCATIONS), stackPointer);
+                usage[i] = caching.usage(controlFlow.instructions().get(i));
+                RegisterNumbers.Numbered n = caching.numbered(i);
+                numbered[i] = n;
+                reads[i] = n.sortedReadNames();
+                readIds[i] = n.sortedReads();
+                // The stack pointer carries no value from one instruction to another. Compiled Java code
+                // sets it in the prologue and every push around a call has its pop (stp x0, x14,
+                // [sp, #-0x10]! ... ldp x0, x14, [sp], #0x10; push/pop, call/ret on x86), so it is the
+                // same at every instruction of the body: the frame's base, not a value the code
+                // computes. Written by a push, it would make what's loaded from the stack after it depend
+                // on the registers pushed, and close cycles through sp round every loop with a slow-path
+                // call: 78% of the recurrences of a javac recording, none of them real.
+                writtenIds[i] = n.writesWithoutStackPointer();
                 known[i] = usage[i].known();
             }
-            definitions = new ReachingDefinitions(controlFlow, known, reads, writes);
+            RegisterNumbers numbers = caching.numbers();
+            definitions = new ReachingDefinitions(controlFlow, known, readIds, writtenIds, numbers.size(), numbers::find);
         }
-    }
-
-    // The stack pointer carries no value from one instruction to another. Compiled Java code
-    // sets it in the prologue and every push around a call has its pop (stp x0, x14,
-    // [sp, #-0x10]! ... ldp x0, x14, [sp], #0x10; push/pop, call/ret on x86), so it is the
-    // same at every instruction of the body: the frame's base, not a value the code
-    // computes. Written by a push, it would make what's loaded from the stack after it depend
-    // on the registers pushed, and close cycles through sp round every loop with a slow-path
-    // call: 78% of the recurrences of a javac recording, none of them real.
-    private static String[] withoutStackPointer(String[] writes, String stackPointer) {
-        if (stackPointer == null) {
-            return writes;
-        }
-        for (int k = 0; k < writes.length; k++) {
-            if (writes[k].equals(stackPointer)) {
-                if (writes.length == 1) {
-                    return NO_LOCATIONS;
-                }
-                String[] without = new String[writes.length - 1];
-                System.arraycopy(writes, 0, without, 0, k);
-                System.arraycopy(writes, k + 1, without, k, writes.length - k - 1);
-                return without;
-            }
-        }
-        return writes;
     }
 
     // The graph with memory if memory isn't null, else the register graph.
@@ -209,20 +198,21 @@ public final class DependencyGraph {
         // merges, and a lone read's writers are used as they are (all are only read).
         int[][] forwardHere = new int[8][];
         int[][] storedHere = new int[8][];
-        int[] merged = new int[64];
         for (int i = 0; i < size; i++) {
             String[] reads = sortedReads[i];
             if (reads.length > forwardHere.length) {
                 forwardHere = new int[reads.length][];
                 storedHere = new int[reads.length][];
             }
-            Set<String> storedRegisters = usage[i].stored();
+            RegisterNumbers.Numbered numbered = registerFlow.numbered[i];
+            int[] readNumbers = numbered.sortedReads();
+            boolean stores = numbered.stored().length > 0;
             int storedCount = 0;
             List<CarriedDependency> carriedHere = null;
             for (int r = 0; r < reads.length; r++) {
                 int[] forward = definitions.forward(i, r);
                 forwardHere[r] = forward;
-                if (!storedRegisters.isEmpty() && storedRegisters.contains(reads[r])) {
+                if (stores && numbered.stores(readNumbers[r])) {
                     storedHere[storedCount++] = forward;
                 }
                 carriedHere = addCarried(carriedHere, forward, definitions.all(i, r), reads[r]);
@@ -286,7 +276,8 @@ public final class DependencyGraph {
             locationWrites[i] = distinct(List.of(), memory.stores(i, indexed));
             known[i] = usage[i].known();
         }
-        ReachingDefinitions locations = new ReachingDefinitions(controlFlow, known, locationReads, locationWrites, memory);
+        ReachingDefinitions locations = ReachingDefinitions.ofNames(controlFlow, known, locationReads, locationWrites,
+                memory);
         this.memoryDependencies = new int[size][];
         this.indexedDependencies = new int[size][];
         this.carried = new ArrayList<>(size);

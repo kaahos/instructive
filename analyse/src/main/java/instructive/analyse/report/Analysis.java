@@ -1,6 +1,6 @@
 package instructive.analyse.report;
 
-import instructive.analyse.TextCachingRegisterModel;
+import instructive.analyse.EncodingCachingRegisterModel;
 
 import instructive.analyse.AllocationInLoop;
 import instructive.analyse.AllocationInLoopRule;
@@ -134,8 +134,8 @@ public final class Analysis {
     private Analysis(String arch, Microarchitecture microarchitecture, OptionalInt sveVectorBytes) {
         this.sveVectorBytes = sveVectorBytes;
         disassembler = require(Disassembler.forArchitecture(arch), arch);
-        // Remembered per instruction text across the methods analysed: most texts recur.
-        registers = TextCachingRegisterModel.of(require(RegisterModel.forArchitecture(arch), arch));
+        // Remembered per encoding across the methods analysed: most encodings recur.
+        registers = EncodingCachingRegisterModel.of(require(RegisterModel.forArchitecture(arch), arch));
         induction = require(InductionModel.forArchitecture(arch), arch);
         checks = require(CheckModel.forArchitecture(arch), arch);
         branches = require(BranchModel.forArchitecture(arch), arch);

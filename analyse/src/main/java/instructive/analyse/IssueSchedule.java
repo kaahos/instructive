@@ -171,7 +171,7 @@ public final class IssueSchedule {
     public record BackEdge(int fromRow, int toRow) {}
 
     private final ControlFlowGraph controlFlow;
-    private final RegisterModel registers;
+    private final CachingRegisterModel registers;
     private final BranchModel branches;
     private final InstructionCosts costs;
     private final long[] samples;
@@ -202,10 +202,7 @@ public final class IssueSchedule {
     private final Decoded[] decoded;
     // Dense ids of the registers and locations states track, and of throughput kinds:
     // states keep arrays indexed by them. Shared with scratch schedules, like decoded.
-    private final Map<String, Integer> names;
-    // The ids of the names that are frame slots outside loops (MemoryLocations.outsideSlot),
-    // which a change of frame invalidates. Shared with scratch schedules, like names.
-    private final BitSet outsideSlots;
+    private final Names names;
     private final Map<Kind, Integer> kinds;
     // Reused by schedule(): a row's dependencies before they become its lists.
     private int[] dependencyScratch = new int[8];
@@ -226,7 +223,7 @@ public final class IssueSchedule {
         this.indexed = indexed;
         this.sveVectorBytes = sveVectorBytes;
         this.loop = loop;
-        this.registers = registers;
+        this.registers = CachingRegisterModel.forCode(registers, controlFlow);
         this.branches = branches;
         this.costs = costs;
         this.samples = samples;
@@ -238,8 +235,7 @@ public final class IssueSchedule {
             cost[i] = costs.of(code.get(i));
         }
         decoded = new Decoded[code.size()];
-        names = new HashMap<>();
-        outsideSlots = new BitSet();
+        names = new Names(code.size());
         kinds = new HashMap<>();
         int blocks = controlFlow.blocks().size();
         forwardSuccessors = new List[blocks];
@@ -276,7 +272,6 @@ public final class IssueSchedule {
         this.cost = original.cost;
         this.decoded = original.decoded;
         this.names = original.names;
-        this.outsideSlots = original.outsideSlots;
         this.kinds = original.kinds;
         this.forwardSuccessors = original.forwardSuccessors;
         this.forwardReach = original.forwardReach;
@@ -312,29 +307,82 @@ public final class IssueSchedule {
         }
     }
 
-    // The dense id of a register's or location's name.
-    private int nameId(String name) {
-        Integer id = names.get(name);
-        if (id == null) {
-            id = names.size();
-            names.put(name, id);
-            if (MemoryLocations.outsideSlot(name)) {
-                outsideSlots.set(id);
+    // Dense ids of the names a schedule's states track, in the order first met: registers by
+    // their numbers (an array, not a map), memory locations by name, and each instruction's
+    // locations, for loads and for stores, with indexed locations matched or not.
+    private static final class Names {
+        private int[] byNumber = new int[64];
+        private final Map<String, Integer> locations = new HashMap<>();
+        // The ids of the locations that are frame slots outside loops
+        // (MemoryLocations.outsideSlot), which a change of frame invalidates.
+        final BitSet outsideSlots = new BitSet();
+        private int size;
+        private final int[][][] loaded = new int[2][][];
+        private final int[][][] stored = new int[2][][];
+
+        Names(int instructions) {
+            for (int k = 0; k < 2; k++) {
+                loaded[k] = new int[instructions][];
+                stored[k] = new int[instructions][];
             }
         }
-        return id;
+
+        int register(int number) {
+            if (number >= byNumber.length) {
+                byNumber = Arrays.copyOf(byNumber, Math.max(number + 1, byNumber.length * 2));
+            }
+            int id = byNumber[number] - 1;
+            if (id < 0) {
+                id = size++;
+                byNumber[number] = id + 1;
+            }
+            return id;
+        }
+
+        int[] registers(int[] numbers) {
+            if (numbers.length == 0) {
+                return NO_IDS;
+            }
+            int[] ids = new int[numbers.length];
+            for (int k = 0; k < numbers.length; k++) {
+                ids[k] = register(numbers[k]);
+            }
+            return ids;
+        }
+
+        int location(String name) {
+            Integer id = locations.get(name);
+            if (id == null) {
+                id = size++;
+                locations.put(name, id);
+                if (MemoryLocations.outsideSlot(name)) {
+                    outsideSlots.set(id);
+                }
+            }
+            return id;
+        }
+
+        int[] locations(int[][][] cache, int index, boolean indexed, String[] names) {
+            int[][] byIndex = cache[indexed ? 1 : 0];
+            int[] ids = byIndex[index];
+            if (ids == null) {
+                ids = names.length == 0 ? NO_IDS : new int[names.length];
+                for (int k = 0; k < names.length; k++) {
+                    ids[k] = location(names[k]);
+                }
+                byIndex[index] = ids;
+            }
+            return ids;
+        }
     }
 
-    private int[] nameIds(Set<String> names) {
-        if (names.isEmpty()) {
-            return NO_IDS;
-        }
-        int[] ids = new int[names.size()];
-        int r = 0;
-        for (String name : names) {
-            ids[r++] = nameId(name);
-        }
-        return ids;
+    // The ids of the locations instruction `index` loads and stores.
+    private int[] loadedLocations(int index) {
+        return names.locations(names.loaded, index, indexed, memory.loads(index, indexed));
+    }
+
+    private int[] storedLocations(int index) {
+        return names.locations(names.stored, index, indexed, memory.stores(index, indexed));
     }
 
     private Decoded decoded(int index) {
@@ -345,8 +393,9 @@ public final class IssueSchedule {
             int latency = c == null ? 1 : c.latency();
             double reciprocal = c == null ? 1.0 : c.reciprocalThroughput();
             RegisterUsage usage = registers.usage(instruction);
+            RegisterNumbers.Numbered numbered = registers.numbered(index);
             Set<String> reads = usage.reads();
-            int[] readIds = nameIds(reads);
+            int[] readIds = names.registers(numbered.reads());
             int[] loadInputIds = NO_IDS;
             boolean[] readIsLoadInput = reads.size() < NO_LOAD_INPUTS.length ? NO_LOAD_INPUTS[reads.size()]
                     : new boolean[reads.size()];
@@ -360,12 +409,14 @@ public final class IssueSchedule {
                     int[] inputs = new int[addresses.size() + reads.size()];
                     int n = 0;
                     for (String address : addresses) {
-                        n = addOnce(inputs, n, nameId(address));
+                        n = addOnce(inputs, n, names.register(registers.numbers().number(address)));
                     }
+                    int k = 0;
                     for (String read : reads) {
                         if (isPredicate(read)) {
-                            n = addOnce(inputs, n, nameId(read));
+                            n = addOnce(inputs, n, readIds[k]);
                         }
+                        k++;
                     }
                     loadInputIds = Arrays.copyOf(inputs, n);
                     readIsLoadInput = new boolean[reads.size()];
@@ -385,7 +436,7 @@ public final class IssueSchedule {
                 kinds.put(kind, kindId);
             }
             d = new Decoded(usage, split, lanes(instruction, sveVectorBytes), kindId, readIds,
-                    readIsLoadInput, loadInputIds, nameIds(usage.writes()));
+                    readIsLoadInput, loadInputIds, names.registers(numbered.writes()));
             decoded[index] = d;
         }
         return d;
@@ -1027,15 +1078,14 @@ public final class IssueSchedule {
         if (usage.known()) {
             boolean split = decoded.split();
             // A load of a location stored earlier waits for the store: forwarded from it.
-            String[] loaded = memory.loads(index, indexed);
+            int[] loaded = loadedLocations(index);
             if (split) {
                 // The load waits for its address; the operation for the load and the rest.
                 loadStart = start;
                 for (int read : decoded.loadInputIds()) {
                     loadStart = Math.max(loadStart, state.ready(read));
                 }
-                for (String location : loaded) {
-                    int name = nameId(location);
+                for (int name : loaded) {
                     loadStart = Math.max(loadStart, state.ready(name));
                     int writer = state.writer(name);
                     if (writer >= 0) {
@@ -1045,8 +1095,7 @@ public final class IssueSchedule {
                 loadCycles = Math.min(costs.loadLatency(), latency - 1);
                 start = loadStart + loadCycles;
             } else {
-                for (String location : loaded) {
-                    int name = nameId(location);
+                for (int name : loaded) {
                     start = Math.max(start, state.ready(name));
                     int writer = state.writer(name);
                     if (writer >= 0) {
@@ -1094,7 +1143,7 @@ public final class IssueSchedule {
         // A change of frame invalidates the slots named outside loops, before this
         // instruction's own stores are recorded.
         if (memory.changesFrame(index) || !usage.known()) {
-            state.forget(outsideSlots);
+            state.forget(names.outsideSlots);
         }
         rows.add(new Row(index, block, start, latency, cycles, loadStart, loadCycles, decoded.lanes(),
                 samples[index], c, greyed, exits, state.lastRow, boxed(dependencyScratch, dependencyCount),
@@ -1105,12 +1154,12 @@ public final class IssueSchedule {
                 state.write(write, start + cycles, state.lastRow);
             }
         } else {
-            for (String write : usage.writes()) {
-                state.write(nameId(write), start + cycles, state.lastRow);
+            for (int write : names.registers(registers.numbered(index).writes())) {
+                state.write(write, start + cycles, state.lastRow);
             }
         }
-        for (String location : memory.stores(index, indexed)) {
-            state.write(nameId(location), start + cycles, state.lastRow);
+        for (int location : storedLocations(index)) {
+            state.write(location, start + cycles, state.lastRow);
         }
         if (branches.setsFlags(instruction)) {
             state.flagWriter = state.lastRow;

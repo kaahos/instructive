@@ -4,6 +4,7 @@ import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToIntFunction;
 
 /**
  * Reaching definitions of a set of names, registers or memory locations, at every
@@ -25,28 +26,20 @@ final class ReachingDefinitions {
 
     private final int[][][] all;
     private final int[][][] forward;
-    // Each name written by a known instruction, numbered; each instruction's written names.
-    private final Map<String, Integer> ids;
+    // Each name's number (-1 for a name with none); each instruction's written names.
+    private final ToIntFunction<String> ids;
     private final int[][] writtenIds;
 
     /**
      * Solves for {@code reads[i]} at each instruction {@code i}, given what each writes
      * ({@code writes[i]}, distinct) and whether its usage is {@code known}.
      */
-    ReachingDefinitions(ControlFlowGraph controlFlow, boolean[] known, String[][] reads, String[][] writes) {
-        this(controlFlow, known, reads, writes, null);
-    }
-
-    ReachingDefinitions(ControlFlowGraph controlFlow, boolean[] known, String[][] reads, String[][] writes,
-            MemoryLocations memory) {
+    static ReachingDefinitions ofNames(ControlFlowGraph controlFlow, boolean[] known, String[][] reads,
+            String[][] writes, MemoryLocations memory) {
         int size = reads.length;
-        // Names, and how many definitions each has.
+        // Each name written by a known instruction, numbered as met.
         Map<String, Integer> ids = new HashMap<>();
-        this.ids = ids;
-        int[] counts = new int[16];
-        // Each instruction's written names, numbered as they're met.
         int[][] writtenIds = new int[size][];
-        this.writtenIds = writtenIds;
         for (int i = 0; i < size; i++) {
             if (!known[i] || writes[i].length == 0) {
                 writtenIds[i] = NONE;
@@ -58,16 +51,75 @@ final class ReachingDefinitions {
                 if (id == null) {
                     id = ids.size();
                     ids.put(writes[i][k], id);
-                    if (id == counts.length) {
-                        counts = java.util.Arrays.copyOf(counts, id * 2);
-                    }
                 }
-                counts[id]++;
                 written[k] = id;
             }
             writtenIds[i] = written;
         }
-        int names = ids.size();
+        int[][] readIds = new int[size][];
+        for (int i = 0; i < size; i++) {
+            if (reads[i].length == 0) {
+                readIds[i] = NONE;
+                continue;
+            }
+            readIds[i] = new int[reads[i].length];
+            for (int r = 0; r < reads[i].length; r++) {
+                Integer id = ids.get(reads[i][r]);
+                readIds[i][r] = id == null ? -1 : id;
+            }
+        }
+        // Moving the stack pointer kills the frame's definitions but leaves, for
+        // instance, a field stored before a call visible to a load after it: the frame's
+        // names.
+        int[] frameIds = NONE;
+        if (memory != null) {
+            int[] found = new int[ids.size()];
+            int n = 0;
+            for (Map.Entry<String, Integer> entry : ids.entrySet()) {
+                if (MemoryLocations.outsideSlot(entry.getKey())) {
+                    found[n++] = entry.getValue();
+                }
+            }
+            frameIds = n == 0 ? NONE : java.util.Arrays.copyOf(found, n);
+        }
+        return new ReachingDefinitions(controlFlow, known, readIds, writtenIds, ids.size(), name -> {
+            Integer id = ids.get(name);
+            return id == null ? -1 : id;
+        }, memory, frameIds);
+    }
+
+    /**
+     * Solves for names numbered from 0 to {@code names - 1}: {@code readIds[i]} at each
+     * instruction {@code i} (-1 for a name nothing writes), given the names each writes
+     * ({@code writtenIds[i]}, distinct; ignored where its usage isn't {@code known}), with
+     * {@code ids} giving a name's number. The arrays are kept: callers mustn't change them.
+     */
+    ReachingDefinitions(ControlFlowGraph controlFlow, boolean[] known, int[][] readIds, int[][] writtenIds, int names,
+            ToIntFunction<String> ids) {
+        this(controlFlow, known, readIds, writtenIds, names, ids, null, NONE);
+    }
+
+    /**
+     * As {@link #ReachingDefinitions(ControlFlowGraph, boolean[], int[][], int[][], int, ToIntFunction)},
+     * where an instruction that changes the frame ({@code memory}, if not null) kills the
+     * definitions of the frame's names ({@code frameIds}).
+     */
+    private ReachingDefinitions(ControlFlowGraph controlFlow, boolean[] known, int[][] readIds, int[][] writtenIds,
+            int names, ToIntFunction<String> ids, MemoryLocations memory, int[] frameIds) {
+        int size = readIds.length;
+        this.ids = ids;
+        // How many definitions each name has.
+        int[] counts = new int[names];
+        for (int i = 0; i < size; i++) {
+            if (!known[i]) {
+                writtenIds[i] = NONE;
+                continue;
+            }
+            for (int id : writtenIds[i]) {
+                counts[id]++;
+            }
+        }
+        this.writtenIds = writtenIds;
         int[] start = new int[names + 1];
         for (int n = 0; n < names; n++) {
             start[n + 1] = start[n] + counts[n];
@@ -88,20 +140,6 @@ final class ReachingDefinitions {
                 instruction[definition] = i;
                 definitions[i][k] = definition;
             }
-        }
-        // Moving the stack pointer kills the frame's definitions but leaves, for
-        // instance, a field stored before a call visible to a load after it: the frame's
-        // names.
-        int[] frameIds = NONE;
-        if (memory != null) {
-            int[] found = new int[names];
-            int n = 0;
-            for (Map.Entry<String, Integer> entry : ids.entrySet()) {
-                if (MemoryLocations.outsideSlot(entry.getKey())) {
-                    found[n++] = entry.getValue();
-                }
-            }
-            frameIds = n == 0 ? NONE : java.util.Arrays.copyOf(found, n);
         }
         // Each block's effect: the definitions it generates, and the names whose definitions
         // it kills (all of them after an instruction of unknown usage). Kept as lists, not as
@@ -170,19 +208,6 @@ final class ReachingDefinitions {
             }
             effects[block.index()] = new Effect(generated, kills, killsAll);
         }
-        // Each read's name.
-        int[][] readIds = new int[size][];
-        for (int i = 0; i < size; i++) {
-            if (reads[i].length == 0) {
-                readIds[i] = NONE;
-                continue;
-            }
-            readIds[i] = new int[reads[i].length];
-            for (int r = 0; r < reads[i].length; r++) {
-                Integer id = ids.get(reads[i][r]);
-                readIds[i][r] = id == null ? -1 : id;
-            }
-        }
         // Results are only read, so equal ones are shared: one array per lone writer, and a
         // forward result equal to the full one is that array.
         int[][] single = new int[size][];
@@ -202,8 +227,7 @@ final class ReachingDefinitions {
 
     /** The number of a name some known instruction writes, or -1 if none does. */
     int nameId(String name) {
-        Integer id = ids.get(name);
-        return id == null ? -1 : id;
+        return ids.applyAsInt(name);
     }
 
     /** Whether instruction {@code i}'s known usage writes name {@code id}. */
@@ -337,7 +361,8 @@ final class ReachingDefinitions {
                 int[][] here = readIds[i].length == 0 ? NO_READS : new int[readIds[i].length][];
                 for (int r = 0; r < here.length; r++) {
                     int id = readIds[i][r];
-                    if (id < 0) {
+                    if (id < 0 || start[id] == start[id + 1]) {
+                        // Nothing writes it (numbers are shared beyond this code).
                         here[r] = NONE;
                     } else if (lastStamp[id] == stamp) {
                         here[r] = single(single, instruction[lastDefinition[id]]);
