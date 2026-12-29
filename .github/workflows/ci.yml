@@ -69,7 +69,10 @@ jobs:
 
   # The agent on each libc, JDK and architecture, natively on runners of that
   # architecture, in containers built from docker/linux-build.Dockerfile by the same
-  # script used locally.
+  # script used locally. The ubuntu JDK 25 jobs also build the command-line tool's native
+  # image for their architecture, in the Dockerfile's native-image stage (GraalVM; on
+  # x86-64 linked statically against musl, so it runs on any distribution), and run
+  # MainTest against it.
   agent-test:
     name: agent-test (${{ matrix.distro }}, JDK ${{ matrix.jdk }}, ${{ matrix.arch }})
     needs: disassemble-and-analyse
@@ -85,6 +88,7 @@ jobs:
       JDK: ${{ matrix.jdk }}
       OUT: ${{ github.workspace }}/out/native
       REPORTS: ${{ github.workspace }}/out/reports
+      NATIVE_IMAGE: ${{ matrix.distro == 'ubuntu' && matrix.jdk == 25 && format('{0}/out/native-image', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v7
       # The container's Gradle home, so the jobs don't each download the dependencies
@@ -99,7 +103,7 @@ jobs:
       - name: Test
         env:
           GRADLE_CACHE: ${{ runner.temp }}/gradle
-        run: scripts/test-linux.sh ${{ matrix.arch }} :agent-test:test
+        run: scripts/test-linux.sh ${{ matrix.arch }} :agent-test:test ${NATIVE_IMAGE:+:analyse:nativeImageTest}
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
@@ -124,11 +128,21 @@ jobs:
           name: native-${{ matrix.distro }}-${{ matrix.arch }}-jdk${{ matrix.jdk }}
           path: out/native
           if-no-files-found: error
+      # linux-<arch>/instructive-analyse, for the package job's tarball of this platform.
+      - name: Upload native image
+        if: env.NATIVE_IMAGE != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: cli-native-image-linux-${{ matrix.arch }}
+          path: out/native-image
+          if-no-files-found: error
 
   # The agent on macOS, natively on Apple Silicon and Intel runners, with JDK 25 only:
   # JDKs before 25 don't export the VMStructs symbols on macOS, so every sample there is
   # UNKNOWN and the agent's tests can't pass. The library is still built for macOS 11
-  # (see agent/build.gradle.kts), so it loads on any JDK; it just sees less.
+  # (see agent/build.gradle.kts), so it loads on any JDK; it just sees less. Each also
+  # builds the command-line tool's native image (for macOS 11, by the GraalVM
+  # docker/fetch-graalvm.sh pins) and runs MainTest against it.
   agent-test-macos:
     name: agent-test (macOS, JDK 25, ${{ matrix.arch }})
     needs: disassemble-and-analyse
@@ -139,8 +153,10 @@ jobs:
         include:
           - arch: arm64
             runner: macos-15
+            platform: macos-aarch64
           - arch: amd64
             runner: macos-15-intel
+            platform: macos-x86_64
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -148,8 +164,10 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v6
+      - name: Install GraalVM
+        run: echo "GRAALVM_HOME=$(docker/fetch-graalvm.sh "$RUNNER_TEMP/graalvm")" >> "$GITHUB_ENV"
       - name: Test
-        run: ./gradlew :agent-test:test :agent:nativeLibs
+        run: ./gradlew :agent-test:test :agent:nativeLibs :analyse:nativeImageTest
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
@@ -170,6 +188,15 @@ jobs:
         with:
           name: native-macos-${{ matrix.arch }}-jdk25
           path: agent/build/native-libs
+          if-no-files-found: error
+      - name: Collect native image
+        run: |
+          mkdir -p "out/native-image/${{ matrix.platform }}"
+          cp cli/build/native/instructive-analyse "out/native-image/${{ matrix.platform }}/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-native-image-${{ matrix.platform }}
+          path: out/native-image
           if-no-files-found: error
 
   # The agent jar, built with JDK 17 around the libraries the test matrix built and
@@ -206,13 +233,28 @@ jobs:
             mkdir -p "native/META-INF/native-libs/$platform"
             cp "$chosen" "native/META-INF/native-libs/$platform/"
           done
+      # The command-line tool's native images, one per platform, as
+      # native-images/<platform>/instructive-analyse.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cli-native-image-*
+          path: native-images
+          merge-multiple: true
+      - name: Check the native images
+        run: |
+          for platform in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64; do
+            if [ ! -f "native-images/$platform/instructive-analyse" ]; then echo "::error::no native image for $platform"; exit 1; fi
+          done
+          file native-images/*/instructive-analyse
       # Stages, verifies (the agent jar must hold exactly the four Linux and two macOS libraries) and
       # bundles the release; also builds agent/build/libs/agent-*.jar.
       # Also packs the command-line tool (script and all four jars, the agent's with the
-      # same libraries) as cli/build/distributions/instructive-<version>.tar.gz: a
-      # tarball keeps bin/instructive executable, which an artifact's zip wouldn't.
+      # same libraries) as cli/build/distributions/instructive-<version>.tar.gz, which runs
+      # the analysis on a JVM, and once per platform with its native image as
+      # instructive-<version>-<platform>.tar.gz: a tarball keeps bin/instructive
+      # executable, which an artifact's zip wouldn't.
       - name: Release dry run
-        run: ./gradlew releaseDryRun :cli:distTar -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native" ${VERSION:+"-Pinstructive.version=$VERSION"}
+        run: ./gradlew releaseDryRun :cli:distTar :cli:platformDistTars -Pinstructive.buildNative=false "-Pinstructive.nativeLibs=$PWD/native" "-Pinstructive.nativeImages=$PWD/native-images" ${VERSION:+"-Pinstructive.version=$VERSION"}
       - uses: actions/upload-artifact@v7
         with:
           name: agent-jar
@@ -236,9 +278,10 @@ jobs:
   # SIGNING_KEY (ASCII-armoured private key) and SIGNING_PASSWORD. The deployment is
   # left validated, to be published from the Portal. The checks of release-preflight are
   # repeated just before the commit is tagged v<version> (kept if it's already there, as
-  # on a re-run) and the release is uploaded. The command-line tool's tarball, as the
-  # package job built it, goes to a draft GitHub release of that tag, for ad hoc analysis
-  # without Maven: unpack it and run bin/instructive.
+  # on a re-run) and the release is uploaded. The command-line tool's tarballs, as the
+  # package job built them (one per platform with its native image, and one for any
+  # platform with a JVM), go to a draft GitHub release of that tag, for ad hoc analysis
+  # without Maven: unpack one and run bin/instructive.
   release:
     name: release to Maven Central
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -298,12 +341,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tarball="cli-dist/instructive-$VERSION.tar.gz"
-          if [ ! -f "$tarball" ]; then echo "::error::no $tarball from the package job"; ls cli-dist; exit 1; fi
-          (cd cli-dist && sha256sum "instructive-$VERSION.tar.gz" > "instructive-$VERSION.tar.gz.sha256")
-          gh release create "v$VERSION" "$tarball" "$tarball.sha256" \
+          cd cli-dist
+          tarballs=("instructive-$VERSION.tar.gz")
+          for platform in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64; do
+            tarballs+=("instructive-$VERSION-$platform.tar.gz")
+          done
+          for tarball in "${tarballs[@]}"; do
+            if [ ! -f "$tarball" ]; then echo "::error::no $tarball from the package job"; ls; exit 1; fi
+            sha256sum "$tarball" > "$tarball.sha256"
+          done
+          gh release create "v$VERSION" "${tarballs[@]}" "${tarballs[@]/%/.sha256}" \
             --draft --target "$GITHUB_SHA" --title "instructive $VERSION" \
-            --notes "The command-line tool: \`bin/instructive\` (Python 3.7+) and its jars (the agent with Linux x86-64/AArch64, glibc/musl, and macOS x86-64/AArch64 libraries; analyse, disassemble, recording). Unpack with \`tar -xzf instructive-$VERSION.tar.gz\` and run \`instructive-$VERSION/bin/instructive --help\`; analysis needs Java 17+. The jars are on Maven Central as \`io.github.richardstartin:instructive-<module>:$VERSION\`."
+            --notes "The command-line tool: \`bin/instructive\` (Python 3.7+) and its jars (the agent with Linux x86-64/AArch64, glibc/musl, and macOS x86-64/AArch64 libraries; analyse, disassemble, recording). \`instructive-$VERSION-<platform>.tar.gz\` also holds the analysis as a native executable for that platform (Linux x86-64: static, any distribution; Linux AArch64: glibc 2.35+, elsewhere the JVM is used; macOS 11+), so analysis needs no JVM; \`instructive-$VERSION.tar.gz\` runs it on Java 17+ anywhere. Unpack with \`tar -xzf\` and run \`instructive-$VERSION/bin/instructive --help\`. The jars are on Maven Central as \`io.github.richardstartin:instructive-<module>:$VERSION\`."
       - uses: actions/upload-artifact@v7
         if: always()
         with:

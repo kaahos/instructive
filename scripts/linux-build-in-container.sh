@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs inside the container started by test-linux.sh: copies the read-only checkout at
 # /src to /work without build outputs, runs Gradle there, summarises the tests and copies
-# out what other steps need: native libraries to /out and test reports to /reports, if
-# those are mounted. Reports are copied even when the build fails.
+# out what other steps need: native libraries to /out, the command-line tool's native
+# image to /native-image/linux-<arch>/ and test reports to /reports, if those are mounted. Reports are copied even when the build fails.
 set -euo pipefail
 rsync -a --exclude build --exclude .gradle --exclude .idea /src/ /work/
 cd /work
@@ -36,4 +36,10 @@ grep -B1 '<skipped' <<< "$results" | grep -o 'testcase name="[^"]*" classname="[
 if [[ -d /out && -d agent/build/native-libs/META-INF ]]; then
     cp -R agent/build/native-libs/META-INF /out/
     find /out -name '*.so' | sed 's/^/  native library: /'
+fi
+if [[ -d /native-image && -f cli/build/native/instructive-analyse ]]; then
+    platform="linux-$(uname -m)"
+    mkdir -p "/native-image/$platform"
+    cp cli/build/native/instructive-analyse "/native-image/$platform/"
+    echo "  native image: /native-image/$platform/instructive-analyse"
 fi
