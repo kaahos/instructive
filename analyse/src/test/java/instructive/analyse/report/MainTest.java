@@ -115,7 +115,9 @@ class MainTest {
         Path file = directory.resolve(arch + "-memory.rec");
         RecordingWriter.write(new Recording(environment, List.of(new Window(1_000_000_000L, 2_000_000_000L,
                 histogram.count() + field.count(), 0, 0, 0, 0, List.of(histogram, field)))), file);
-        String output = run(0, "hotspots", file.toString());
+        // With every finding: on x86-64 the field's samples skid past its chain (29 of 32 on
+        // the loop's branch), so the finding covers under 1% of them.
+        String output = run(0, "hotspots", file.toString(), "--all-findings");
         boolean aarch64 = arch.equals("aarch64");
         // The histogram's recurrence holds if its indexes repeat; so does its lower IPC.
         assertTrue(output.contains("carried through memory at " + (aarch64 ? "[x2 + 4*? + 0x10]" : "[rdx + 4*? + 0x10]")
@@ -542,7 +544,15 @@ class MainTest {
     }
 
     // Runs the command, expecting `status`; returns what it printed.
+    // With -Dinstructive.analyse.native=<binary> (`:analyse:nativeImageTest`) every command runs in
+    // the native image the command-line tool uses, so its output is checked against the same
+    // expectations as Main's in this JVM.
+    private static final String NATIVE = System.getProperty("instructive.analyse.native");
+
     private static String run(int status, String... args) {
+        if (NATIVE != null) {
+            return runNative(status, args);
+        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         int actual = Main.run(args, new PrintStream(out, true, StandardCharsets.UTF_8),
@@ -550,6 +560,30 @@ class MainTest {
         String output = out.toString(StandardCharsets.UTF_8) + err.toString(StandardCharsets.UTF_8);
         assertEquals(status, actual, output);
         return output;
+    }
+
+    private static String runNative(int status, String... args) {
+        List<String> command = new ArrayList<>(List.of(NATIVE));
+        command.addAll(List.of(args));
+        try {
+            Path err = Files.createTempFile("instructive-native", ".err");
+            try {
+                Process process = new ProcessBuilder(command).redirectError(err.toFile()).start();
+                process.getOutputStream().close();
+                String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                int actual = process.waitFor();
+                String output = out + Files.readString(err, StandardCharsets.UTF_8);
+                assertEquals(status, actual, output);
+                return output;
+            } finally {
+                Files.deleteIfExists(err);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     // Two windows: the chase's samples split between them, the others in one each.

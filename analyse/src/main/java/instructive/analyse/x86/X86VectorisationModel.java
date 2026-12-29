@@ -3,7 +3,9 @@ package instructive.analyse.x86;
 import instructive.analyse.VectorisationModel;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand.Pointer;
 import instructive.disassemble.x86.X86RegisterModel;
+import instructive.disassemble.x86.X86Registers;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -58,29 +60,29 @@ public final class X86VectorisationModel implements VectorisationModel {
     private static final Set<String> ZEROING = Set.of(
             "pxor", "xorps", "xorpd", "vpxor", "vpxord", "vpxorq", "vxorps", "vxorpd");
 
-    private static final Pattern WORD = Pattern.compile("\\b[a-z][a-z0-9]*\\b");
-    private static final Pattern MEMORY = Pattern.compile("(?:(byte|word|dword|qword|xmmword|ymmword|zmmword) ptr )?\\[([^\\]]*)\\]");
-    private static final Pattern DISPLACEMENT = Pattern.compile("(0x[0-9a-f]+|\\d+)");
-    private static final Pattern WIDE = Pattern.compile("\\b[yz]mm\\d+\\b|\\b(?:xmm|ymm|zmm)word ptr\\b");
-    private static final Pattern XMM = Pattern.compile("\\bxmm\\d+\\b");
+    // One matcher per pattern, reset for each instruction rather than built for it: a
+    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
+    // each Analysis has its own.
+    private final Matcher floatingPointMatcher = FLOATING_POINT.matcher("");
+    private final Matcher writeOnlyMatcher = WRITE_ONLY.matcher("");
 
     @Override
     public Optional<Operation> describe(Instruction instruction) {
-        if (!instruction.isDecoded() || instruction.mnemonic().contains(" ") || instruction.operands().contains("{")
-                || WIDE.matcher(instruction.operands()).find()) {
+        if (!instruction.isDecoded() || !instruction.hasOperandList() || instruction.mnemonic().contains(" ")
+                || X86Operands.hasBrace(instruction) || X86Operands.isWide(instruction)) {
             return Optional.empty();
         }
         String mnemonic = instruction.mnemonic();
-        List<String> operands = X86RegisterModel.split(instruction.operands());
+        List<instructive.disassemble.Operand> operands = instruction.operandList();
         if (operands.isEmpty()) {
             return Optional.empty();
         }
-        String first = operands.get(0);
+        instructive.disassemble.Operand first = operands.get(0);
         if (operands.size() == 2) {
-            String second = operands.get(1);
+            instructive.disassemble.Operand second = operands.get(1);
             if (X86RegisterModel.isMemory(first) && STORE_MOVES.contains(mnemonic)) {
                 Optional<Operand> to = memory(first, mnemonic);
-                String register = X86RegisterModel.canonical(second);
+                String register = X86Registers.canonical(second);
                 if (to.isPresent() && to.get() instanceof StackSlot slot && register != null) {
                     return Optional.of(new Spill(register, slot));
                 }
@@ -98,8 +100,8 @@ public final class X86VectorisationModel implements VectorisationModel {
                 // A constant, loaded each iteration.
                 return from.map(constant -> new Compute(((Constant) constant).shape(), List.of()));
             }
-            String target = X86RegisterModel.canonical(first);
-            String source = X86RegisterModel.canonical(second);
+            String target = X86Registers.canonical(first);
+            String source = X86Registers.canonical(second);
             if (REGISTER_MOVES.contains(mnemonic) && target != null && source != null) {
                 return Optional.of(new Move(source));
             }
@@ -107,14 +109,14 @@ public final class X86VectorisationModel implements VectorisationModel {
         if (X86RegisterModel.isMemory(first)) {
             return update(mnemonic, operands);
         }
-        if (X86RegisterModel.canonical(first) == null) {
+        if (X86Registers.canonical(first) == null) {
             return Optional.empty();
         }
         boolean integer = INTEGER.contains(mnemonic);
-        if (!integer && !FLOATING_POINT.matcher(mnemonic).matches()) {
+        if (!integer && !floatingPointMatcher.reset(mnemonic).matches()) {
             return Optional.empty();
         }
-        String width = width(first);
+        String width = width((instructive.disassemble.Operand.Register) first);
         if (mnemonic.equals("imul") && width.equals("q")) {
             return Optional.empty();
         }
@@ -123,28 +125,34 @@ public final class X86VectorisationModel implements VectorisationModel {
         StringBuilder shape = new StringBuilder(mnemonic).append(' ').append(width);
         // Fused multiply-adds accumulate into the destination.
         boolean readsDestination = mnemonic.startsWith("vf")
-                || (!WRITE_ONLY.matcher(mnemonic).matches() && !(mnemonic.equals("imul") && operands.size() == 3));
+                || (!writeOnlyMatcher.reset(mnemonic).matches() && !(mnemonic.equals("imul") && operands.size() == 3));
         if (readsDestination) {
-            sources.add(new Register(X86RegisterModel.canonical(first)));
+            sources.add(new Register(X86Registers.canonical(first)));
             shape.append(" _");
         }
         for (int i = 1; i < operands.size(); i++) {
-            String operand = operands.get(i);
+            instructive.disassemble.Operand operand = operands.get(i);
             shape.append(", ");
             if (mnemonic.equals("lea")) {
                 // An address computed, not loaded: its registers are the sources.
-                Matcher words = WORD.matcher(operand);
-                StringBuilder address = new StringBuilder();
-                while (words.find()) {
-                    String register = X86RegisterModel.canonical(words.group());
-                    if (register == null) {
+                if (!(operand instanceof Pointer address) || address.segment() != null
+                        || address.base() != null && address.base().canonical() == null
+                        || address.index() != null && address.index().canonical() == null) {
+                    if (operand instanceof Pointer) {
                         return Optional.empty();
                     }
-                    sources.add(new Register(register));
-                    words.appendReplacement(address, "_");
+                    operand.appendTo(shape);
+                    continue;
                 }
-                words.appendTail(address);
-                shape.append(address);
+                if (address.base() != null) {
+                    sources.add(new Register(address.base().canonical()));
+                }
+                if (address.index() != null) {
+                    sources.add(new Register(address.index().canonical()));
+                }
+                shape.append(Pointer.sizeName(address.size()));
+                address.appendAddress(shape, true);
+                shape.append(address.broadcast());
             } else if (X86RegisterModel.isMemory(operand)) {
                 Optional<Operand> memory = memory(operand, "");
                 if (memory.isEmpty()) {
@@ -152,18 +160,18 @@ public final class X86VectorisationModel implements VectorisationModel {
                 }
                 sources.add(memory.get());
                 shape.append('_');
-            } else if (X86RegisterModel.canonical(operand) != null) {
-                sources.add(new Register(X86RegisterModel.canonical(operand)));
+            } else if (X86Registers.canonical(operand) != null) {
+                sources.add(new Register(X86Registers.canonical(operand)));
                 shape.append('_');
             } else {
-                shape.append(operand);
+                operand.appendTo(shape);
             }
         }
         return Optional.of(new Compute(shape.toString(), sources));
     }
 
     // An integer operation on an element in memory: "add dword ptr [rcx + 4*rdi + 0x10], edx".
-    private static Optional<Operation> update(String mnemonic, List<String> operands) {
+    private Optional<Operation> update(String mnemonic, List<instructive.disassemble.Operand> operands) {
         if (!UPDATES.contains(mnemonic)) {
             return Optional.empty();
         }
@@ -174,14 +182,14 @@ public final class X86VectorisationModel implements VectorisationModel {
         List<Operand> sources = new ArrayList<>(List.of(memory));
         StringBuilder shape = new StringBuilder(mnemonic).append(' ').append(memory.shape()).append(" _");
         for (int i = 1; i < operands.size(); i++) {
-            String operand = operands.get(i);
-            String register = X86RegisterModel.canonical(operand);
+            instructive.disassemble.Operand operand = operands.get(i);
+            String register = X86Registers.canonical(operand);
             shape.append(", ");
             if (register != null) {
                 sources.add(new Register(register));
                 shape.append('_');
             } else {
-                shape.append(operand);
+                operand.appendTo(shape);
             }
         }
         return Optional.of(new Update(memory, new Compute(shape.toString(), sources)));
@@ -190,94 +198,94 @@ public final class X86VectorisationModel implements VectorisationModel {
     @Override
     public Optional<String> reduction(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        List<String> operands = X86RegisterModel.split(instruction.operands());
-        if (!REDUCTIONS.contains(mnemonic) || operands.size() != 2 || !instruction.isDecoded()) {
+        if (!REDUCTIONS.contains(mnemonic) || !instruction.isDecoded() || !instruction.hasOperandList()
+                || instruction.operandCount() != 2) {
             return Optional.empty();
         }
-        String first = operands.get(0);
-        String second = operands.get(1);
-        String register = X86RegisterModel.canonical(first);
-        if (register == null || first.startsWith("xmm") || first.equals(second)) {
+        instructive.disassemble.Operand first = instruction.operand(0);
+        instructive.disassemble.Operand second = instruction.operand(1);
+        String register = X86Registers.canonical(first);
+        if (register == null || isXmm(first) || first.equals(second)) {
             return Optional.empty();
         }
-        String width = width(first);
+        String width = width((instructive.disassemble.Operand.Register) first);
         if (mnemonic.equals("imul") && width.equals("q")) {
             return Optional.empty();
         }
         boolean source = X86RegisterModel.isMemory(second)
                 ? memory(second, "").filter(operand -> !(operand instanceof Constant)).isPresent()
-                : X86RegisterModel.canonical(second) != null && !second.startsWith("xmm") && width(second).equals(width);
+                : X86Registers.canonical(second) != null && !isXmm(second)
+                        && width((instructive.disassemble.Operand.Register) second).equals(width);
         return source ? Optional.of(mnemonic + " " + width) : Optional.empty();
     }
 
     @Override
     public boolean isVector(Instruction instruction) {
-        String operands = instruction.operands();
-        if (WIDE.matcher(operands).find()) {
+        if (!instruction.hasOperandList()) {
+            return false;
+        }
+        if (X86Operands.isWide(instruction)) {
             return true;
         }
-        if (instruction.kind() != InstructionKind.SIMD || !XMM.matcher(operands).find()) {
+        if (instruction.kind() != InstructionKind.SIMD || !X86Operands.namesXmm(instruction)) {
             return false;
         }
         String mnemonic = instruction.mnemonic();
-        List<String> split = X86RegisterModel.split(operands);
-        boolean registersOnly = split.stream().noneMatch(X86RegisterModel::isMemory);
+        boolean registersOnly = !X86Operands.hasMemory(instruction);
         if (REGISTER_MOVES.contains(mnemonic) && registersOnly) {
             return false;
         }
-        return !(ZEROING.contains(mnemonic) && split.stream().distinct().count() == 1);
+        if (!ZEROING.contains(mnemonic)) {
+            return true;
+        }
+        // A zeroing idiom names one register throughout.
+        for (int i = 1, count = instruction.operandCount(); i < count; i++) {
+            if (!instruction.operand(i).equals(instruction.operand(0))) {
+                return true;
+            }
+        }
+        return instruction.operandCount() == 0;
     }
 
     // One element in memory, or a constant if it's addressed relative to the instruction
-    // pointer; empty if it's addressed another way (a segment) or isn't one element.
-    private static Optional<Operand> memory(String operand, String mnemonic) {
-        Matcher matcher = MEMORY.matcher(operand);
-        if (!matcher.matches() || operand.contains(":")) {
+    // pointer; empty if it's addressed another way (a segment, masked, broadcast) or isn't
+    // one element.
+    private static Optional<Operand> memory(instructive.disassemble.Operand operand, String mnemonic) {
+        Pointer pointer = X86Operands.plainPointer(operand);
+        if (pointer == null) {
             return Optional.empty();
         }
-        String sizeName = matcher.group(1);
-        int size = sizeName == null ? 0 : switch (sizeName) {
-            case "byte" -> 1;
-            case "word" -> 2;
-            case "dword" -> 4;
-            case "qword" -> 8;
-            default -> 0;
-        };
-        if (size == 0) {
+        int size = pointer.size();
+        if (size != 1 && size != 2 && size != 4 && size != 8) {
             return Optional.empty();
         }
+        String sizeName = SIZE_NAMES[size];
         String shape = mnemonic.isEmpty() ? sizeName : mnemonic + " " + sizeName;
-        String address = matcher.group(2);
-        if (address.startsWith("rip")) {
-            return Optional.of(new Constant("constant " + shape + " [" + address + "]"));
+        if (pointer.base() == X86Registers.RIP) {
+            return Optional.of(new Constant("constant " + shape + " " + pointer.address()));
         }
-        // "r11 + 8*r14 + 0x10": the displacement is the term that isn't a register.
-        boolean stack = address.startsWith("rsp");
-        long displacement = 0;
-        String[] terms = address.split(" ");
-        for (int i = 0; i < terms.length; i++) {
-            if (DISPLACEMENT.matcher(terms[i]).matches()) {
-                long value = Long.decode(terms[i]);
-                displacement = i > 0 && terms[i - 1].equals("-") ? -value : value;
-            }
-        }
+        // "r11 + 8*r14 + 0x10": the displacement, if written as a term of its own.
+        boolean stack = pointer.base() != null && pointer.base().name().equals("rsp");
+        boolean registers = pointer.base() != null || pointer.index() != null;
+        long displacement = !registers && pointer.displacement() < 0 ? 0 : pointer.displacement();
         return Optional.of(stack ? new StackSlot(size, displacement) : new Memory(size, displacement, shape));
     }
 
+    private static final String[] SIZE_NAMES = {null, "byte", "word", null, "dword", null, null, null, "qword"};
+
+    private static boolean isXmm(instructive.disassemble.Operand operand) {
+        return operand instanceof instructive.disassemble.Operand.Register register
+                && register.bank() == X86Registers.XMM;
+    }
+
     // A register's width, as a letter: q, d, w, b for general registers, x for xmm.
-    private static String width(String register) {
-        if (register.startsWith("xmm")) {
-            return "x";
-        }
-        if (register.startsWith("r") && !register.matches("r\\d+[dwb]")) {
-            return "q";
-        }
-        if (register.startsWith("e") || register.endsWith("d")) {
-            return "d";
-        }
-        if (register.endsWith("l") || register.endsWith("b") || register.endsWith("h")) {
-            return "b";
-        }
-        return "w";
+    private static String width(instructive.disassemble.Operand.Register register) {
+        return switch (register.bank()) {
+            case X86Registers.XMM -> "x";
+            case X86Registers.GENERAL_64 -> "q";
+            case X86Registers.GENERAL_32 -> "d";
+            case X86Registers.GENERAL_8, X86Registers.HIGH_8 -> "b";
+            default -> "w";
+        };
     }
 }

@@ -6,6 +6,13 @@ import static instructive.disassemble.InstructionKind.STORE;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.RegisterList;
+import instructive.disassemble.Operand.Shift;
+import instructive.disassemble.Operand.Word;
 import java.util.OptionalLong;
 
 /**
@@ -21,6 +28,10 @@ import java.util.OptionalLong;
 final class Sve {
 
     private static final String SIZES = "bhsd";
+    private static final Word HALF = new Word("#0.5");
+    private static final Word ONE = new Word("#1.0");
+    private static final Word TWO = new Word("#2.0");
+    private static final Word ZERO = new Word("#0.0");
     private static final String[] PATTERNS = {
         "pow2", "vl1", "vl2", "vl3", "vl4", "vl5", "vl6", "vl7", "vl8", "vl16", "vl32", "vl64", "vl128", "vl256"
     };
@@ -93,7 +104,7 @@ final class Sve {
             return stackAllocation();
         }
         if ((w & 0xFFFF_FC00) == 0x0420_BC00) {
-            return simd("movprfx", "z" + rd + ", z" + rn);
+            return simd("movprfx", Aarch64Operands.z(rd, ""), Aarch64Operands.z(rn, ""));
         }
         if ((op & 0b111100) == 0b100000) {
             return wideShift();
@@ -154,7 +165,7 @@ final class Sve {
         if (mnemonic == null) {
             return unknown();
         }
-        return simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rd, t) + ", " + z(rn, t));
+        return simd(mnemonic, z(rd, t), merging(pg), z(rd, t), z(rn, t));
     }
 
     private Instruction predicatedReduction() {
@@ -165,7 +176,7 @@ final class Sve {
                 if (opc > 1 || (opc == 0 && size == 3)) {
                     return unknown();
                 }
-                return simd(opc == 0 ? "saddv" : "uaddv", "d" + rd + ", p" + pg + ", " + z(rn, t(size)));
+                return simd(opc == 0 ? "saddv" : "uaddv", Aarch64Operands.scalar('d', rd), Aarch64Operands.p(pg, ""), z(rn, t(size)));
             }
             case 1 -> {
                 String mnemonic = switch (opc) {
@@ -175,13 +186,13 @@ final class Sve {
                     case 3 -> "uminv";
                     default -> null;
                 };
-                return mnemonic == null ? unknown() : simd(mnemonic, SIZES.charAt(size) + "" + rd + ", p" + pg + ", " + z(rn, t(size)));
+                return mnemonic == null ? unknown() : simd(mnemonic, Aarch64Operands.scalar(SIZES.charAt(size), rd), Aarch64Operands.p(pg, ""), z(rn, t(size)));
             }
             case 2 -> {
                 if ((opc & 0b110) != 0) {
                     return unknown();
                 }
-                return simd("movprfx", z(rd, t(size)) + ", p" + pg + "/" + ((opc & 1) == 0 ? "z" : "m") + ", " + z(rn, t(size)));
+                return simd("movprfx", z(rd, t(size)), Aarch64Operands.p(pg, "/" + ((opc & 1) == 0 ? "z" : "m")), z(rn, t(size)));
             }
             default -> {
                 String mnemonic = switch (opc) {
@@ -190,7 +201,7 @@ final class Sve {
                     case 2 -> "andv";
                     default -> null;
                 };
-                return mnemonic == null ? unknown() : simd(mnemonic, SIZES.charAt(size) + "" + rd + ", p" + pg + ", " + z(rn, t(size)));
+                return mnemonic == null ? unknown() : simd(mnemonic, Aarch64Operands.scalar(SIZES.charAt(size), rd), Aarch64Operands.p(pg, ""), z(rn, t(size)));
             }
         }
     }
@@ -222,7 +233,7 @@ final class Sve {
                 }
             }
             String t = t(element);
-            return simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rd, t) + ", " + hex(shift));
+            return simd(mnemonic, z(rd, t), merging(pg), z(rd, t), hex(shift));
         }
         int opc = field(16, 3);
         String t = t(size);
@@ -236,7 +247,7 @@ final class Sve {
                 case 7 -> "lslr";
                 default -> null;
             };
-            return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rd, t) + ", " + z(rn, t));
+            return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t), merging(pg), z(rd, t), z(rn, t));
         }
         // By wide elements.
         String mnemonic = switch (opc) {
@@ -248,7 +259,7 @@ final class Sve {
         if (mnemonic == null || size == 3) {
             return unknown();
         }
-        return simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rd, t) + ", " + z(rn, "d"));
+        return simd(mnemonic, z(rd, t), merging(pg), z(rd, t), z(rn, "d"));
     }
 
     private static final String[] INTEGER_UNARY = {"sxtb", "uxtb", "sxth", "uxth", "sxtw", "uxtw", "abs", "neg"};
@@ -276,7 +287,7 @@ final class Sve {
             return unknown();
         }
         String t = t(size);
-        return simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rn, t));
+        return simd(mnemonic, z(rd, t), merging(pg), z(rn, t));
     }
 
     // MLA/MLS (Zda += Zn * Zm) and MAD/MSB (Zdn = Za + Zdn * Zm).
@@ -284,9 +295,9 @@ final class Sve {
         String t = t(size);
         boolean subtract = bit(13);
         if (multiplyAdd) {
-            return simd(subtract ? "msb" : "mad", z(rd, t) + ", " + merging(pg) + ", " + z(rm, t) + ", " + z(rn, t));
+            return simd(subtract ? "msb" : "mad", z(rd, t), merging(pg), z(rm, t), z(rn, t));
         }
-        return simd(subtract ? "mls" : "mla", z(rd, t) + ", " + merging(pg) + ", " + z(rn, t) + ", " + z(rm, t));
+        return simd(subtract ? "mls" : "mla", z(rd, t), merging(pg), z(rn, t), z(rm, t));
     }
 
     private Instruction unpredicatedAddSubtract() {
@@ -300,15 +311,15 @@ final class Sve {
             default -> null;
         };
         String t = t(size);
-        return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t) + ", " + z(rn, t) + ", " + z(rm, t));
+        return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t), z(rn, t), z(rm, t));
     }
 
     private Instruction unpredicatedLogical() {
         if (size == 1 && rn == rm) {
-            return simd("mov", z(rd, "d") + ", " + z(rn, "d"));
+            return simd("mov", z(rd, "d"), z(rn, "d"));
         }
         String mnemonic = new String[] {"and", "orr", "eor", "bic"}[size];
-        return simd(mnemonic, z(rd, "d") + ", " + z(rn, "d") + ", " + z(rm, "d"));
+        return simd(mnemonic, z(rd, "d"), z(rn, "d"), z(rm, "d"));
     }
 
     private Instruction ternary() {
@@ -324,25 +335,25 @@ final class Sve {
         if (mnemonic == null) {
             return unknown();
         }
-        return simd(mnemonic, z(rd, "d") + ", " + z(rd, "d") + ", " + z(rm, "d") + ", " + z(rn, "d"));
+        return simd(mnemonic, z(rd, "d"), z(rd, "d"), z(rm, "d"), z(rn, "d"));
     }
 
     private Instruction index() {
         String t = t(size);
         String general = size == 3 ? "x" : "w";
-        String start = field(10, 1) == 0 ? signedHex(signed(5, 5)) : gp(general, rn);
-        String step = field(11, 1) == 0 ? signedHex(signed(16, 5)) : gp(general, rm);
-        return simd("index", z(rd, t) + ", " + start + ", " + step);
+        Operand start = field(10, 1) == 0 ? signedHex(signed(5, 5)) : gp(general, rn);
+        Operand step = field(11, 1) == 0 ? signedHex(signed(16, 5)) : gp(general, rm);
+        return simd("index", z(rd, t), start, step);
     }
 
     // ADDVL, ADDPL and RDVL.
     private Instruction stackAllocation() {
-        String imm = signedHex(signed(5, 6));
+        Immediate imm = signedHex(signed(5, 6));
         if (size == 0 || size == 1) {
             if (bit(23)) {
                 return unknown();
             }
-            return simd(size == 0 ? "addvl" : "addpl", xsp(rd) + ", " + xsp(rm) + ", " + imm);
+            return simd(size == 0 ? "addvl" : "addpl", xsp(rd), xsp(rm), imm);
         }
         return unknown();
     }
@@ -358,7 +369,7 @@ final class Sve {
             return unknown();
         }
         String t = t(size);
-        return simd(mnemonic, z(rd, t) + ", " + z(rn, t) + ", " + z(rm, "d"));
+        return simd(mnemonic, z(rd, t), z(rn, t), z(rm, "d"));
     }
 
     private Instruction unpredicatedShiftImmediate() {
@@ -371,9 +382,9 @@ final class Sve {
         int amount = tsz << 3 | field(16, 3);
         String t = t(element);
         return switch (field(10, 2)) {
-            case 0 -> simd("asr", z(rd, t) + ", " + z(rn, t) + ", " + hex(2 * bits - amount));
-            case 1 -> simd("lsr", z(rd, t) + ", " + z(rn, t) + ", " + hex(2 * bits - amount));
-            case 3 -> simd("lsl", z(rd, t) + ", " + z(rn, t) + ", " + hex(amount - bits));
+            case 0 -> simd("asr", z(rd, t), z(rn, t), hex(2 * bits - amount));
+            case 1 -> simd("lsr", z(rd, t), z(rn, t), hex(2 * bits - amount));
+            case 3 -> simd("lsl", z(rd, t), z(rn, t), hex(amount - bits));
             default -> unknown();
         };
     }
@@ -381,14 +392,15 @@ final class Sve {
     // CNT, INC and DEC of the elements a pattern selects, into a register or a vector.
     private Instruction elementCount() {
         char element = "bhwd".charAt(size);
-        String suffix = pattern(field(5, 5), field(16, 4));
+        Word suffix = pattern(field(5, 5), field(16, 4));
+        Shift times = multiplier(field(16, 4));
         int op = field(10, 6);
         boolean decrement = bit(10);
         if (op == 0b111000 && !bit(20)) {
-            return simd("cnt" + element, gp("x", rd) + suffix);
+            return simd("cnt" + element, gp("x", rd), suffix, times);
         }
         if ((op & 0b111110) == 0b111000 && bit(20)) {
-            return simd((decrement ? "dec" : "inc") + element, gp("x", rd) + suffix);
+            return simd((decrement ? "dec" : "inc") + element, gp("x", rd), suffix, times);
         }
         if ((op & 0b111100) == 0b111100) {
             // Saturating, into a register: 32-bit forms (bit 20 clear) sign- or zero-extend.
@@ -396,33 +408,43 @@ final class Sve {
             boolean dec = bit(11);
             String mnemonic = (unsigned ? "uq" : "sq") + (dec ? "dec" : "inc") + element;
             if (bit(20)) {
-                return simd(mnemonic, gp("x", rd) + suffix);
+                return simd(mnemonic, gp("x", rd), suffix, times);
             }
-            return simd(mnemonic, unsigned ? gp("w", rd) + suffix : gp("x", rd) + ", " + gp("w", rd) + suffix);
+            return unsigned ? simd(mnemonic, gp("w", rd), suffix, times) : simd(mnemonic, gp("x", rd), gp("w", rd), suffix, times);
         }
         if (size == 0) {
             return unknown();
         }
         String t = t(size);
         if ((op & 0b111110) == 0b110000 && bit(20)) {
-            return simd((decrement ? "dec" : "inc") + element, z(rd, t) + suffix);
+            return simd((decrement ? "dec" : "inc") + element, z(rd, t), suffix, times);
         }
         if ((op & 0b111100) == 0b110000 && !bit(20)) {
             boolean unsigned = bit(10);
             boolean dec = bit(11);
-            return simd((unsigned ? "uq" : "sq") + (dec ? "dec" : "inc") + element, z(rd, t) + suffix);
+            return simd((unsigned ? "uq" : "sq") + (dec ? "dec" : "inc") + element, z(rd, t), suffix, times);
         }
         return unknown();
     }
 
-    // ", vl8", ", all, mul #0x3"; nothing for all elements once.
-    private static String pattern(int pattern, int imm4) {
-        String name = pattern < PATTERNS.length ? PATTERNS[pattern]
-                : pattern == 29 ? "mul4" : pattern == 30 ? "mul3" : pattern == 31 ? "all" : hex(pattern);
-        if (imm4 == 0) {
-            return pattern == 31 ? "" : ", " + name;
+    private static final Word[] PATTERN_WORDS = new Word[32];
+
+    static {
+        for (int pattern = 0; pattern < 32; pattern++) {
+            PATTERN_WORDS[pattern] = new Word(pattern < PATTERNS.length ? PATTERNS[pattern]
+                    : pattern == 29 ? "mul4" : pattern == 30 ? "mul3" : pattern == 31 ? "all"
+                    : "#0x" + Integer.toHexString(pattern));
         }
-        return ", " + name + ", mul " + hex(imm4 + 1);
+    }
+
+    // The pattern operand of "vl8", "all, mul #0x3": null for all elements once.
+    private static Word pattern(int pattern, int imm4) {
+        return imm4 == 0 && pattern == 31 ? null : PATTERN_WORDS[pattern];
+    }
+
+    // The multiplier after a pattern, "mul #0x3", or null.
+    private static Shift multiplier(int imm4) {
+        return imm4 == 0 ? null : new Shift("mul", hex(imm4 + 1));
     }
 
     // 0x05: permutes, copies and bitwise immediates
@@ -455,43 +477,43 @@ final class Sve {
         }
         if (op == 0b001100) {
             String t = t(size);
-            return simd("tbl", z(rd, t) + ", { " + z(rn, t) + " }, " + z(rm, t));
+            return simd("tbl", z(rd, t), new RegisterList(new Register[] {z(rn, t)}, -1), z(rm, t));
         }
         if (op == 0b001110) {
             return switch (rm) {
-                case 0b00000 -> simd("mov", z(rd, t(size)) + ", " + (size == 3 ? xsp(rn) : wsp(rn)));
+                case 0b00000 -> simd("mov", z(rd, t(size)), (size == 3 ? xsp(rn) : wsp(rn)));
                 case 0b10000, 0b10001, 0b10010, 0b10011 -> unpack();
-                case 0b11000 -> simd("rev", z(rd, t(size)) + ", " + z(rn, t(size)));
-                case 0b00100 -> simd("insr", z(rd, t(size)) + ", " + gp(size == 3 ? "x" : "w", rn));
-                case 0b10100 -> simd("insr", z(rd, t(size)) + ", " + SIZES.charAt(size) + rn);
+                case 0b11000 -> simd("rev", z(rd, t(size)), z(rn, t(size)));
+                case 0b00100 -> simd("insr", z(rd, t(size)), gp(size == 3 ? "x" : "w", rn));
+                case 0b10100 -> simd("insr", z(rd, t(size)), Aarch64Operands.scalar(SIZES.charAt(size), rn));
                 default -> unknown();
             };
         }
         if ((op & 0b111000) == 0b100000 && rm == 0b00000) {
-            return simd("mov", z(rd, t(size)) + ", " + merging(pg) + ", " + SIZES.charAt(size) + rn);
+            return simd("mov", z(rd, t(size)), merging(pg), Aarch64Operands.scalar(SIZES.charAt(size), rn));
         }
         if ((op & 0b111000) == 0b100000 && (rm & 0b11100) == 0b00100) {
             return reverseWithinElements();
         }
         if ((op & 0b111000) == 0b100000 && rm == 0b00001) {
-            return size < 2 ? unknown() : simd("compact", z(rd, t(size)) + ", p" + pg + ", " + z(rn, t(size)));
+            return size < 2 ? unknown() : simd("compact", z(rd, t(size)), Aarch64Operands.p(pg, ""), z(rn, t(size)));
         }
         if ((op & 0b111000) == 0b100000 && rm == 0b01100) {
-            return simd("splice", z(rd, t(size)) + ", p" + pg + ", " + z(rd, t(size)) + ", " + z(rn, t(size)));
+            return simd("splice", z(rd, t(size)), Aarch64Operands.p(pg, ""), z(rd, t(size)), z(rn, t(size)));
         }
         if ((op & 0b111000) == 0b100000 && rm == 0b01101) {
             String t = t(size);
-            return simd("splice", z(rd, t) + ", p" + pg + ", { " + z(rn, t) + ", " + z((rn + 1) % 32, t) + " }");
+            return simd("splice", z(rd, t), Aarch64Operands.p(pg, ""), new RegisterList(new Register[] {z(rn, t), z((rn + 1) % 32, t)}, -1));
         }
         if ((op & 0b111000) == 0b100000 && (rm & 0b11110) == 0b00010) {
-            String scalar = SIZES.charAt(size) + "" + rd;
-            return simd(bit(16) ? "lastb" : "lasta", scalar + ", p" + pg + ", " + z(rn, t(size)));
+            Register scalar = Aarch64Operands.scalar(SIZES.charAt(size), rd);
+            return simd(bit(16) ? "lastb" : "lasta", scalar, Aarch64Operands.p(pg, ""), z(rn, t(size)));
         }
         if ((op & 0b111000) == 0b101000 && (rm & 0b11110) == 0b00000) {
-            return simd(bit(16) ? "lastb" : "lasta", gp(size == 3 ? "x" : "w", rd) + ", p" + pg + ", " + z(rn, t(size)));
+            return simd(bit(16) ? "lastb" : "lasta", gp(size == 3 ? "x" : "w", rd), Aarch64Operands.p(pg, ""), z(rn, t(size)));
         }
         if ((op & 0b111000) == 0b101000 && rm == 0b01000) {
-            return simd("mov", z(rd, t(size)) + ", " + merging(pg) + ", " + (size == 3 ? xsp(rn) : wsp(rn)));
+            return simd("mov", z(rd, t(size)), merging(pg), (size == 3 ? xsp(rn) : wsp(rn)));
         }
         return unknown();
     }
@@ -500,10 +522,10 @@ final class Sve {
     private Instruction extract() {
         int imm = field(16, 5) << 3 | field(10, 3);
         if (field(21, 3) == 0b001) {
-            return simd("ext", z(rd, "b") + ", " + z(rd, "b") + ", " + z(rn, "b") + ", " + hex(imm));
+            return simd("ext", z(rd, "b"), z(rd, "b"), z(rn, "b"), hex(imm));
         }
         if (field(21, 3) == 0b011) {
-            return simd("ext", z(rd, "b") + ", { " + z(rn, "b") + ", " + z((rn + 1) % 32, "b") + " }, " + hex(imm));
+            return simd("ext", z(rd, "b"), new RegisterList(new Register[] {z(rn, "b"), z((rn + 1) % 32, "b")}, -1), hex(imm));
         }
         return unknown();
     }
@@ -515,7 +537,7 @@ final class Sve {
             return unknown();
         }
         String mnemonic = new String[] {"revb", "revh", "revw", "rbit"}[opc];
-        return simd(mnemonic, z(rd, t(size)) + ", " + merging(pg) + ", " + z(rn, t(size)));
+        return simd(mnemonic, z(rd, t(size)), merging(pg), z(rn, t(size)));
     }
 
     private Instruction bitwiseImmediate() {
@@ -531,13 +553,13 @@ final class Sve {
         int bits = 8 << element;
         long value = bits == 64 ? mask : mask & ((1L << bits) - 1);
         String t = t(element);
-        String imm = "#0x" + Long.toHexString(value);
+        Immediate imm = hex(value);
         int opc = size;
         if (opc == 3) {
             // DUPM is shown as MOV unless DUP could have encoded the value.
-            return simd(dupEncodable(value, bits) ? "dupm" : "mov", z(rd, t) + ", " + imm);
+            return simd(dupEncodable(value, bits) ? "dupm" : "mov", z(rd, t), imm);
         }
-        return simd(new String[] {"orr", "eor", "and"}[opc], z(rd, t) + ", " + z(rd, t) + ", " + imm);
+        return simd(new String[] {"orr", "eor", "and"}[opc], z(rd, t), z(rd, t), imm);
     }
 
     private static boolean repeats(long value, int bits) {
@@ -567,7 +589,7 @@ final class Sve {
             if (size == 0) {
                 return unknown();
             }
-            return simd("fmov", z(rd, t) + ", p" + predicate + "/m, " + AdvancedSimd.floatImmediate(field(5, 8)));
+            return simd("fmov", z(rd, t), Aarch64Operands.p(predicate, "/m"), AdvancedSimd.floatImmediate(field(5, 8)));
         }
         if (bit(15)) {
             return unknown();
@@ -577,27 +599,34 @@ final class Sve {
         if (shifted && size == 0) {
             return unknown();
         }
-        return simd("mov", z(rd, t) + ", p" + predicate + (merge ? "/m" : "/z") + ", " + shiftedImmediate(field(5, 8), shifted, size, true));
+        return simd("mov", z(rd, t), Aarch64Operands.p(predicate, (merge ? "/m" : "/z")), shiftedImmediate(field(5, 8), shifted, size, true), lsl8(field(5, 8), shifted));
     }
 
-    // LLVM's printImm8OptLsl: an immediate shifted left by 8, at the element's width.
-    private static String shiftedImmediate(int imm8, boolean shifted, int element, boolean signed) {
+    private static final Shift LSL_8 = new Shift("lsl", Immediate.decimal(8));
+
+    // LLVM's printImm8OptLsl: an immediate shifted left by 8, at the element's width;
+    // zero shifted is #0x0, lsl #8 (lsl8 gives the shift).
+    private static Shift lsl8(int imm8, boolean shifted) {
+        return imm8 == 0 && shifted ? LSL_8 : null;
+    }
+
+    private static Immediate shiftedImmediate(int imm8, boolean shifted, int element, boolean signed) {
         if (imm8 == 0 && shifted) {
-            return "#0x0, lsl #8";
+            return hex(0);
         }
         long value = (signed ? (byte) imm8 : imm8) * (shifted ? 256L : 1L);
         int bits = 8 << element;
         long masked = bits == 64 ? value : value & ((1L << bits) - 1);
-        return "#0x" + Long.toHexString(masked);
+        return hex(masked);
     }
 
     private Instruction select() {
         String t = t(size);
         int predicate = field(10, 4);
         if (rd == rm) {
-            return simd("mov", z(rd, t) + ", p" + predicate + "/m, " + z(rn, t));
+            return simd("mov", z(rd, t), Aarch64Operands.p(predicate, "/m"), z(rn, t));
         }
-        return simd("sel", z(rd, t) + ", p" + predicate + ", " + z(rn, t) + ", " + z(rm, t));
+        return simd("sel", z(rd, t), Aarch64Operands.p(predicate, ""), z(rn, t), z(rm, t));
     }
 
     private Instruction permuteVectors() {
@@ -611,7 +640,7 @@ final class Sve {
             default -> null;
         };
         String t = t(size);
-        return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t) + ", " + z(rn, t) + ", " + z(rm, t));
+        return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t), z(rn, t), z(rm, t));
     }
 
     private Instruction duplicateIndexed() {
@@ -623,9 +652,9 @@ final class Sve {
         int index = imm >> (element + 1);
         char type = "bhsdq".charAt(element);
         if (index == 0) {
-            return simd("mov", "z" + rd + "." + type + ", " + type + rn);
+            return simd("mov", Aarch64Operands.z(rd, type), Aarch64Operands.scalar(type, rn));
         }
-        return simd("mov", "z" + rd + "." + type + ", z" + rn + "." + type + "[" + index + "]");
+        return simd("mov", Aarch64Operands.z(rd, type), Aarch64Operands.zLane(rn, type, index));
     }
 
     private Instruction unpack() {
@@ -633,20 +662,22 @@ final class Sve {
             return unknown();
         }
         String mnemonic = (bit(17) ? "u" : "s") + "unpk" + (bit(16) ? "hi" : "lo");
-        return simd(mnemonic, z(rd, t(size)) + ", " + z(rn, t(size - 1)));
+        return simd(mnemonic, z(rd, t(size)), z(rn, t(size - 1)));
     }
 
     // 0x24: integer compares of vectors
 
     private Instruction integerCompareVectors() {
         String t = t(size);
-        String result = p(field(0, 4), t) + ", " + zeroing(pg) + ", " + z(rn, t) + ", ";
+        Register pd = p(field(0, 4), t);
+        Register gz = zeroing(pg);
+        Register zn = z(rn, t);
         boolean ne = bit(4);
         if (bit(21)) {
             // Unsigned immediate.
             int lt = field(13, 1);
             String mnemonic = new String[] {"cmphs", "cmphi", "cmplo", "cmpls"}[lt << 1 | (ne ? 1 : 0)];
-            return simd(mnemonic, result + hex(field(14, 7)));
+            return simd(mnemonic, pd, gz, zn, hex(field(14, 7)));
         }
         int op = field(13, 3);
         if (!bit(14)) {
@@ -668,14 +699,14 @@ final class Sve {
             if (wide && size == 3) {
                 return unknown();
             }
-            return simd(mnemonic, result + z(rm, wide ? "d" : t));
+            return simd(mnemonic, pd, gz, zn, z(rm, wide ? "d" : t));
         }
         if (size == 3) {
             return unknown();
         }
         String mnemonic = new String[] {"cmpge", "cmpgt", "cmplt", "cmple", "cmphs", "cmphi", "cmplo", "cmpls"}[
                 field(15, 1) << 2 | field(13, 1) << 1 | (ne ? 1 : 0)];
-        return simd(mnemonic, result + z(rm, "d"));
+        return simd(mnemonic, pd, gz, zn, z(rm, "d"));
     }
 
     // 0x25: predicates, while, compares with signed immediates, and arithmetic immediates
@@ -692,14 +723,13 @@ final class Sve {
                 return breakInstruction();
             }
             if (field(14, 2) == 0b11 && field(16, 6) == 0b010000 && field(0, 5) == 0 && !bit(9) && size == 1) {
-                return simd("ptest", "p" + field(10, 4) + ", " + p(field(5, 4), "b"));
+                return simd("ptest", Aarch64Operands.p(field(10, 4), ""), p(field(5, 4), "b"));
             }
             if (field(10, 12) == 0b011000_111000 && !bit(4)) {
-                String suffix = pattern(field(5, 5), 0);
-                return simd("ptrue", p(rd & 15, t(size)) + suffix);
+                return simd("ptrue", p(rd & 15, t(size)), pattern(field(5, 5), 0));
             }
             if (field(10, 12) == 0b011001_111000 && !bit(4)) {
-                return simd("ptrues", p(rd & 15, t(size)) + pattern(field(5, 5), 0));
+                return simd("ptrues", p(rd & 15, t(size)), pattern(field(5, 5), 0));
             }
             if ((w & 0xFFFF_FFF0) == 0x2518_E400) {
                 return simd("pfalse", p(rd, "b"));
@@ -714,7 +744,7 @@ final class Sve {
             return arithmeticImmediate();
         }
         if (field(16, 5) == 0b00000 && field(14, 2) == 0b10 && !bit(9)) {
-            return simd("cntp", gp("x", rd) + ", p" + field(10, 4) + ", " + p(field(5, 4), t(size)));
+            return simd("cntp", gp("x", rd), Aarch64Operands.p(field(10, 4), ""), p(field(5, 4), t(size)));
         }
         if (field(17, 4) == 0b0110 && field(11, 5) == 0b10001) {
             return incrementByPredicate();
@@ -736,7 +766,7 @@ final class Sve {
         if (mnemonic == null) {
             return unknown();
         }
-        return simd(mnemonic, p(field(0, 4), t) + ", " + zeroing(pg) + ", " + z(rn, t) + ", " + signedHex(signed(16, 5)));
+        return simd(mnemonic, p(field(0, 4), t), zeroing(pg), z(rn, t), signedHex(signed(16, 5)));
     }
 
     private Instruction predicateLogical() {
@@ -750,37 +780,37 @@ final class Sve {
         boolean flags = bit(22);
         int op = field(23, 1) << 2 | field(9, 1) << 1 | field(4, 1);
         String s = flags ? "s" : "";
-        String n = p(pn, "b");
-        String m = p(pm, "b");
-        String d = p(pd, "b");
-        String gz = "p" + g + "/z";
+        Register n = p(pn, "b");
+        Register m = p(pm, "b");
+        Register d = p(pd, "b");
+        Register gz = zeroing(g);
         switch (op) {
             case 0b000 -> {
-                return pn == pm ? simd("mov" + s, d + ", " + gz + ", " + n) : simd("and" + s, d + ", " + gz + ", " + n + ", " + m);
+                return pn == pm ? simd("mov" + s, d, gz, n) : simd("and" + s, d, gz, n, m);
             }
             case 0b001 -> {
-                return simd("bic" + s, d + ", " + gz + ", " + n + ", " + m);
+                return simd("bic" + s, d, gz, n, m);
             }
             case 0b010 -> {
-                return pm == g ? simd("not" + s, d + ", " + gz + ", " + n) : simd("eor" + s, d + ", " + gz + ", " + n + ", " + m);
+                return pm == g ? simd("not" + s, d, gz, n) : simd("eor" + s, d, gz, n, m);
             }
             case 0b011 -> {
                 if (flags) {
                     return unknown();
                 }
-                return pd == pm ? simd("mov", d + ", p" + g + "/m, " + n) : simd("sel", d + ", p" + g + ", " + n + ", " + m);
+                return pd == pm ? simd("mov", d, Aarch64Operands.p(g, "/m"), n) : simd("sel", d, Aarch64Operands.p(g, ""), n, m);
             }
             case 0b100 -> {
-                return pn == pm && pn == g ? simd("mov" + s, d + ", " + n) : simd("orr" + s, d + ", " + gz + ", " + n + ", " + m);
+                return pn == pm && pn == g ? simd("mov" + s, d, n) : simd("orr" + s, d, gz, n, m);
             }
             case 0b101 -> {
-                return simd("orn" + s, d + ", " + gz + ", " + n + ", " + m);
+                return simd("orn" + s, d, gz, n, m);
             }
             case 0b110 -> {
-                return simd("nor" + s, d + ", " + gz + ", " + n + ", " + m);
+                return simd("nor" + s, d, gz, n, m);
             }
             default -> {
-                return simd("nand" + s, d + ", " + gz + ", " + n + ", " + m);
+                return simd("nand" + s, d, gz, n, m);
             }
         }
     }
@@ -794,14 +824,14 @@ final class Sve {
             return unknown();
         }
         String mnemonic = (after ? "brka" : "brkb") + (flags ? "s" : "");
-        return simd(mnemonic, p(field(0, 4), "b") + ", p" + field(10, 4) + (merge ? "/m" : "/z") + ", " + p(field(5, 4), "b"));
+        return simd(mnemonic, p(field(0, 4), "b"), Aarch64Operands.p(field(10, 4), (merge ? "/m" : "/z")), p(field(5, 4), "b"));
     }
 
     private Instruction whileCompare() {
         String mnemonic = new String[] {"whilege", "whilegt", "whilelt", "whilele", "whilehs", "whilehi", "whilelo", "whilels"}[
                 field(11, 1) << 2 | field(10, 1) << 1 | field(4, 1)];
         String r = bit(12) ? "x" : "w";
-        return simd(mnemonic, p(field(0, 4), t(size)) + ", " + gp(r, rn) + ", " + gp(r, rm));
+        return simd(mnemonic, p(field(0, 4), t(size)), gp(r, rn), gp(r, rm));
     }
 
     private Instruction arithmeticImmediate() {
@@ -824,7 +854,7 @@ final class Sve {
                 if (mnemonic == null || (shifted && size == 0)) {
                     return unknown();
                 }
-                return simd(mnemonic, z(rd, t) + ", " + z(rd, t) + ", " + shiftedImmediate(imm8, shifted, size, false));
+                return simd(mnemonic, z(rd, t), z(rd, t), shiftedImmediate(imm8, shifted, size, false), lsl8(imm8, shifted));
             }
             case 0b01 -> {
                 if (shifted || opc > 3) {
@@ -832,23 +862,23 @@ final class Sve {
                 }
                 boolean signed = (opc & 1) == 0;
                 String mnemonic = new String[] {"smax", "umax", "smin", "umin"}[opc];
-                return simd(mnemonic, z(rd, t) + ", " + z(rd, t) + ", " + (signed ? signedHex((byte) imm8) : hex(imm8)));
+                return simd(mnemonic, z(rd, t), z(rd, t), (signed ? signedHex((byte) imm8) : hex(imm8)));
             }
             case 0b10 -> {
                 if (shifted || opc != 0) {
                     return unknown();
                 }
-                return simd("mul", z(rd, t) + ", " + z(rd, t) + ", " + signedHex((byte) imm8));
+                return simd("mul", z(rd, t), z(rd, t), signedHex((byte) imm8));
             }
             default -> {
                 if (opc == 0) {
                     if (shifted && size == 0) {
                         return unknown();
                     }
-                    return simd("mov", z(rd, t) + ", " + shiftedImmediate(imm8, shifted, size, true));
+                    return simd("mov", z(rd, t), shiftedImmediate(imm8, shifted, size, true), lsl8(imm8, shifted));
                 }
                 if (opc == 1 && !shifted && size != 0) {
-                    return simd("fmov", z(rd, t) + ", " + AdvancedSimd.floatImmediate(imm8));
+                    return simd("fmov", z(rd, t), AdvancedSimd.floatImmediate(imm8));
                 }
                 return unknown();
             }
@@ -864,7 +894,7 @@ final class Sve {
         if (bit(10)) {
             return unknown();
         }
-        return simd(decrement ? "decp" : "incp", gp("x", rd) + ", " + p(pm, t(size)));
+        return simd(decrement ? "decp" : "incp", gp("x", rd), p(pm, t(size)));
     }
 
     // 0x64-0x65: floating point
@@ -887,7 +917,7 @@ final class Sve {
                     case 7 -> "frsqrts";
                     default -> null;
                 };
-                return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t) + ", " + z(rn, t) + ", " + z(rm, t));
+                return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t), z(rn, t), z(rm, t));
             }
             if (bit(14)) {
                 return floatCompare();
@@ -897,7 +927,7 @@ final class Sve {
             }
             if (op == 0b001) {
                 if (field(16, 5) == 0b11000) {
-                    return simd("fadda", SIZES.charAt(size) + "" + rd + ", p" + pg + ", " + SIZES.charAt(size) + rd + ", " + z(rn, t));
+                    return simd("fadda", Aarch64Operands.scalar(SIZES.charAt(size), rd), Aarch64Operands.p(pg, ""), Aarch64Operands.scalar(SIZES.charAt(size), rd), z(rn, t));
                 }
                 if (field(18, 3) == 0b100) {
                     return floatCompareZero();
@@ -911,7 +941,7 @@ final class Sve {
                         case 7 -> "fminv";
                         default -> null;
                     };
-                    return mnemonic == null ? unknown() : simd(mnemonic, SIZES.charAt(size) + "" + rd + ", p" + pg + ", " + z(rn, t));
+                    return mnemonic == null ? unknown() : simd(mnemonic, Aarch64Operands.scalar(SIZES.charAt(size), rd), Aarch64Operands.p(pg, ""), z(rn, t));
                 }
                 return unknown();
             }
@@ -924,10 +954,10 @@ final class Sve {
         String mnemonic;
         if (!bit(15)) {
             mnemonic = new String[] {"fmla", "fmls", "fnmla", "fnmls"}[field(13, 2)];
-            return simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rn, t) + ", " + z(rm, t));
+            return simd(mnemonic, z(rd, t), merging(pg), z(rn, t), z(rm, t));
         }
         mnemonic = new String[] {"fmad", "fmsb", "fnmad", "fnmsb"}[field(13, 2)];
-        return simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rn, t) + ", " + z(rm, t));
+        return simd(mnemonic, z(rd, t), merging(pg), z(rn, t), z(rm, t));
     }
 
     private Instruction floatPredicatedArithmetic() {
@@ -948,7 +978,7 @@ final class Sve {
             default -> null;
         };
         String t = t(size);
-        return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rd, t) + ", " + z(rn, t));
+        return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t), merging(pg), z(rd, t), z(rn, t));
     }
 
     private Instruction floatImmediateArithmetic() {
@@ -958,13 +988,13 @@ final class Sve {
         boolean one = bit(5);
         int opc = field(16, 3);
         String mnemonic = new String[] {"fadd", "fsub", "fmul", "fsubr", "fmaxnm", "fminnm", "fmax", "fmin"}[opc];
-        String value = switch (opc) {
-            case 0, 1, 3 -> one ? "#1.0" : "#0.5";
-            case 2 -> one ? "#2.0" : "#0.5";
-            default -> one ? "#1.0" : "#0.0";
+        Word value = switch (opc) {
+            case 0, 1, 3 -> one ? ONE : HALF;
+            case 2 -> one ? TWO : HALF;
+            default -> one ? ONE : ZERO;
         };
         String t = t(size);
-        return simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rd, t) + ", " + value);
+        return simd(mnemonic, z(rd, t), merging(pg), z(rd, t), value);
     }
 
     private Instruction floatCompare() {
@@ -979,7 +1009,7 @@ final class Sve {
             case 0b111 -> "facgt";
             default -> null;
         };
-        return mnemonic == null ? unknown() : simd(mnemonic, p(field(0, 4), t) + ", " + zeroing(pg) + ", " + z(rn, t) + ", " + z(rm, t));
+        return mnemonic == null ? unknown() : simd(mnemonic, p(field(0, 4), t), zeroing(pg), z(rn, t), z(rm, t));
     }
 
     private Instruction floatCompareZero() {
@@ -997,7 +1027,7 @@ final class Sve {
         if (mnemonic == null) {
             return unknown();
         }
-        return simd(mnemonic, p(field(0, 4), t) + ", " + zeroing(pg) + ", " + z(rn, t) + ", #0.0");
+        return simd(mnemonic, p(field(0, 4), t), zeroing(pg), z(rn, t), new Word("#0.0"));
     }
 
     // FRINT*, FRECPX, FSQRT and the conversions, by bits 23-16.
@@ -1041,7 +1071,7 @@ final class Sve {
             default -> null;
         };
         if (conversion != null) {
-            return simd(conversion[0], z(rd, conversion[1]) + ", " + merging(pg) + ", " + z(rn, conversion[2]));
+            return simd(conversion[0], z(rd, conversion[1]), merging(pg), z(rn, conversion[2]));
         }
         if (size == 0) {
             return unknown();
@@ -1059,7 +1089,7 @@ final class Sve {
             case 0b001101 -> "fsqrt";
             default -> null;
         };
-        return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t) + ", " + merging(pg) + ", " + z(rn, t));
+        return mnemonic == null ? unknown() : simd(mnemonic, z(rd, t), merging(pg), z(rn, t));
     }
 
     // Loads and stores
@@ -1072,16 +1102,26 @@ final class Sve {
     };
     private static final int[] CONTIGUOUS_MEMORY_SIZES = {0, 0, 0, 0, 2, 1, 1, 1, 1, 1, 2, 2, 0, 0, 0, 3};
 
+    private static final String[][] CONTIGUOUS_FORMS = new String[CONTIGUOUS_LOADS.length][];
+
+    static {
+        for (int i = 0; i < CONTIGUOUS_LOADS.length; i++) {
+            CONTIGUOUS_FORMS[i] = CONTIGUOUS_LOADS[i].split(" ");
+        }
+    }
+
+    private static final Shift MUL_VL = new Shift("mul vl", null);
+
     private Instruction contiguousLoad() {
         int dtype = field(21, 4);
-        String[] form = CONTIGUOUS_LOADS[dtype].split(" ");
-        String list = "{ " + z(rd, form[1]) + " }";
-        String predicate = "p" + pg + "/z";
+        String[] form = CONTIGUOUS_FORMS[dtype];
+        RegisterList list = list(z(rd, form[1]));
+        Register predicate = zeroing(pg);
         int op = field(13, 3);
         if (op == 0b101) {
             String mnemonic = bit(20) ? form[0].replace("ld1", "ldnf1") : form[0];
             int imm = (int) signed(16, 4);
-            return of(mnemonic, list + ", " + predicate + ", " + mulVl(xsp(rn), imm), LOAD);
+            return of(mnemonic, LOAD, list, predicate, mulVl(xsp(rn), imm));
         }
         if (op == 0b010 || op == 0b011) {
             if (op == 0b010 && rm == 31) {
@@ -1090,37 +1130,57 @@ final class Sve {
             String mnemonic = op == 0b011 ? form[0].replace("ld1", "ldff1") : form[0];
             if (rm == 31) {
                 // LDFF1 with no index register.
-                return of(mnemonic, list + ", " + predicate + ", [" + xsp(rn) + "]", LOAD);
+                return of(mnemonic, LOAD, list, predicate, memory(xsp(rn)));
             }
             int shift = CONTIGUOUS_MEMORY_SIZES[dtype];
-            String index = gp("x", rm) + (shift == 0 ? "" : ", lsl #" + shift);
-            return of(mnemonic, list + ", " + predicate + ", [" + xsp(rn) + ", " + index + "]", LOAD);
+            return of(mnemonic, LOAD, list, predicate, new Memory(xsp(rn), gp("x", rm), lsl(shift), false));
         }
         return unknown();
     }
 
+    private static RegisterList list(Register register) {
+        return new RegisterList(new Register[] {register}, -1);
+    }
+
+    private static Memory memory(Register base) {
+        return new Memory(base, null, null, false);
+    }
+
+    // [base], or [base, #offset] for a non-zero offset.
+    private static Memory offset(Register base, long offset) {
+        return new Memory(base, offset == 0 ? null : hex(offset), null, false);
+    }
+
+    // lsl #shift, or null for 0.
+    private static Shift lsl(int shift) {
+        return shift == 0 ? null : new Shift("lsl", Immediate.decimal(shift));
+    }
+
+    // sxtw/uxtw, with the scale if scaled.
+    private static Shift extend(String extend, boolean scaled, int msz) {
+        return new Shift(extend, scaled ? Immediate.decimal(msz) : null);
+    }
+
     // "[x0]", "[x0, #-0x3, mul vl]"
-    private static String mulVl(String base, long imm) {
-        return imm == 0 ? "[" + base + "]" : "[" + base + ", " + signedHex(imm) + ", mul vl]";
+    private static Memory mulVl(Register base, long imm) {
+        return imm == 0 ? memory(base) : new Memory(base, signedHex(imm), MUL_VL, false);
     }
 
     private Instruction gather32() {
         int msz = field(23, 2);
         // LDR of a vector or predicate register.
         if (field(22, 3) == 0b110 && field(13, 3) == 0b010) {
-            return of("ldr", "z" + rd + ", " + mulVl(xsp(rn), spillOffset()), LOAD);
+            return of("ldr", LOAD, Aarch64Operands.z(rd, ""), mulVl(xsp(rn), spillOffset()));
         }
         if (field(22, 3) == 0b110 && field(13, 3) == 0b000 && !bit(4)) {
-            return of("ldr", "p" + field(0, 4) + ", " + mulVl(xsp(rn), spillOffset()), LOAD);
+            return of("ldr", LOAD, Aarch64Operands.p(field(0, 4), ""), mulVl(xsp(rn), spillOffset()));
         }
         if (bit(15) && bit(22)) {
             // LD1R*: load one element and broadcast it.
             int dtype = field(23, 2) << 2 | field(13, 2);
-            String[] form = CONTIGUOUS_LOADS[dtype].split(" ");
+            String[] form = CONTIGUOUS_FORMS[dtype];
             long offset = (long) field(16, 6) << CONTIGUOUS_MEMORY_SIZES[dtype];
-            String base = xsp(rn);
-            return of(form[0].replace("ld1", "ld1r"), "{ " + z(rd, form[1]) + " }, p" + pg + "/z, "
-                    + (offset == 0 ? "[" + base + "]" : "[" + base + ", " + hex(offset) + "]"), LOAD);
+            return of(form[0].replace("ld1", "ld1r"), LOAD, list(z(rd, form[1])), zeroing(pg), offset(xsp(rn), offset));
         }
         if (bit(15)) {
             if (field(21, 2) == 0b01) {
@@ -1130,8 +1190,7 @@ final class Sve {
                     return unknown();
                 }
                 long offset = (long) field(16, 5) << msz;
-                String base = "z" + rn + ".s";
-                return of(mnemonic, "{ " + z(rd, "s") + " }, p" + pg + "/z, " + (offset == 0 ? "[" + base + "]" : "[" + base + ", " + hex(offset) + "]"), LOAD);
+                return of(mnemonic, LOAD, list(z(rd, "s")), zeroing(pg), offset(z(rn, "s"), offset));
             }
             return unknown();
         }
@@ -1146,9 +1205,8 @@ final class Sve {
         if (mnemonic == null) {
             return unknown();
         }
-        String extend = bit(22) ? "sxtw" : "uxtw";
-        String offsets = z(rm, "s") + ", " + extend + (scaled ? " #" + msz : "");
-        return of(mnemonic, "{ " + z(rd, "s") + " }, p" + pg + "/z, [" + xsp(rn) + ", " + offsets + "]", LOAD);
+        Shift extend = extend(bit(22) ? "sxtw" : "uxtw", scaled, msz);
+        return of(mnemonic, LOAD, list(z(rd, "s")), zeroing(pg), new Memory(xsp(rn), z(rm, "s"), extend, false));
     }
 
     // The signed 9-bit offset of LDR and STR of a vector or predicate, in vectors.
@@ -1176,23 +1234,23 @@ final class Sve {
         if (mnemonic == null) {
             return unknown();
         }
-        String list = "{ " + z(rd, "d") + " }, p" + pg + "/z, ";
+        RegisterList list = list(z(rd, "d"));
+        Register predicate = zeroing(pg);
         int form = field(21, 2);
         if (bit(15)) {
             switch (form) {
                 case 0b01 -> {
                     long offset = (long) field(16, 5) << msz;
-                    String base = "z" + rn + ".d";
-                    return of(mnemonic, list + (offset == 0 ? "[" + base + "]" : "[" + base + ", " + hex(offset) + "]"), LOAD);
+                    return of(mnemonic, LOAD, list, predicate, offset(z(rn, "d"), offset));
                 }
                 case 0b10 -> {
-                    return of(mnemonic, list + "[" + xsp(rn) + ", " + z(rm, "d") + "]", LOAD);
+                    return of(mnemonic, LOAD, list, predicate, new Memory(xsp(rn), z(rm, "d"), null, false));
                 }
                 case 0b11 -> {
                     if (msz == 0) {
                         return unknown();
                     }
-                    return of(mnemonic, list + "[" + xsp(rn) + ", " + z(rm, "d") + ", lsl #" + msz + "]", LOAD);
+                    return of(mnemonic, LOAD, list, predicate, new Memory(xsp(rn), z(rm, "d"), lsl(msz), false));
                 }
                 default -> {
                     return unknown();
@@ -1203,46 +1261,47 @@ final class Sve {
         if (scaled && msz == 0) {
             return unknown();
         }
-        String extend = bit(22) ? "sxtw" : "uxtw";
-        return of(mnemonic, list + "[" + xsp(rn) + ", " + z(rm, "d") + ", " + extend + (scaled ? " #" + msz : "") + "]", LOAD);
+        Shift extend = extend(bit(22) ? "sxtw" : "uxtw", scaled, msz);
+        return of(mnemonic, LOAD, list, predicate, new Memory(xsp(rn), z(rm, "d"), extend, false));
     }
 
     private Instruction store() {
         int msz = field(23, 2);
         int op = field(13, 3);
         if (field(22, 3) == 0b110 && op == 0b010) {
-            return of("str", "z" + rd + ", " + mulVl(xsp(rn), spillOffset()), STORE);
+            return of("str", STORE, Aarch64Operands.z(rd, ""), mulVl(xsp(rn), spillOffset()));
         }
         if (field(22, 3) == 0b110 && op == 0b000 && !bit(4)) {
-            return of("str", "p" + field(0, 4) + ", " + mulVl(xsp(rn), spillOffset()), STORE);
+            return of("str", STORE, Aarch64Operands.p(field(0, 4), ""), mulVl(xsp(rn), spillOffset()));
         }
         String mnemonic = "st1" + "bhwd".charAt(msz);
-        String source = "p" + pg + ", ";
+        Register source = Aarch64Operands.p(pg, "");
         int elements = field(21, 2);
         switch (op) {
             case 0b111 -> {
                 if (bit(20) || elements < msz) {
                     return unknown();
                 }
-                return of(mnemonic, "{ " + z(rd, t(elements)) + " }, " + source + mulVl(xsp(rn), signed(16, 4)), STORE);
+                return of(mnemonic, STORE, list(z(rd, t(elements))), source, mulVl(xsp(rn), signed(16, 4)));
             }
             case 0b010 -> {
                 if (elements < msz || rm == 31) {
                     return unknown();
                 }
-                String index = gp("x", rm) + (msz == 0 ? "" : ", lsl #" + msz);
-                return of(mnemonic, "{ " + z(rd, t(elements)) + " }, " + source + "[" + xsp(rn) + ", " + index + "]", STORE);
+                return of(mnemonic, STORE, list(z(rd, t(elements))), source,
+                        new Memory(xsp(rn), gp("x", rm), lsl(msz), false));
             }
             case 0b101 -> {
                 switch (elements) {
                     case 0b00 -> {
-                        return of(mnemonic, "{ " + z(rd, "d") + " }, " + source + "[" + xsp(rn) + ", " + z(rm, "d") + "]", STORE);
+                        return of(mnemonic, STORE, list(z(rd, "d")), source, new Memory(xsp(rn), z(rm, "d"), null, false));
                     }
                     case 0b01 -> {
                         if (msz == 0) {
                             return unknown();
                         }
-                        return of(mnemonic, "{ " + z(rd, "d") + " }, " + source + "[" + xsp(rn) + ", " + z(rm, "d") + ", lsl #" + msz + "]", STORE);
+                        return of(mnemonic, STORE, list(z(rd, "d")), source,
+                                new Memory(xsp(rn), z(rm, "d"), lsl(msz), false));
                     }
                     case 0b10, 0b11 -> {
                         boolean doubles = elements == 0b10;
@@ -1250,9 +1309,8 @@ final class Sve {
                             return unknown();
                         }
                         long offset = (long) field(16, 5) << msz;
-                        String base = "z" + rn + "." + (doubles ? "d" : "s");
-                        String list = "{ " + z(rd, doubles ? "d" : "s") + " }, ";
-                        return of(mnemonic, list + source + (offset == 0 ? "[" + base + "]" : "[" + base + ", " + hex(offset) + "]"), STORE);
+                        String type = doubles ? "d" : "s";
+                        return of(mnemonic, STORE, list(z(rd, type)), source, offset(z(rn, type), offset));
                     }
                     default -> {
                         return unknown();
@@ -1266,8 +1324,9 @@ final class Sve {
                 if ((scaled && msz == 0) || (!doubles && msz == 3)) {
                     return unknown();
                 }
-                String offsets = z(rm, doubles ? "d" : "s") + ", " + extend + (scaled ? " #" + msz : "");
-                return of(mnemonic, "{ " + z(rd, doubles ? "d" : "s") + " }, " + source + "[" + xsp(rn) + ", " + offsets + "]", STORE);
+                String type = doubles ? "d" : "s";
+                return of(mnemonic, STORE, list(z(rd, type)), source,
+                        new Memory(xsp(rn), z(rm, type), extend(extend, scaled, msz), false));
             }
             default -> {
                 return unknown();
@@ -1277,44 +1336,46 @@ final class Sve {
 
     // Operands and helpers
 
+    private static final String[] TYPES = {"b", "h", "s", "d"};
+
     private static String t(int size) {
-        return String.valueOf(SIZES.charAt(size));
+        return TYPES[size];
     }
 
-    private static String z(int register, String type) {
-        return "z" + register + "." + type;
+    private static Register z(int register, String type) {
+        return Aarch64Operands.z(register, type);
     }
 
-    private static String p(int register, String type) {
-        return "p" + register + "." + type;
+    private static Register p(int register, String type) {
+        return Aarch64Operands.predicate(register, type);
     }
 
-    private static String merging(int predicate) {
-        return "p" + predicate + "/m";
+    private static Register merging(int predicate) {
+        return Aarch64Operands.p(predicate, "/m");
     }
 
-    private static String zeroing(int predicate) {
-        return "p" + predicate + "/z";
+    private static Register zeroing(int predicate) {
+        return Aarch64Operands.p(predicate, "/z");
     }
 
-    private static String gp(String width, int register) {
-        return register == 31 ? width + "zr" : width + register;
+    private static Register gp(String width, int register) {
+        return Aarch64Operands.general(width, register);
     }
 
-    private static String xsp(int register) {
-        return register == 31 ? "sp" : "x" + register;
+    private static Register xsp(int register) {
+        return Aarch64Operands.xsp(register);
     }
 
-    private static String wsp(int register) {
-        return register == 31 ? "wsp" : "w" + register;
+    private static Register wsp(int register) {
+        return Aarch64Operands.wsp(register);
     }
 
-    private static String hex(long value) {
-        return "#0x" + Long.toHexString(value);
+    private static Immediate hex(long value) {
+        return Immediate.hex(value);
     }
 
-    private static String signedHex(long value) {
-        return value < 0 ? "#-0x" + Long.toHexString(-value) : "#0x" + Long.toHexString(value);
+    private static Immediate signedHex(long value) {
+        return Immediate.signedHex(value);
     }
 
     private boolean bit(int position) {
@@ -1329,12 +1390,12 @@ final class Sve {
         return ((long) field(low, width) << (64 - width)) >> (64 - width);
     }
 
-    private Instruction simd(String mnemonic, String operands) {
-        return of(mnemonic, operands, SIMD);
+    private Instruction simd(String mnemonic, Operand... operands) {
+        return of(mnemonic, SIMD, operands);
     }
 
-    private Instruction of(String mnemonic, String operands, InstructionKind kind) {
-        return new Instruction(address, 4, mnemonic, operands, kind, OptionalLong.empty());
+    private Instruction of(String mnemonic, InstructionKind kind, Operand... operands) {
+        return Aarch64Disassembler.instruction(w, address, mnemonic, kind, OptionalLong.empty(), operands);
     }
 
     private Instruction unknown() {
@@ -1342,6 +1403,6 @@ final class Sve {
     }
 
     private Instruction unknown(InstructionKind kind) {
-        return new Instruction(address, 4, ".word", String.format("0x%08x", w), kind, OptionalLong.empty());
+        return Aarch64Disassembler.undecoded(w, address, kind);
     }
 }

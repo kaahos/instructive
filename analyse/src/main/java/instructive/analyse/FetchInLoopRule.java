@@ -5,9 +5,7 @@ import instructive.disassemble.Instruction;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.ToLongFunction;
@@ -88,25 +86,27 @@ public final class FetchInLoopRule {
 
         // Each loop's instructions, and whether it's a retry loop.
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
-        List<List<Integer>> bodies = new ArrayList<>();
+        int[][] bodies = new int[loops.size()][];
         boolean[] retry = new boolean[loops.size()];
         for (int loop = 0; loop < loops.size(); loop++) {
-            List<Integer> body = new ArrayList<>();
+            BitSet inLoop = new BitSet();
             BitSet blocks = loops.get(loop).blocks();
             for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
                 ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                for (int i = basicBlock.start(); i < basicBlock.end(); i++) {
-                    body.add(i);
-                }
+                inLoop.set(basicBlock.start(), basicBlock.end());
             }
-            body.sort(null);
-            bodies.add(body);
-            retry[loop] = model.isRetryLoop(body.stream().map(code::get).toList());
+            // Ascending.
+            int[] body = inLoop.stream().toArray();
+            bodies[loop] = body;
+            retry[loop] = model.isRetryLoop(java.util.Arrays.stream(body).mapToObj(code::get).toList());
         }
 
         // Each access, in the smallest loop containing it that isn't its own retry loop.
-        Map<Integer, List<Integer>> accessesByLoop = new LinkedHashMap<>();
-        Map<Integer, Ordering> orderings = new LinkedHashMap<>();
+        // By loop, its accesses; the loops in the order of their first access.
+        BitSet[] accessesByLoop = new BitSet[loops.size()];
+        int[] loopOrder = new int[loops.size()];
+        int loopsWithAccesses = 0;
+        Ordering[] orderings = new Ordering[code.size()];
         for (int i = 0; i < code.size(); i++) {
             Optional<Ordering> ordering = model.classify(code.get(i));
             if (ordering.isEmpty()) {
@@ -116,19 +116,25 @@ public final class FetchInLoopRule {
             int smallest = -1;
             for (int loop = 0; loop < loops.size(); loop++) {
                 if (!retry[loop] && loops.get(loop).contains(block)
-                        && (smallest == -1 || bodies.get(loop).size() < bodies.get(smallest).size())) {
+                        && (smallest == -1 || bodies[loop].length < bodies[smallest].length)) {
                     smallest = loop;
                 }
             }
             if (smallest >= 0) {
-                accessesByLoop.computeIfAbsent(smallest, loop -> new ArrayList<>()).add(i);
-                orderings.put(i, ordering.get());
+                if (accessesByLoop[smallest] == null) {
+                    accessesByLoop[smallest] = new BitSet();
+                    loopOrder[loopsWithAccesses++] = smallest;
+                }
+                accessesByLoop[smallest].set(i);
+                orderings[i] = ordering.get();
             }
         }
 
         List<FetchInLoop> findings = new ArrayList<>();
-        for (Map.Entry<Integer, List<Integer>> entry : accessesByLoop.entrySet()) {
-            List<Integer> body = bodies.get(entry.getKey());
+        for (int o = 0; o < loopsWithAccesses; o++) {
+            int loop = loopOrder[o];
+            int[] body = bodies[loop];
+            BitSet loopAccesses = accessesByLoop[loop];
             long loopSamples = 0;
             for (int i : body) {
                 loopSamples += samples[i];
@@ -138,19 +144,20 @@ public final class FetchInLoopRule {
             }
             List<FetchInLoop.Access> accesses = new ArrayList<>();
             BitSet counted = new BitSet();
-            for (int i : entry.getValue()) {
-                int landing = orderings.get(i) == Ordering.ATOMIC_UPDATE ? UPDATE_LANDING_INSTRUCTIONS : 1;
+            for (int i = loopAccesses.nextSetBit(0); i >= 0; i = loopAccesses.nextSetBit(i + 1)) {
+                int landing = orderings[i] == Ordering.ATOMIC_UPDATE ? UPDATE_LANDING_INSTRUCTIONS : 1;
                 int end = Math.min(i + 1 + landing, controlFlow.blocks().get(controlFlow.blockOf(i)).end());
                 long accessSamples = 0;
                 for (int j = i; j < end; j++) {
                     accessSamples += samples[j];
                 }
-                accesses.add(new FetchInLoop.Access(code.get(i), orderings.get(i), accessSamples));
+                accesses.add(new FetchInLoop.Access(code.get(i), orderings[i], accessSamples));
                 counted.set(i, end);
             }
             long accessSamples = counted.stream().mapToLong(i -> samples[i]).sum();
-            long header = code.get(controlFlow.blocks().get(loops.get(entry.getKey()).header()).start()).address();
-            findings.add(new FetchInLoop(header, body.stream().map(code::get).toList(), loopSamples, accesses, accessSamples));
+            long header = code.get(controlFlow.blocks().get(loops.get(loop).header()).start()).address();
+            findings.add(new FetchInLoop(header, java.util.Arrays.stream(body).mapToObj(code::get).toList(), loopSamples,
+                    accesses, accessSamples));
         }
         findings.sort(Comparator.comparingLong(FetchInLoop::accessSamples).reversed()
                 .thenComparing(Comparator.comparingLong(FetchInLoop::samples).reversed())

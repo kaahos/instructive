@@ -1,13 +1,24 @@
 package instructive.analyse.aarch64;
 
+import static instructive.disassemble.aarch64.Aarch64Operands.is;
+import static instructive.disassemble.aarch64.Aarch64Operands.isGeneral;
+import static instructive.disassemble.aarch64.Aarch64Operands.isUnsignedInteger;
+import static instructive.disassemble.aarch64.Aarch64Operands.isX;
+import static instructive.disassemble.aarch64.Aarch64Operands.isXOrSp;
+import static instructive.disassemble.aarch64.Aarch64Operands.value;
+
 import instructive.analyse.CardMarkModel;
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.Shift;
+import instructive.disassemble.Operand.Word;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link CardMarkModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
@@ -28,70 +39,74 @@ import java.util.regex.Pattern;
  */
 public final class Aarch64CardMarkModel implements CardMarkModel {
 
-    private static final Pattern SHIFT = Pattern.compile("x\\d+, (x\\d+), #(\\d+)");
-    private static final Pattern MEMORY = Pattern.compile("\\[(x\\d+|sp)(?:, (x\\d+)(?:, lsl #0)?|, #(?:0x[0-9a-f]+|\\d+))?\\]");
-    private static final Pattern MOVE = Pattern.compile("x\\d+, (x\\d+)");
-    private static final Pattern XOR = Pattern.compile("x\\d+, (x\\d+), (x\\d+)");
-    private static final Pattern COMPARE = Pattern.compile("[wx](\\d+), #(0x[0-9a-f]+|\\d+)");
-    private static final Pattern ADD = Pattern.compile("x\\d+, (x\\d+), (x\\d+|#(?:0x[0-9a-f]+|\\d+))");
-
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        String operands = instruction.operands();
+        if (!instruction.hasOperandList()) {
+            return Optional.empty();
+        }
+        int count = instruction.operandCount();
         switch (mnemonic) {
             case "lsr" -> {
-                Matcher shift = SHIFT.matcher(operands);
-                if (shift.matches()) {
-                    int amount = Integer.parseInt(shift.group(2));
+                // "lsr x10, x11, #9"
+                if (count == 3 && isX(instruction.operand(0)) && isX(instruction.operand(1))
+                        && instruction.operand(2) instanceof Immediate shift && shift.format() == Immediate.DECIMAL
+                        && shift.value() >= 0) {
+                    int amount = (int) shift.value();
+                    String source = name(instruction.operand(1));
                     if (amount >= 7 && amount <= 10) {
-                        return Optional.of(new CardIndex(shift.group(1), amount));
+                        return Optional.of(new CardIndex(source, amount));
                     }
                     if (amount >= 20 && amount <= 29) {
-                        return Optional.of(new RegionShift(shift.group(1), amount));
+                        return Optional.of(new RegionShift(source, amount));
                     }
                 }
                 return Optional.empty();
             }
             case "strb", "sturb" -> {
-                if (!operands.startsWith("wzr, ")) {
+                // "strb wzr, [x13, x12]"
+                if (count != 2 || !is(instruction.operand(0), "wzr")) {
                     return Optional.empty();
                 }
-                List<String> address = address(operands.substring("wzr, ".length()));
+                List<String> address = address(instruction.operand(1));
                 return address.isEmpty() ? Optional.empty() : Optional.of(new CardStore(address));
             }
             case "ldrb", "ldrsb", "ldurb", "ldursb" -> {
-                int comma = operands.indexOf(", ");
-                List<String> address = comma < 0 ? List.of() : address(operands.substring(comma + 2));
+                List<String> address = count == 2 ? address(instruction.operand(1)) : List.of();
                 return address.isEmpty() ? Optional.empty() : Optional.of(new CardCheck(address, OptionalLong.empty()));
             }
             case "eor" -> {
-                Matcher xor = XOR.matcher(operands);
-                return xor.matches() ? Optional.of(new Xor(List.of(xor.group(1), xor.group(2)))) : Optional.empty();
+                // "eor x10, x11, x12"
+                return count == 3 && isX(instruction.operand(0)) && isX(instruction.operand(1)) && isX(instruction.operand(2))
+                        ? Optional.of(new Xor(List.of(name(instruction.operand(1)), name(instruction.operand(2)))))
+                        : Optional.empty();
             }
             case "dmb" -> {
-                return operands.equals("ish") || operands.equals("sy") ? Optional.of(new Fence()) : Optional.empty();
+                return count == 1 && instruction.operand(0) instanceof Word option
+                        && (option.text().equals("ish") || option.text().equals("sy")) ? Optional.of(new Fence()) : Optional.empty();
             }
             case "cmp" -> {
-                Matcher compare = COMPARE.matcher(operands);
-                return compare.matches()
-                        ? Optional.of(new Compare("x" + compare.group(1), Long.decode(compare.group(2))))
+                // "cmp w15, #0x2"
+                return count == 2 && isGeneral(instruction.operand(0)) && isUnsignedInteger(instruction.operand(1))
+                        ? Optional.of(new Compare(((Register) instruction.operand(0)).canonical(), value(instruction.operand(1))))
                         : Optional.empty();
             }
             case "add" -> {
-                Matcher add = ADD.matcher(operands);
-                if (!add.matches()) {
+                // "add x10, x11, x12", "add x10, x11, #0x10"
+                if (count != 3 || !isX(instruction.operand(0)) || !isX(instruction.operand(1))) {
                     return Optional.empty();
                 }
-                List<String> sources = new ArrayList<>(List.of(add.group(1)));
-                if (add.group(2).startsWith("x")) {
-                    sources.add(add.group(2));
+                Operand third = instruction.operand(2);
+                if (isX(third)) {
+                    return Optional.of(new Add(new ArrayList<>(List.of(name(instruction.operand(1)), name(third)))));
                 }
-                return Optional.of(new Add(sources));
+                return isUnsignedInteger(third) ? Optional.of(new Add(new ArrayList<>(List.of(name(instruction.operand(1))))))
+                        : Optional.empty();
             }
             case "mov" -> {
-                Matcher move = MOVE.matcher(operands);
-                return move.matches() ? Optional.of(new Move(move.group(1))) : Optional.empty();
+                return count == 2 && isX(instruction.operand(0)) && isX(instruction.operand(1))
+                        ? Optional.of(new Move(name(instruction.operand(1))))
+                        : Optional.empty();
             }
             default -> {
                 return Optional.empty();
@@ -99,16 +114,30 @@ public final class Aarch64CardMarkModel implements CardMarkModel {
         }
     }
 
-    // The registers of a memory operand: "[x6, x11, lsl #0]", "[x13]", "[x13, #0x8]".
-    private static List<String> address(String operand) {
-        Matcher memory = MEMORY.matcher(operand);
-        if (!memory.matches() || memory.group(1).equals("sp")) {
+    private static String name(Operand register) {
+        return ((Register) register).name();
+    }
+
+    // The registers of a memory operand: "[x6, x11, lsl #0]", "[x13]", "[x13, #0x8]"; none
+    // for one based on sp or of another form.
+    private static List<String> address(Operand operand) {
+        if (!(operand instanceof Memory memory) || memory.preIndexed() || !isXOrSp(memory.base())
+                || is(memory.base(), "sp")) {
             return List.of();
         }
-        List<String> registers = new ArrayList<>(List.of(memory.group(1)));
-        if (memory.group(2) != null) {
-            registers.add(memory.group(2));
+        Operand offset = memory.offset();
+        Operand extend = memory.extend();
+        if (offset == null) {
+            return extend == null ? new ArrayList<>(List.of(memory.base().name())) : List.of();
         }
-        return registers;
+        if (isX(offset) && (extend == null || isLsl0(extend))) {
+            return new ArrayList<>(List.of(memory.base().name(), name(offset)));
+        }
+        return isUnsignedInteger(offset) && extend == null ? new ArrayList<>(List.of(memory.base().name())) : List.of();
+    }
+
+    private static boolean isLsl0(Operand operand) {
+        return operand instanceof Shift shift && shift.operation().equals("lsl") && shift.amount() != null
+                && shift.amount().format() == Immediate.DECIMAL && shift.amount().value() == 0;
     }
 }

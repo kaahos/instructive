@@ -190,6 +190,30 @@ public final class InstructionCosts {
     }
 
     /** What {@code instruction} costs, or empty if the model has no cost for its form. */
+    // The last code whose costs were asked for whole, and those costs.
+    private record CodeCosts(List<Instruction> code, Optional<Cost>[] costs) {}
+
+    private volatile CodeCosts lastCode;
+
+    /**
+     * The cost of each of {@code code}'s instructions, by index: shared with the next call
+     * for the same list (the same instance), as a method's schedule and its rules ask in
+     * turn, so callers must not change it.
+     */
+    @SuppressWarnings("unchecked")
+    Optional<Cost>[] of(List<Instruction> code) {
+        CodeCosts last = lastCode;
+        if (last != null && last.code() == code) {
+            return last.costs();
+        }
+        Optional<Cost>[] costs = new Optional[code.size()];
+        for (int i = 0; i < costs.length; i++) {
+            costs[i] = of(code.get(i));
+        }
+        lastCode = new CodeCosts(code, costs);
+        return costs;
+    }
+
     public Optional<Cost> of(Instruction instruction) {
         if (!instruction.isDecoded()) {
             return Optional.empty();

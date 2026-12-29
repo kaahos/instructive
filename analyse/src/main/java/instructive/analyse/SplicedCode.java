@@ -98,6 +98,9 @@ public final class SplicedCode {
 
     private SplicedCode(List<Instruction> instructions, int methodLength, List<Splice> splices, int[] segmentEnds,
             Map<Integer, Integer> continuations) {
+        int[] continuing = new int[instructions.size()];
+        java.util.Arrays.fill(continuing, -1);
+        continuations.forEach((from, to) -> continuing[from] = to);
         this.instructions = List.copyOf(instructions);
         this.methodLength = methodLength;
         this.splices = List.copyOf(splices);
@@ -108,7 +111,7 @@ public final class SplicedCode {
                 spliceOf[i] = s;
             }
         }
-        this.controlFlow = ControlFlowGraph.of(this.instructions, segmentEnds, continuations);
+        this.controlFlow = ControlFlowGraph.of(this.instructions, segmentEnds, continuing);
     }
 
     /**
@@ -191,8 +194,7 @@ public final class SplicedCode {
         if (branch && target.isPresent() && stub.contains(target.getAsLong())) {
             target = OptionalLong.of(target.getAsLong() + shift);
         }
-        return new Instruction(instruction.address() + shift, instruction.length(), instruction.mnemonic(),
-                instruction.operands(), instruction.kind(), target, instruction.encodingLow(), instruction.encodingHigh());
+        return instruction.relocated(instruction.address() + shift, target);
     }
 
     private static long end(Instruction instruction) {

@@ -2,6 +2,7 @@ package instructive.analyse;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
 import instructive.disassemble.RegisterModel;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -11,8 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.ToLongFunction;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Reports hot innermost loops that spill ({@link RegisterSpills}): C2 ran out of registers for the
@@ -53,7 +52,7 @@ public final class RegisterSpillRule {
     /** The default share of a loop's samples its spills need. */
     public static final double DEFAULT_MINIMUM_SPILL_SHARE = 0.2;
 
-    private static final Pattern SLOT = Pattern.compile("\\[[^\\]]*\\]");
+    // Reset for each instruction, not built for it; a rule is applied on one thread.
 
     private final FrameModel frames;
     private final SpillModel moves;
@@ -185,7 +184,7 @@ public final class RegisterSpillRule {
             }
         }
         boolean stackPointerChanges = members.stream()
-                .anyMatch(i -> registers.usage(code.get(i)).writes().contains(frames.stackPointer()));
+                .anyMatch(i -> graph.usage(i).writes().contains(frames.stackPointer()));
         if (!stackPointerChanges) {
             // Each slot's reloads, then each store to a reloaded slot walked back once.
             Map<String, List<Integer>> reloads = new HashMap<>();
@@ -231,13 +230,56 @@ public final class RegisterSpillRule {
     private static boolean isCopy(Instruction instruction) {
         return switch (instruction.mnemonic()) {
             case "mov", "movq", "movd", "vmovq", "vmovd", "fmov", "movaps", "movapd", "vmovaps", "vmovapd" ->
-                    !instruction.operands().contains("#") && !instruction.operands().contains("[");
+                    instruction.hasOperandList() && registersOnly(instruction);
             default -> false;
         };
     }
 
+    // Whether the operands are registers alone: no AArch64 immediate (an x86 one, written
+    // without a #, may be), no memory, no lane.
+    private static boolean registersOnly(Instruction instruction) {
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            if (!registerOnly(instruction.operand(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean registerOnly(Operand operand) {
+        return operand instanceof Operand.Register r && r.lane() < 0
+                || operand instanceof Operand.RegisterList list && list.lane() < 0
+                || operand instanceof Operand.Shift shift && shift.amount() == null
+                || operand instanceof Operand.Label
+                || operand instanceof Operand.Immediate immediate && immediate.text().indexOf('#') < 0
+                || operand instanceof Operand.Masked masked && (masked.operand() == null || registerOnly(masked.operand()))
+                || operand instanceof Operand.Word word && word.text().indexOf('#') < 0 && word.text().indexOf('[') < 0;
+    }
+
+    // The first bracketed part of the operands: a memory operand without its writeback,
+    // "[sp, #0x10]", or a lane, "[1]".
     private static String slot(Instruction instruction) {
-        Matcher matcher = SLOT.matcher(instruction.operands());
-        return matcher.find() ? matcher.group() : null;
+        if (instruction.hasOperandList()) {
+            for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+                Operand operand = instruction.operand(i);
+                if (operand instanceof Operand.Register register && register.lane() >= 0) {
+                    return "[" + register.lane() + "]";
+                }
+                if (operand instanceof Operand.RegisterList list && list.lane() >= 0) {
+                    return "[" + list.lane() + "]";
+                }
+                if (operand instanceof Operand.Memory memory) {
+                    String text = memory.text();
+                    return memory.preIndexed() ? text.substring(0, text.length() - 1) : text;
+                }
+                if (operand instanceof Operand.Masked masked) {
+                    operand = masked.operand();
+                }
+                if (operand instanceof Operand.Pointer pointer) {
+                    return pointer.address();
+                }
+            }
+        }
+        return null;
     }
 }

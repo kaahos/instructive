@@ -3,12 +3,11 @@ package instructive.analyse.aarch64;
 import instructive.analyse.VectorisationModel;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.aarch64.Aarch64Operands;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link VectorisationModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
@@ -39,104 +38,127 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
             "ldr", "ldur", "ldrb", "ldurb", "ldrh", "ldurh", "ldrsb", "ldursb", "ldrsh", "ldursh", "ldrsw", "ldursw");
     private static final Set<String> STORES = Set.of("str", "stur", "strb", "sturb", "strh", "sturh");
     private static final Set<String> REDUCTIONS = Set.of("add", "and", "orr", "eor");
-    // "ldp w12, w11, [x1, #0x10]": two registers of one kind, an immediate offset, no writeback.
-    private static final Pattern LOAD_PAIR = Pattern.compile(
-            "([wxsd])(\\d+), \\1(\\d+), \\[([wx]\\d+)(?:, #(-?0x[0-9a-f]+|-?\\d+))?\\]");
-
     private static final Set<InstructionKind> LOAD_OR_STORE = Set.of(InstructionKind.LOAD, InstructionKind.STORE);
-
-    private static final Pattern REGISTER = Pattern.compile("\\b(?:[wxbhsdq]\\d+|[wx]zr|sp)\\b");
-    // A memory operand with an immediate offset, or none: "[x11, #0x28]", "[x11]", "[sp, #0x8]".
-    private static final Pattern ADDRESS = Pattern.compile("\\[([wx]\\d+|sp)(?:, #(-?0x[0-9a-f]+|-?\\d+))?\\]$");
-    // Two registers combined into a third, all of one width: "add w13, w0, w12".
-    private static final Pattern THREE_REGISTERS = Pattern.compile("([wx])\\d+, \\1\\d+, \\1\\d+");
 
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        String operands = instruction.operands();
+        if (!instruction.hasOperandList()) {
+            return Optional.empty();
+        }
         if (mnemonic.equals("ldp")) {
-            return loadPair(operands);
+            return loadPair(instruction);
         }
         if (LOADS.contains(mnemonic) || STORES.contains(mnemonic)) {
-            Matcher address = ADDRESS.matcher(operands);
+            instructive.disassemble.Operand.Memory address = address(instruction);
             int size = elementSize(instruction);
-            List<String> registers = registers(operands);
-            if (!address.find() || size == 0 || size == 16 || registers.isEmpty()) {
+            List<instructive.disassemble.Operand.Register> registers = ScalarRegisters.of(instruction);
+            if (address == null || size == 0 || size == 16 || registers.isEmpty()) {
                 return Optional.empty();
             }
-            long displacement = address.group(2) == null ? 0 : Long.decode(address.group(2));
-            String data = registers.get(0);
-            if (address.group(1).equals("sp")) {
+            long displacement = address.offset() == null ? 0 : Aarch64Operands.value(address.offset());
+            instructive.disassemble.Operand.Register data = registers.get(0);
+            boolean zero = data.name().endsWith("zr");
+            if (Aarch64Operands.is(address.base(), "sp")) {
                 StackSlot slot = new StackSlot(size, displacement);
                 if (LOADS.contains(mnemonic)) {
                     return Optional.of(new Reload(slot));
                 }
-                return data.endsWith("zr") ? Optional.empty() : Optional.of(new Spill(canonical(data), slot));
+                return zero ? Optional.empty() : Optional.of(new Spill(data.canonical(), slot));
             }
-            Memory memory = new Memory(size, displacement, mnemonic + " " + operands.charAt(0));
+            Memory memory = new Memory(size, displacement, mnemonic + " " + Aarch64Operands.firstChar(instruction));
             if (LOADS.contains(mnemonic)) {
                 return Optional.of(new Load(memory));
             }
-            return data.endsWith("zr") ? Optional.empty() : Optional.of(new Store(canonical(data), memory));
+            return zero ? Optional.empty() : Optional.of(new Store(data.canonical(), memory));
         }
-        List<String> registers = registers(operands);
-        if (MOVES.contains(mnemonic) && registers.size() == 2 && !operands.contains("#") && !registers.get(1).endsWith("zr")) {
-            return Optional.of(new Move(canonical(registers.get(1))));
+        List<instructive.disassemble.Operand.Register> registers = ScalarRegisters.of(instruction);
+        if (MOVES.contains(mnemonic) && registers.size() == 2 && !ScalarRegisters.hasHash(instruction)
+                && !registers.get(1).name().endsWith("zr")) {
+            return Optional.of(new Move(registers.get(1).canonical()));
         }
         boolean vectorisable = VECTORISABLE.contains(mnemonic)
-                || (NARROW_ONLY.contains(mnemonic) && operands.startsWith("w"));
-        if (!vectorisable || registers.isEmpty() || registers.get(0).equals("sp")) {
+                || (NARROW_ONLY.contains(mnemonic) && Aarch64Operands.firstChar(instruction) == 'w');
+        if (!vectorisable || registers.isEmpty() || registers.get(0).name().equals("sp")) {
             return Optional.empty();
         }
         // The text with the destination replaced by its width and each source by "_".
-        StringBuilder shape = new StringBuilder(mnemonic).append(' ');
-        List<Operand> sources = new ArrayList<>();
-        Matcher matcher = REGISTER.matcher(operands);
-        boolean destination = true;
-        while (matcher.find()) {
-            String token = matcher.group();
-            String replacement;
-            if (destination) {
-                replacement = token.substring(0, 1);
-                destination = false;
-            } else if (token.endsWith("zr")) {
-                replacement = token;
-            } else if (token.equals("sp")) {
-                return Optional.empty();
-            } else {
-                replacement = "_";
-                sources.add(new Register(canonical(token)));
-            }
-            matcher.appendReplacement(shape, Matcher.quoteReplacement(replacement));
-        }
-        matcher.appendTail(shape);
-        return Optional.of(new Compute(shape.toString(), sources));
-    }
-
-    // Two adjacent elements loaded by "ldp", each as a single "ldr" of its register would load it.
-    private static Optional<Operation> loadPair(String operands) {
-        Matcher pair = LOAD_PAIR.matcher(operands);
-        if (!pair.matches()) {
+        List<String> names = new ArrayList<>();
+        String shape = ScalarRegisters.shape(instruction, names);
+        if (shape == null) {
             return Optional.empty();
         }
-        String kind = pair.group(1);
-        int size = kind.equals("w") || kind.equals("s") ? 4 : 8;
-        long displacement = pair.group(5) == null ? 0 : Long.decode(pair.group(5));
+        List<Operand> sources = new ArrayList<>(names.size());
+        for (String name : names) {
+            sources.add(new Register(name));
+        }
+        return Optional.of(new Compute(shape, sources));
+    }
+
+    // The memory operand ending the instruction, with an integer offset or none:
+    // "[x11, #0x28]", "[x11]", "[sp, #0x8]"; null if there is none.
+    private static instructive.disassemble.Operand.Memory address(Instruction instruction) {
+        int count = instruction.operandCount();
+        if (count == 0 || !(instruction.operand(count - 1) instanceof instructive.disassemble.Operand.Memory memory)
+                || !(Aarch64Operands.isGeneral(memory.base()) || Aarch64Operands.is(memory.base(), "sp"))
+                || memory.extend() != null || memory.preIndexed()
+                || memory.offset() != null && !Aarch64Operands.isInteger(memory.offset())) {
+            return null;
+        }
+        return memory;
+    }
+
+    // Two adjacent elements loaded by "ldp w12, w11, [x1, #0x10]", two registers of one kind
+    // with an immediate offset and no writeback: each as a single "ldr" of its register would
+    // load it.
+    private static Optional<Operation> loadPair(Instruction instruction) {
+        if (instruction.operandCount() != 3
+                || !(instruction.operand(0) instanceof instructive.disassemble.Operand.Register first)
+                || !(instruction.operand(1) instanceof instructive.disassemble.Operand.Register second)
+                || !(instruction.operand(2) instanceof instructive.disassemble.Operand.Memory address)
+                || first.bank() != second.bank() || "wxsd".indexOf(first.bank()) < 0 || !numbered(first)
+                || !numbered(second) || !Aarch64Operands.isGeneral(address.base()) || address.extend() != null
+                || address.preIndexed() || address.offset() != null && !Aarch64Operands.isInteger(address.offset())) {
+            return Optional.empty();
+        }
+        char kind = first.bank();
+        int size = kind == 'w' || kind == 's' ? 4 : 8;
+        long displacement = address.offset() == null ? 0 : Aarch64Operands.value(address.offset());
         String shape = "ldr " + kind;
-        return Optional.of(new LoadPair(canonical(kind + pair.group(2)), new Memory(size, displacement, shape),
-                canonical(kind + pair.group(3)), new Memory(size, displacement + size, shape)));
+        return Optional.of(new LoadPair(first.canonical(), new Memory(size, displacement, shape), second.canonical(),
+                new Memory(size, displacement + size, shape)));
+    }
+
+    // A register written as its bank's letter and a number: not a zero register or sp.
+    private static boolean numbered(instructive.disassemble.Operand.Register register) {
+        return register.suffix().isEmpty() && register.canonical() != null && !register.name().endsWith("sp");
     }
 
     @Override
     public Optional<String> reduction(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        String operands = instruction.operands();
-        boolean associative = REDUCTIONS.contains(mnemonic) || (mnemonic.equals("mul") && operands.startsWith("w"));
-        if (!associative || !THREE_REGISTERS.matcher(operands).matches() || operands.contains("zr")) {
+        if (!instruction.hasOperandList()) {
             return Optional.empty();
         }
-        return Optional.of(mnemonic + " " + operands.charAt(0));
+        boolean associative = REDUCTIONS.contains(mnemonic)
+                || (mnemonic.equals("mul") && Aarch64Operands.firstChar(instruction) == 'w');
+        // "add w13, w0, w12": two registers combined into a third, all of one width.
+        if (!associative || instruction.operandCount() != 3) {
+            return Optional.empty();
+        }
+        char width = 0;
+        for (int i = 0; i < 3; i++) {
+            instructive.disassemble.Operand operand = instruction.operand(i);
+            if (!Aarch64Operands.isGeneral(operand)) {
+                return Optional.empty();
+            }
+            char bank = ((instructive.disassemble.Operand.Register) operand).bank();
+            if (i > 0 && bank != width) {
+                return Optional.empty();
+            }
+            width = bank;
+        }
+        return Optional.of(mnemonic + " " + width);
     }
 
     @Override
@@ -144,28 +166,21 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
         // Vector arithmetic, and loads and stores of whole vector registers ("ldr q16",
         // SVE's "ldr z16" and predicates), structures of them ("ld1 { v0.4s, v1.4s }") and
         // SVE's vectors ("ld1w { z16.s }").
-        String operands = instruction.operands();
-        return instruction.kind() == InstructionKind.SIMD || (LOAD_OR_STORE.contains(instruction.kind())
-                && (operands.startsWith("q") || operands.startsWith("v") || operands.startsWith("z")
-                        || operands.startsWith("p") || operands.startsWith("{ v") || operands.startsWith("{ z")));
-    }
-
-    private static List<String> registers(String operands) {
-        List<String> found = new ArrayList<>();
-        Matcher matcher = REGISTER.matcher(operands);
-        while (matcher.find()) {
-            found.add(matcher.group());
+        if (instruction.kind() == InstructionKind.SIMD) {
+            return true;
         }
-        return found;
-    }
-
-    // The canonical name of a register, as Aarch64RegisterModel gives it.
-    private static String canonical(String register) {
-        return switch (register.charAt(0)) {
-            case 'w', 'x' -> "x" + register.substring(1);
-            case 'b', 'h', 's', 'd', 'q' -> "v" + register.substring(1);
-            default -> register;
-        };
+        if (!LOAD_OR_STORE.contains(instruction.kind()) || !instruction.hasOperandList()) {
+            return false;
+        }
+        char first = Aarch64Operands.firstChar(instruction);
+        if (first == 'q' || first == 'v' || first == 'z' || first == 'p') {
+            return true;
+        }
+        if (instruction.operand(0) instanceof instructive.disassemble.Operand.RegisterList list) {
+            char bank = list.registers()[0].bank();
+            return bank == 'v' || bank == 'z';
+        }
+        return false;
     }
 
     // The size of the element a single-register load or store moves, or 0 if unknown.
@@ -180,8 +195,7 @@ public final class Aarch64VectorisationModel implements VectorisationModel {
         if (mnemonic.endsWith("h")) {
             return 2;
         }
-        String operands = instruction.operands();
-        return switch (operands.isEmpty() ? ' ' : operands.charAt(0)) {
+        return switch (Aarch64Operands.firstChar(instruction)) {
             case 'b' -> 1;
             case 'h' -> 2;
             case 'w', 's' -> 4;

@@ -3,7 +3,7 @@ package instructive.analyse.x86;
 import instructive.analyse.CheckModel;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
-import instructive.disassemble.x86.X86RegisterModel;
+import instructive.disassemble.x86.X86Registers;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -34,7 +34,6 @@ import java.util.Set;
  * ({@code [r12 + 8*r11 + 0xc]}, or {@code [8*r11 + 0xc]} when the heap's base is 0).
  */
 public final class X86CheckModel implements CheckModel {
-
     private static final Set<String> ZERO_BRANCHES = Set.of("je", "jne", "jbe", "ja");
     private static final Set<String> UNSIGNED = Set.of("jae", "ja", "jbe", "jb");
     private static final Set<String> DERIVING = Set.of("mov", "shl", "add", "lea");
@@ -45,10 +44,10 @@ public final class X86CheckModel implements CheckModel {
         if (branch == 0 || !ZERO_BRANCHES.contains(code.get(branch).mnemonic())) {
             return OptionalInt.empty();
         }
+        // "test rax, rax"
         Instruction test = code.get(branch - 1);
-        List<String> operands = X86RegisterModel.split(test.operands());
-        if (!test.mnemonic().equals("test") || operands.size() != 2 || !operands.get(0).equals(operands.get(1))
-                || !X86Address.isGeneralRegister(operands.get(0))) {
+        if (!test.mnemonic().equals("test") || !test.hasOperandList() || test.operandCount() != 2
+                || test.operand(0) != test.operand(1) || !X86Address.isGeneralRegister(test.operand(0))) {
             return OptionalInt.empty();
         }
         return OptionalInt.of(branch - 1);
@@ -60,38 +59,44 @@ public final class X86CheckModel implements CheckModel {
             return Optional.empty();
         }
         Instruction compare = code.get(branch - 1);
-        List<String> operands = X86RegisterModel.split(compare.operands());
-        if (!compare.mnemonic().equals("cmp") || operands.size() != 2 || !X86Address.isGeneralRegister(operands.get(0)) || !X86Address.isGeneralRegister(operands.get(1))) {
+        if (!compare.mnemonic().equals("cmp") || !compare.hasOperandList() || compare.operandCount() != 2
+                || !X86Address.isGeneralRegister(compare.operand(0)) || !X86Address.isGeneralRegister(compare.operand(1))) {
             return Optional.empty();
         }
-        return Optional.of(List.of(X86RegisterModel.canonical(operands.get(0)), X86RegisterModel.canonical(operands.get(1))));
+        return Optional.of(List.of(X86Registers.canonical(compare.operand(0)), X86Registers.canonical(compare.operand(1))));
     }
 
     @Override
     public OptionalInt trapRequest(Instruction instruction) {
-        List<String> operands = X86RegisterModel.split(instruction.operands());
-        if (!instruction.mnemonic().equals("mov") || operands.size() != 2 || !operands.get(0).equals("esi")
-                || !operands.get(1).matches("0x[0-9a-f]{1,8}")) {
+        // "mov esi, 0xffffffe4"
+        if (!instruction.mnemonic().equals("mov") || !instruction.hasOperandList() || instruction.operandCount() != 2
+                || !X86Operands.is(instruction.operand(0), "esi")
+                || !X86Operands.isUnsignedImmediate(instruction.operand(1))) {
             return OptionalInt.empty();
         }
-        int request = (int) Long.parseLong(operands.get(1).substring(2), 16);
+        long value = X86Operands.value(instruction.operand(1));
+        if (value < 0 || value > 0xFFFF_FFFFL) {
+            return OptionalInt.empty();
+        }
+        int request = (int) value;
         return request < 0 ? OptionalInt.of(request) : OptionalInt.empty();
     }
 
     @Override
     public boolean popsFrame(Instruction instruction) {
-        return instruction.mnemonic().equals("pop") && instruction.operands().equals("rbp");
+        return instruction.mnemonic().equals("pop") && instruction.hasOperandList() && instruction.operandCount() == 1
+                && X86Operands.is(instruction.operand(0), "rbp");
     }
 
     @Override
     public Set<String> dereferences(Instruction instruction) {
         if (instruction.mnemonic().equals("lea") || instruction.mnemonic().equals("nop")
-                || instruction.kind() == InstructionKind.PREFETCH) {
+                || instruction.kind() == InstructionKind.PREFETCH || !instruction.hasOperandList()) {
             return Set.of();
         }
         Set<String> registers = new HashSet<>();
-        for (String operand : X86RegisterModel.split(instruction.operands())) {
-            X86Address.parse(operand).ifPresent(address -> {
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            X86Address.of(instruction.operand(i)).ifPresent(address -> {
                 if (address.base() != null && !address.base().equals(HEAP_BASE)) {
                     registers.add(address.base());
                 }
@@ -110,7 +115,6 @@ public final class X86CheckModel implements CheckModel {
             return false;
         }
         // A computation on registers, not a load of a value from memory.
-        return instruction.mnemonic().equals("lea")
-                || X86RegisterModel.split(instruction.operands()).stream().noneMatch(X86RegisterModel::isMemory);
+        return instruction.mnemonic().equals("lea") || !instruction.hasOperandList() || !X86Operands.hasMemory(instruction);
     }
 }

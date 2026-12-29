@@ -2,16 +2,10 @@ package instructive.analyse;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
-import java.util.Collections;
-import java.util.Deque;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 
 /**
  * The basic blocks of a method's instructions and the control flow between them, with
@@ -44,13 +38,38 @@ public final class ControlFlowGraph {
     /**
      * A straight run of instructions [{@code start}, {@code end}).
      *
+     * <p>The edge arrays are the graph's own, not copies, so callers must not change them.
+     *
      * @param successors   blocks control can continue to, in no particular order
      * @param predecessors blocks control can come from
      */
-    public record BasicBlock(int index, int start, int end, List<Integer> successors, List<Integer> predecessors) {
-        public BasicBlock {
-            successors = List.copyOf(successors);
-            predecessors = List.copyOf(predecessors);
+    public record BasicBlock(int index, int start, int end, int[] successors, int[] predecessors) {
+        /** Whether control can continue from this block to {@code block}. */
+        public boolean hasSuccessor(int block) {
+            for (int successor : successors) {
+                if (successor == block) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof BasicBlock other && index == other.index && start == other.start && end == other.end
+                    && Arrays.equals(successors, other.successors) && Arrays.equals(predecessors, other.predecessors);
+        }
+
+        @Override
+        public int hashCode() {
+            return ((index * 31 + start) * 31 + end) * 31 + Arrays.hashCode(successors) * 31
+                    + Arrays.hashCode(predecessors);
+        }
+
+        @Override
+        public String toString() {
+            return "BasicBlock[index=" + index + ", start=" + start + ", end=" + end + ", successors="
+                    + Arrays.toString(successors) + ", predecessors=" + Arrays.toString(predecessors) + "]";
         }
     }
 
@@ -98,10 +117,13 @@ public final class ControlFlowGraph {
     private final int[] segmentOfBlock;
     private final BitSet patchedEntries;
     private final int[] dominator;
+    // Each instruction's address, ascending (the code is in address order).
+    private final long[] addresses;
 
-    private ControlFlowGraph(List<Instruction> instructions, List<BasicBlock> blocks, int[] blockOf,
+    private ControlFlowGraph(List<Instruction> instructions, long[] addresses, List<BasicBlock> blocks, int[] blockOf,
             int[] segmentOfBlock, BitSet patchedEntries) {
         this.instructions = instructions;
+        this.addresses = addresses;
         this.patchedEntries = patchedEntries;
         this.blocks = blocks;
         this.blockOf = blockOf;
@@ -163,8 +185,10 @@ public final class ControlFlowGraph {
      */
     public boolean runsEveryIteration(int block, Loop loop) {
         boolean latch = false;
-        for (int b = loop.blocks().nextSetBit(0); b >= 0; b = loop.blocks().nextSetBit(b + 1)) {
-            if (blocks.get(b).successors().contains(loop.header())) {
+        // The loop's own set, not a copy of it (blocks() copies): only read.
+        BitSet members = loop.blocks;
+        for (int b = members.nextSetBit(0); b >= 0; b = members.nextSetBit(b + 1)) {
+            if (blocks.get(b).hasSuccessor(loop.header())) {
                 latch = true;
                 if (!dominates(block, b)) {
                     return false;
@@ -176,7 +200,7 @@ public final class ControlFlowGraph {
 
     /** The control flow graph of {@code instructions}, which must be in address order. */
     public static ControlFlowGraph of(List<Instruction> instructions) {
-        return of(instructions, new int[] {instructions.size()}, Map.of());
+        return of(instructions, new int[] {instructions.size()}, null);
     }
 
     /**
@@ -184,18 +208,19 @@ public final class ControlFlowGraph {
      * that are each code of their own (a method, then copies of the stubs it calls, as
      * {@link SplicedCode} lays them out): {@code segmentEnds} are their ends, ascending, the
      * last the instructions' size. Control never falls through from one segment into the
-     * next, and a direct branch only reaches its own segment. {@code continuations} gives
-     * instructions that continue at another instruction instead of the next or nowhere: a
+     * next, and a direct branch only reaches its own segment. {@code continuations} gives,
+     * by instruction (-1 for none; null for none at all), where an instruction continues
+     * instead of the next or nowhere: a
      * call at the copy of its callee, the copy's returns after the call. Each ends its
      * block, and its continuation starts one; a call with a continuation also starts its
      * own block, so a spliced stub's block starts with the call that enters it.
      */
-    static ControlFlowGraph of(List<Instruction> instructions, int[] segmentEnds, Map<Integer, Integer> continuations) {
+    static ControlFlowGraph of(List<Instruction> instructions, int[] segmentEnds, int[] continuations) {
         List<Instruction> code = List.copyOf(instructions);
         int size = code.size();
-        Map<Long, Integer> indexOf = new HashMap<>();
+        long[] addresses = new long[size];
         for (int i = 0; i < size; i++) {
-            indexOf.put(code.get(i).address(), i);
+            addresses[i] = code.get(i).address();
         }
         // Where control goes from each instruction other than by falling through: a direct
         // branch's target in its own segment, and any continuation.
@@ -208,13 +233,13 @@ public final class ControlFlowGraph {
             }
             segmentEnd[i] = segmentEnds[segment];
             Instruction instruction = code.get(i);
-            Integer target = branchTarget(instruction, indexOf);
-            boolean inSegment = target != null && target >= (segment == 0 ? 0 : segmentEnds[segment - 1])
+            int target = branchTarget(instruction, addresses);
+            boolean inSegment = target >= 0 && target >= (segment == 0 ? 0 : segmentEnds[segment - 1])
                     && target < segmentEnd[i];
-            Integer continuation = continuations.get(i);
-            jumps[i] = inSegment && continuation != null ? new int[] {target, continuation}
+            int continuation = continuations == null ? -1 : continuations[i];
+            jumps[i] = inSegment && continuation >= 0 ? new int[] {target, continuation}
                     : inSegment ? new int[] {target}
-                    : continuation != null ? new int[] {continuation}
+                    : continuation >= 0 ? new int[] {continuation}
                     : new int[0];
             for (int jump : jumps[i]) {
                 targeted[jump] = true;
@@ -241,8 +266,9 @@ public final class ControlFlowGraph {
         boolean[] leader = new boolean[size];
         for (int i = 0; i < size; i++) {
             Instruction instruction = code.get(i);
-            fallsThrough[i] = continuations.get(i) == null && fallsThrough(instruction) && i + 1 < segmentEnd[i];
-            leader[i] |= i == 0 || (continuations.containsKey(i) && isCall(instruction));
+            boolean continues = continuations != null && continuations[i] >= 0;
+            fallsThrough[i] = !continues && fallsThrough(instruction) && i + 1 < segmentEnd[i];
+            leader[i] |= i == 0 || (continues && isCall(instruction));
             for (int jump : jumps[i]) {
                 leader[jump] = true;
             }
@@ -259,46 +285,77 @@ public final class ControlFlowGraph {
             blockOf[i] = ranges.size() - 1;
             ranges.get(ranges.size() - 1)[1] = i + 1;
         }
-        List<List<Integer>> successors = new ArrayList<>();
-        List<List<Integer>> predecessors = new ArrayList<>();
-        for (int b = 0; b < ranges.size(); b++) {
-            successors.add(new ArrayList<>());
-            predecessors.add(new ArrayList<>());
-        }
-        for (int b = 0; b < ranges.size(); b++) {
+        // Edges: each block's successors in the order found (its jumps, then falling through),
+        // each once, and each block's predecessors in the order their edges were found.
+        int blockCount = ranges.size();
+        int[][] successors = new int[blockCount][];
+        int[] predecessorCount = new int[blockCount];
+        int[] found = new int[3];
+        for (int b = 0; b < blockCount; b++) {
             int last = ranges.get(b)[1] - 1;
+            int count = 0;
             for (int jump : jumps[last]) {
-                addEdge(successors, predecessors, b, blockOf[jump]);
+                count = addEdge(found, count, blockOf[jump]);
             }
             if (fallsThrough[last]) {
-                addEdge(successors, predecessors, b, blockOf[last + 1]);
+                count = addEdge(found, count, blockOf[last + 1]);
+            }
+            successors[b] = count == 0 ? NO_BLOCKS : Arrays.copyOf(found, count);
+            for (int s : successors[b]) {
+                predecessorCount[s]++;
+            }
+        }
+        int[][] predecessors = new int[blockCount][];
+        for (int b = 0; b < blockCount; b++) {
+            predecessors[b] = predecessorCount[b] == 0 ? NO_BLOCKS : new int[predecessorCount[b]];
+            predecessorCount[b] = 0;
+        }
+        for (int b = 0; b < blockCount; b++) {
+            for (int s : successors[b]) {
+                predecessors[s][predecessorCount[s]++] = b;
             }
         }
         List<BasicBlock> blocks = new ArrayList<>();
         int[] segmentOfBlock = new int[ranges.size()];
         for (int b = 0, segment = 0; b < ranges.size(); b++) {
-            blocks.add(new BasicBlock(b, ranges.get(b)[0], ranges.get(b)[1], successors.get(b), predecessors.get(b)));
+            blocks.add(new BasicBlock(b, ranges.get(b)[0], ranges.get(b)[1], successors[b], predecessors[b]));
             while (ranges.get(b)[0] >= segmentEnds[segment]) {
                 segment++;
             }
             segmentOfBlock[b] = segment;
         }
-        return new ControlFlowGraph(code, List.copyOf(blocks), blockOf, segmentOfBlock, patchedEntries);
+        return new ControlFlowGraph(code, addresses, List.copyOf(blocks), blockOf, segmentOfBlock, patchedEntries);
     }
 
-    private static void addEdge(List<List<Integer>> successors, List<List<Integer>> predecessors, int from, int to) {
-        if (!successors.get(from).contains(to)) {
-            successors.get(from).add(to);
-            predecessors.get(to).add(from);
+    private static final int[] NO_BLOCKS = {};
+
+    // Adds an edge to `to` to the `count` found so far unless already there; the new count.
+    private static int addEdge(int[] found, int count, int to) {
+        for (int k = 0; k < count; k++) {
+            if (found[k] == to) {
+                return count;
+            }
         }
+        found[count] = to;
+        return count + 1;
     }
 
-    // The index of a direct branch's target, if it is one of the instructions.
-    private static Integer branchTarget(Instruction instruction, Map<Long, Integer> indexOf) {
+    // The index of a direct branch's target, if it is one of the instructions, else -1.
+    private static int branchTarget(Instruction instruction, long[] addresses) {
         if (instruction.kind() != InstructionKind.BRANCH && instruction.kind() != InstructionKind.CONDITIONAL_BRANCH) {
-            return null;
+            return -1;
         }
-        return instruction.branchTarget().isPresent() ? indexOf.get(instruction.branchTarget().getAsLong()) : null;
+        return instruction.branchTarget().isPresent() ? indexOf(addresses, instruction.branchTarget().getAsLong()) : -1;
+    }
+
+    private static int indexOf(long[] addresses, long address) {
+        int index = java.util.Arrays.binarySearch(addresses, address);
+        return index >= 0 ? index : -1;
+    }
+
+    /** The index of the instruction at {@code address}, or -1 if none starts there. */
+    public int indexOfAddress(long address) {
+        return indexOf(addresses, address);
     }
 
     private static boolean isCall(Instruction instruction) {
@@ -325,37 +382,43 @@ public final class ControlFlowGraph {
             int[] postorder) {
         int size = blocks.size();
         boolean[] visited = new boolean[size];
-        List<Integer> finished = new ArrayList<>(size);
+        // Blocks in reverse postorder, filled from the end as they finish.
+        int[] order = new int[size];
+        int finished = 0;
         int visits = 0;
+        // The search's stack: each frame's block and the next of its successors to try.
+        int[] stackBlock = new int[size];
+        int[] stackNext = new int[size];
         for (int root = 0; root < size; root++) {
             if (visited[root]) {
                 continue;
             }
-            Deque<int[]> stack = new ArrayDeque<>();
-            stack.push(new int[] {root, 0});
+            int depth = 0;
+            stackBlock[depth] = root;
+            stackNext[depth++] = 0;
             visited[root] = true;
             rootOf[root] = root;
             preorder[root] = visits++;
-            while (!stack.isEmpty()) {
-                int[] frame = stack.peek();
-                List<Integer> successors = blocks.get(frame[0]).successors();
-                if (frame[1] < successors.size()) {
-                    int next = successors.get(frame[1]++);
+            while (depth > 0) {
+                int top = depth - 1;
+                int[] successors = blocks.get(stackBlock[top]).successors();
+                if (stackNext[top] < successors.length) {
+                    int next = successors[stackNext[top]++];
                     if (!visited[next]) {
                         visited[next] = true;
-                        rootOf[next] = rootOf[frame[0]];
+                        rootOf[next] = rootOf[stackBlock[top]];
                         preorder[next] = visits++;
-                        stack.push(new int[] {next, 0});
+                        stackBlock[depth] = next;
+                        stackNext[depth++] = 0;
                     }
                 } else {
-                    int block = stack.pop()[0];
-                    postorder[block] = finished.size();
-                    finished.add(block);
+                    int block = stackBlock[--depth];
+                    postorder[block] = finished;
+                    order[size - 1 - finished++] = block;
                 }
             }
         }
-        Collections.reverse(finished);
-        return finished.stream().mapToInt(Integer::intValue).toArray();
+        return order;
     }
 
     // Block 0, unless it is a trap nothing reaches and that leads nowhere (an OSR
@@ -365,7 +428,7 @@ public final class ControlFlowGraph {
             return 0;
         }
         BasicBlock first = blocks.get(0);
-        boolean deadTrap = first.predecessors().isEmpty() && first.successors().isEmpty()
+        boolean deadTrap = first.predecessors().length == 0 && first.successors().length == 0
                 && instructions.subList(first.start(), first.end()).stream()
                         .allMatch(instruction -> instruction.kind() == InstructionKind.EXCEPTION);
         if (deadTrap) {
@@ -465,7 +528,9 @@ public final class ControlFlowGraph {
     // (list-add's hottest loop would be +0x90, not +0x350), and a Snappy decoder's fast loop
     // shares its header with an outer cycle through the general path's arraycopy call.
     private List<Loop> findLoops() {
-        Map<Integer, BitSet> loopBlocks = new TreeMap<>();
+        // By header: the union of the cycles kept.
+        BitSet[] loopBlocks = new BitSet[blocks.size()];
+        int[] work = new int[blocks.size()];
         for (BasicBlock block : blocks) {
             for (int header : block.successors()) {
                 if (!isRetreating(block.index(), header)) {
@@ -473,26 +538,35 @@ public final class ControlFlowGraph {
                 }
                 BitSet cycle = new BitSet();
                 cycle.set(header);
-                Deque<Integer> work = new ArrayDeque<>();
+                // Each block is set before it is pushed, so the stack holds each at most once.
+                int pending = 0;
                 if (!cycle.get(block.index())) {
                     cycle.set(block.index());
-                    work.push(block.index());
+                    work[pending++] = block.index();
                 }
-                while (!work.isEmpty()) {
-                    for (int predecessor : blocks.get(work.pop()).predecessors()) {
+                while (pending > 0) {
+                    for (int predecessor : blocks.get(work[--pending]).predecessors()) {
                         if (!cycle.get(predecessor) && descends(header, predecessor)) {
                             cycle.set(predecessor);
-                            work.push(predecessor);
+                            work[pending++] = predecessor;
                         }
                     }
                 }
                 if (dominatesAll(header, cycle) || cycle.stream().noneMatch(this::calls)) {
-                    loopBlocks.computeIfAbsent(header, h -> new BitSet()).or(cycle);
+                    if (loopBlocks[header] == null) {
+                        loopBlocks[header] = new BitSet();
+                    }
+                    loopBlocks[header].or(cycle);
                 }
             }
         }
+        // In order of header, as the loops are numbered.
         List<Loop> loops = new ArrayList<>();
-        loopBlocks.forEach((header, blocks) -> loops.add(new Loop(header, blocks, dominatesAll(header, blocks))));
+        for (int header = 0; header < loopBlocks.length; header++) {
+            if (loopBlocks[header] != null) {
+                loops.add(new Loop(header, loopBlocks[header], dominatesAll(header, loopBlocks[header])));
+            }
+        }
         return List.copyOf(loops);
     }
 

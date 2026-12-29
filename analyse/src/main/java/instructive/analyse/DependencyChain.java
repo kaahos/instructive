@@ -63,8 +63,10 @@ public record DependencyChain(
     }
 
     public DependencyChain {
-        instructions = List.copyOf(instructions);
-        criticalPath = List.copyOf(criticalPath);
+        // A straight-line chain is its own critical path: one list, copied once.
+        List<Instruction> copied = List.copyOf(instructions);
+        criticalPath = criticalPath == instructions ? copied : List.copyOf(criticalPath);
+        instructions = copied;
     }
 
     /** The number of instructions in the chain. */

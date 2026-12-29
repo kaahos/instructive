@@ -2,11 +2,9 @@ package instructive.analyse;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.RegisterModel;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.List;
 import java.util.function.ToLongFunction;
 
@@ -148,25 +146,37 @@ public final class PrePostLoopRule {
     // Whether an instruction of "user" takes a value written in "writer": directly, carried out
     // of the writer round its back-edge, or through instructions outside innermost loops.
     private static boolean feeds(DependencyGraph graph, BitSet user, BitSet writer, BitSet inLeaves) {
-        Deque<Integer> work = new ArrayDeque<>();
+        // A stack: the user's instructions, then each dependency outside the leaves once.
+        int[] work = new int[Math.max(8, user.cardinality() * 2)];
+        int pending = 0;
         BitSet seen = new BitSet();
         for (int i = user.nextSetBit(0); i >= 0; i = user.nextSetBit(i + 1)) {
-            work.push(i);
+            if (pending == work.length) {
+                work = java.util.Arrays.copyOf(work, pending * 2);
+            }
+            work[pending++] = i;
         }
-        while (!work.isEmpty()) {
-            int i = work.pop();
-            for (int dependency : graph.carriedWritersOf(i)) {
+        while (pending > 0) {
+            int i = work[--pending];
+            Relation carriedRows = graph.carriedWriters();
+            for (int wk = carriedRows.start(i), wEnd = carriedRows.end(i); wk < wEnd; wk++) {
+                int dependency = carriedRows.value(wk);
                 if (writer.get(dependency)) {
                     return true;
                 }
             }
-            for (int dependency : graph.writersOf(i)) {
+            Relation withinRows = graph.writers();
+            for (int wk = withinRows.start(i), wEnd = withinRows.end(i); wk < wEnd; wk++) {
+                int dependency = withinRows.value(wk);
                 if (writer.get(dependency)) {
                     return true;
                 }
                 if (!inLeaves.get(dependency) && !seen.get(dependency)) {
                     seen.set(dependency);
-                    work.push(dependency);
+                    if (pending == work.length) {
+                        work = java.util.Arrays.copyOf(work, pending * 2);
+                    }
+                    work[pending++] = dependency;
                 }
             }
         }

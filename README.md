@@ -3006,8 +3006,15 @@ recording: the rule is tested on `x86/add.tsv` with samples moved into its post-
 it, and is written to be driven by an agent as much as by a person. Attaching speaks
 HotSpot's attach protocol directly, so it needs only Python 3 and the agent jar, never a
 JVM of its own; analysing a recording needs a JVM (17+) and the `analyse`, `disassemble` and
-`recording` jars, and can happen anywhere. Each release on GitHub has the script and its
-jars as `instructive-<version>.tar.gz`: `tar -xzf` it and run
+`recording` jars, and can happen anywhere. Built with `-Pinstructive.nativeImage=true` (see
+Building), the tool also holds `lib/instructive-analyse`, the analysis compiled ahead of time
+by GraalVM's native-image, which it runs instead of a JVM: a short analysis no longer waits for
+the JIT compiler (`INSTRUCTIVE_ANALYSE=java` picks the JVM anyway; if the executable can't
+start, the JVM is used). Each release on GitHub has the script and its jars as
+`instructive-<version>-<platform>.tar.gz`, with the native executable for `linux-x86_64`
+(statically linked, so any distribution, glibc or musl), `linux-aarch64` (glibc 2.34 or
+newer; on musl the JVM is used), `macos-x86_64` or `macos-aarch64` (macOS 11 or newer), and as
+`instructive-<version>.tar.gz` without it, for a JVM anywhere: `tar -xzf` one and run
 `instructive-<version>/bin/instructive`.
 
 ```
@@ -3291,9 +3298,16 @@ schedule the caller chooses. `RecordingReader` and `RecordingWriter` are in the
 ./gradlew build                  # builds everything and runs the tests
 ./gradlew :cli:dist              # the command-line tool, in cli/build/instructive
 ./gradlew :cli:distTar           # ... packed as cli/build/distributions/instructive-<version>.tar.gz
+./gradlew :cli:dist -Pinstructive.nativeImage=true -Pinstructive.graalvmHome=<GraalVM 25>
+                                 # ... with the analysis as a native executable for this machine
+./gradlew :analyse:nativeImageTest -Pinstructive.graalvmHome=<GraalVM 25>   # MainTest run by it
+./gradlew :cli:platformDistTars -Pinstructive.nativeImages=<dir>   # a tarball per <dir>/<platform>/instructive-analyse
 scripts/test-linux.sh            # the same on Linux x86-64 and AArch64, in Docker
 DISTRO=alpine JDK=17 scripts/test-linux.sh arm64   # musl, JDK 17, AArch64
+NATIVE_IMAGE=out scripts/test-linux.sh arm64 :analyse:nativeImageTest   # the Linux native image, to out/linux-aarch64
 ```
+
+`docker/fetch-graalvm.sh <dir>` downloads the GraalVM that CI builds native images with.
 
 Requires JDK 17 or newer and a C++17 compiler. The native library is packaged into the
 agent jar under `META-INF/native-libs/<os>-<arch>/`. CI tests on Ubuntu (glibc) and
@@ -3348,8 +3362,11 @@ Portal accepts the token and the version isn't published yet. It lists every pro
 finds, and runs locally with the same variables. After the tests, the `release` job checks
 again, tags the commit `v<version>`, and uploads from the same libraries. It also creates a draft GitHub release, `v<version>`, holding the
 command-line tool as `instructive-<version>.tar.gz` (the `instructive` script and all four
-jars, as `./gradlew :cli:distTar` packs them) with its SHA-256, for analysis without
-Maven: publish the draft once the Maven Central deployment is published.
+jars, as `./gradlew :cli:distTar` packs them) and as `instructive-<version>-<platform>.tar.gz`
+for each of `linux-x86_64`, `linux-aarch64`, `macos-x86_64` and `macos-aarch64` (the same
+with that platform's native image of the analysis, built and tested by the test jobs), each
+with its SHA-256, for analysis without Maven: publish the draft once the Maven Central
+deployment is published.
 
 Instead of an in-memory key, `-Pinstructive.signing.gpg=true` signs with the `gpg`
 command (`signing.gnupg.keyName`), and Gradle's `signing.keyId`/`signing.password`/

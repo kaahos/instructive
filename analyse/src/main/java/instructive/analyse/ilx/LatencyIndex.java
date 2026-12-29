@@ -302,17 +302,17 @@ public final class LatencyIndex {
     // forms in range, predicates defined (A64's 1..3, with an alternate form). Each node is
     // checked once.
     private void checkTree(Section section, int node, int maxDepth) {
-        Map<Integer, Integer> heights = new HashMap<>();
+        // By node (a 4-byte aligned offset in the section), its height + 1; 0 until known.
+        int[] heights = new int[(section.offset() + section.length()) / 4 + 1];
         int height = height(section, node, maxDepth, heights);
         if (height > maxDepth) {
             throw new IllegalArgumentException("ILX TREE deeper than maxDepth " + maxDepth);
         }
     }
 
-    private int height(Section section, int node, int budget, Map<Integer, Integer> heights) {
-        Integer known = heights.get(node);
-        if (known != null) {
-            return known;
+    private int height(Section section, int node, int budget, int[] heights) {
+        if (node >= 0 && node % 4 == 0 && node / 4 < heights.length && heights[node / 4] > 0) {
+            return heights[node / 4] - 1;
         }
         if (budget <= 0) {
             throw new IllegalArgumentException("ILX TREE deeper than maxDepth, or cyclic");
@@ -354,7 +354,7 @@ public final class LatencyIndex {
                 height = Math.max(height, height(section, child, budget - 1, heights));
             }
         }
-        heights.put(node, height + 1);
+        heights[node / 4] = height + 2;
         return height + 1;
     }
 

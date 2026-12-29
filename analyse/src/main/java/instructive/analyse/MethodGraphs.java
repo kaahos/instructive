@@ -2,6 +2,8 @@ package instructive.analyse;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.RegisterModel;
+import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -22,11 +24,20 @@ public final class MethodGraphs {
     private MemoryLocations memory;
     private DependencyGraph exactMemoryDependencies;
     private DependencyGraph indexedMemoryDependencies;
+    private List<BitSet> loopBodies;
+    private List<BitSet> cycles;
+    private int[] smallestLoopByBlock;
+    private CardMarkModel cardModel;
+    private CardRegions cardRegions;
 
-    private MethodGraphs(ControlFlowGraph controlFlow, RegisterModel registers) {
+    // Where the graphs are solved: the analysis's, reused from method to method.
+    private final Scratch scratch;
+
+    private MethodGraphs(ControlFlowGraph controlFlow, RegisterModel registers, Scratch scratch) {
         this.controlFlow = Objects.requireNonNull(controlFlow);
+        this.scratch = Objects.requireNonNull(scratch);
         // Remembered per instruction: the graphs and rules ask about the same instructions.
-        this.registers = CachingRegisterModel.of(registers);
+        this.registers = CachingRegisterModel.of(registers, controlFlow);
     }
 
     /**
@@ -34,12 +45,17 @@ public final class MethodGraphs {
      * null for rules that only need control flow.
      */
     public static MethodGraphs of(List<Instruction> code, RegisterModel registers) {
-        return new MethodGraphs(ControlFlowGraph.of(code), registers);
+        return new MethodGraphs(ControlFlowGraph.of(code), registers, new Scratch());
+    }
+
+    /** As {@link #of(List, RegisterModel)}, solving in {@code scratch}'s buffers. */
+    public static MethodGraphs of(List<Instruction> code, RegisterModel registers, Scratch scratch) {
+        return new MethodGraphs(ControlFlowGraph.of(code), registers, scratch);
     }
 
     /** The graphs of {@code controlFlow}'s code. */
     public static MethodGraphs of(ControlFlowGraph controlFlow, RegisterModel registers) {
-        return new MethodGraphs(controlFlow, registers);
+        return new MethodGraphs(controlFlow, registers, new Scratch());
     }
 
     /** The instructions, in address order. */
@@ -58,7 +74,7 @@ public final class MethodGraphs {
     /** Dependencies through registers: {@link DependencyGraph#of(ControlFlowGraph, RegisterModel)}. */
     public DependencyGraph dependencies() {
         if (dependencies == null) {
-            dependencies = DependencyGraph.of(controlFlow, registerFlow(), null, false);
+            dependencies = DependencyGraph.of(controlFlow, registerFlow());
         }
         return dependencies;
     }
@@ -66,7 +82,7 @@ public final class MethodGraphs {
     // The registers' reaching definitions, which every dependency graph of the method shares.
     private DependencyGraph.RegisterFlow registerFlow() {
         if (registerFlow == null) {
-            registerFlow = new DependencyGraph.RegisterFlow(controlFlow, registers());
+            registerFlow = new DependencyGraph.RegisterFlow(controlFlow, registers(), scratch);
         }
         return registerFlow;
     }
@@ -86,13 +102,78 @@ public final class MethodGraphs {
     public DependencyGraph memoryDependencies(boolean indexed) {
         if (indexed) {
             if (indexedMemoryDependencies == null) {
-                indexedMemoryDependencies = DependencyGraph.of(controlFlow, registerFlow(), memoryLocations(), true);
+                indexedMemoryDependencies = DependencyGraph.withMemory(dependencies(), registerFlow(), memoryLocations(), true);
             }
             return indexedMemoryDependencies;
         }
         if (exactMemoryDependencies == null) {
-            exactMemoryDependencies = DependencyGraph.of(controlFlow, registerFlow(), memoryLocations(), false);
+            exactMemoryDependencies = DependencyGraph.withMemory(dependencies(), registerFlow(), memoryLocations(), false);
         }
         return exactMemoryDependencies;
+    }
+
+    /**
+     * Each loop's instructions, by loop index ({@link ControlFlowGraph#loops()}): the
+     * instructions of its blocks. Shared: callers mustn't change them.
+     */
+    List<BitSet> loopBodies() {
+        if (loopBodies == null) {
+            List<BitSet> bodies = new ArrayList<>();
+            for (ControlFlowGraph.Loop loop : controlFlow.loops()) {
+                BitSet body = new BitSet();
+                BitSet blocks = loop.blocks();
+                for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
+                    ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
+                    body.set(basicBlock.start(), basicBlock.end());
+                }
+                bodies.add(body);
+            }
+            loopBodies = List.copyOf(bodies);
+        }
+        return loopBodies;
+    }
+
+    /**
+     * The smallest loop containing instruction {@code i}, by loop index, or -1: of equal
+     * sizes (instructions in {@link #loopBodies()}), the first.
+     */
+    int smallestLoop(int i) {
+        if (smallestLoopByBlock == null) {
+            int[] smallest = new int[controlFlow.blocks().size()];
+            java.util.Arrays.fill(smallest, -1);
+            List<BitSet> bodies = loopBodies();
+            int[] sizes = new int[bodies.size()];
+            for (int loop = 0; loop < sizes.length; loop++) {
+                sizes[loop] = bodies.get(loop).cardinality();
+            }
+            List<ControlFlowGraph.Loop> loops = controlFlow.loops();
+            for (int loop = 0; loop < loops.size(); loop++) {
+                BitSet blocks = loops.get(loop).blocks();
+                for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
+                    if (smallest[block] == -1 || sizes[loop] < sizes[smallest[block]]) {
+                        smallest[block] = loop;
+                    }
+                }
+            }
+            smallestLoopByBlock = smallest;
+        }
+        return smallestLoopByBlock[controlFlow.blockOf(i)];
+    }
+
+    /** {@link Cycles#of} the control flow. Shared: callers mustn't change them. */
+    List<BitSet> cycles() {
+        if (cycles == null) {
+            cycles = List.copyOf(Cycles.of(controlFlow));
+        }
+        return cycles;
+    }
+
+    /** The card rules' shared work for {@code model}; rebuilt if asked for another model. */
+    CardRegions cardRegions(CardMarkModel model) {
+        if (cardRegions == null || cardModel != model) {
+            cardRegions = new CardRegions(this, model);
+            cardModel = model;
+        }
+        return cardRegions;
     }
 }

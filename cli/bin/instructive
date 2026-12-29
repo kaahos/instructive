@@ -11,8 +11,10 @@ directly (no JVM is started for them), and need only Python 3 and the agent jar:
   detach PID                   stop and unload everything the agent started
   attach PID                   load the agent without sampling
 
-Analysis commands read a recording anywhere there is a JVM (17+) and the analyse,
-disassemble and recording jars:
+Analysis commands read a recording with lib/instructive-analyse, a native executable,
+if the tool was built with it (much faster: no JIT compilation to wait for) and it runs
+here, else anywhere there is a JVM (17+) and the analyse, disassemble and recording jars
+(INSTRUCTIVE_ANALYSE=java picks the JVM even when the executable is there):
 
   hotspots FILE [--top 5]      the hottest compiled methods, and the rules each triggers
   profile FILE RANK|NAME       one method's sampled instructions (--range, --all, --bytes)
@@ -459,6 +461,15 @@ def do_jvms(args):
 
 
 def do_analyse(command, extra):
+    executable = os.path.abspath(os.path.join(LIB, "instructive-analyse"))
+    use_native = os.environ.get("INSTRUCTIVE_ANALYSE", "").lower() != "java"
+    if use_native and os.path.isfile(executable) and os.access(executable, os.X_OK):
+        try:
+            return subprocess.call([executable, command] + extra)
+        except OSError as e:
+            # It never started: built for another platform, or (Linux AArch64's links glibc)
+            # on musl, which has no glibc loader. The JVM can still do it.
+            sys.stderr.write("instructive: can't run %s (%s), using the JVM\n" % (executable, e.strerror or e))
     java = os.path.join(os.environ["JAVA_HOME"], "bin", "java") if os.environ.get("JAVA_HOME") else "java"
     jars = [os.path.abspath(os.path.join(LIB, jar)) for jar in ("analyse.jar", "disassemble.jar", "recording.jar")]
     missing = [jar for jar in jars if not os.path.isfile(jar)]

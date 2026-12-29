@@ -20,6 +20,13 @@ import static instructive.disassemble.InstructionKind.UNKNOWN;
 import instructive.disassemble.Disassembler;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Label;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.Shift;
+import instructive.disassemble.Operand.Word;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -94,9 +101,80 @@ public final class Aarch64Disassembler implements Disassembler {
 
     /** Decodes the instruction encoded as {@code word}, located at {@code address}. */
     public Instruction decode(int word, long address) {
-        Instruction instruction = new Decoding(word, address).decode();
-        return new Instruction(instruction.address(), instruction.length(), instruction.mnemonic(),
-                instruction.operands(), instruction.kind(), instruction.branchTarget(), word & 0xFFFF_FFFFL, 0);
+        return new Decoding(word, address).decode();
+    }
+
+    private static Word[] words(String[] texts) {
+        Word[] words = new Word[texts.length];
+        for (int i = 0; i < texts.length; i++) {
+            words[i] = texts[i] == null ? null : new Word(texts[i]);
+        }
+        return words;
+    }
+
+    private static final Word[] CONDITION_WORDS = words(CONDITIONS);
+    private static final Word[] BARRIER_WORDS = words(BARRIER_OPTIONS);
+    private static final Shift LSL_12 = new Shift("lsl", Immediate.decimal(12));
+    private static final Word FLOAT_ZERO = new Word("#0.0");
+    private static final Word[] PREFETCH_OPERATIONS = new Word[32];
+
+    static {
+        for (int rt = 0; rt < 32; rt++) {
+            int type = rt >> 3;
+            if (type != 3) {
+                int target = (rt >> 1) & 3;
+                PREFETCH_OPERATIONS[rt] = new Word(new String[] {"pld", "pli", "pst"}[type]
+                        + (target == 3 ? "slc" : "l" + (target + 1)) + ((rt & 1) == 0 ? "keep" : "strm"));
+            }
+        }
+    }
+
+    // An undecodable word, written 0x%08x when asked.
+    static final Immediate.Format WORD = (value, text) -> {
+        String hex = Long.toHexString(value);
+        text.append("0x");
+        for (int i = hex.length(); i < 8; i++) {
+            text.append('0');
+        }
+        text.append(hex);
+    };
+
+    /** The instruction AArch64 can't decode, {@code .word 0x...}, at {@code address}. */
+    static Instruction undecoded(int word, long address, InstructionKind kind) {
+        return new Instruction(address, 4, ".word", new Operand[] {new Immediate(word & 0xFFFF_FFFFL, WORD)}, kind,
+                OptionalLong.empty(), word & 0xFFFF_FFFFL, 0);
+    }
+
+    /**
+     * An instruction of {@code word} at {@code address}, with {@code operands} but any null
+     * among them (an optional part not written).
+     */
+    static Instruction instruction(int word, long address, String mnemonic, InstructionKind kind,
+            OptionalLong target, Operand... operands) {
+        return new Instruction(address, 4, mnemonic, present(operands), kind, target, word & 0xFFFF_FFFFL, 0);
+    }
+
+    static final Operand[] NONE = {};
+
+    // The operands that aren't null: the array itself if none is.
+    static Operand[] present(Operand[] operands) {
+        int count = 0;
+        for (Operand operand : operands) {
+            if (operand != null) {
+                count++;
+            }
+        }
+        if (count == operands.length) {
+            return operands;
+        }
+        Operand[] present = new Operand[count];
+        int i = 0;
+        for (Operand operand : operands) {
+            if (operand != null) {
+                present[i++] = operand;
+            }
+        }
+        return present;
     }
 
     // The state of decoding one word, so the many small decoders can share the fields
@@ -127,7 +205,7 @@ public final class Aarch64Disassembler implements Disassembler {
                 case 0b0111, 0b1111 -> floatingPointAndSimd();
                 // SVE, which C2 uses for vectors where the CPU has it.
                 case 0b0010 -> Sve.decode(w, address);
-                case 0b0000 -> field(16, 16) == 0 ? of("udf", uimm(field(0, 16)), EXCEPTION) : unknown(UNKNOWN);
+                case 0b0000 -> field(16, 16) == 0 ? of("udf", EXCEPTION, uimm(field(0, 16))) : unknown(UNKNOWN);
                 default -> unknown(UNKNOWN);
             };
         }
@@ -150,9 +228,9 @@ public final class Aarch64Disassembler implements Disassembler {
         private Instruction pcRelative() {
             long offset = signed(5, 19) << 2 | field(29, 2);
             if (sf) {
-                return of("adrp", x(rd) + ", " + address((address & ~0xFFFL) + (offset << 12)), ALU);
+                return of("adrp", ALU, x(rd), label((address & ~0xFFFL) + (offset << 12)));
             }
-            return of("adr", x(rd) + ", " + address(address + offset), ALU);
+            return of("adr", ALU, x(rd), label(address + offset));
         }
 
         private Instruction addSubtractImmediate() {
@@ -160,15 +238,15 @@ public final class Aarch64Disassembler implements Disassembler {
             boolean setFlags = bit(29);
             boolean shifted = bit(22);
             long imm = field(10, 12);
-            String operand = uimm(imm) + (shifted ? ", lsl #12" : "");
+            Shift shift = shifted ? LSL_12 : null;
             if (!subtract && !setFlags && !shifted && imm == 0 && (rd == 31 || rn == 31)) {
-                return of("mov", regSp(rd) + ", " + regSp(rn), ALU);
+                return of("mov", ALU, regSp(rd), regSp(rn));
             }
             if (setFlags && rd == 31) {
-                return of(subtract ? "cmp" : "cmn", regSp(rn) + ", " + operand, ALU);
+                return of(subtract ? "cmp" : "cmn", ALU, regSp(rn), uimm(imm), shift);
             }
             String mnemonic = (subtract ? "sub" : "add") + (setFlags ? "s" : "");
-            return of(mnemonic, (setFlags ? reg(rd) : regSp(rd)) + ", " + regSp(rn) + ", " + operand, ALU);
+            return of(mnemonic, ALU, setFlags ? reg(rd) : regSp(rd), regSp(rn), uimm(imm), shift);
         }
 
         // CSSC: SMAX, UMAX, SMIN, UMIN with an 8-bit immediate, signed for the signed forms.
@@ -179,8 +257,8 @@ public final class Aarch64Disassembler implements Disassembler {
             }
             boolean signed = (opc & 1) == 0;
             String mnemonic = ((opc & 2) == 0 ? "max" : "min");
-            String value = signed ? imm(signed(10, 8)) : uimm(field(10, 8));
-            return of((signed ? "s" : "u") + mnemonic, reg(rd) + ", " + reg(rn) + ", " + value, ALU);
+            Immediate value = signed ? imm(signed(10, 8)) : uimm(field(10, 8));
+            return of((signed ? "s" : "u") + mnemonic, ALU, reg(rd), reg(rn), value);
         }
 
         private Instruction logicalImmediate() {
@@ -195,17 +273,17 @@ public final class Aarch64Disassembler implements Disassembler {
             if (mask == 0) {
                 return unknown(ALU);
             }
-            String value = uimm(sf ? mask : mask & 0xFFFF_FFFFL);
+            Immediate value = uimm(sf ? mask : mask & 0xFFFF_FFFFL);
             if (opc == 3 && rd == 31) {
-                return of("tst", reg(rn) + ", " + value, ALU);
+                return of("tst", ALU, reg(rn), value);
             }
             // LLVM shows ORR with the zero register as MOV, with a signed value, unless
             // MOVZ or MOVN could have produced the value.
             if (opc == 1 && rn == 31 && !movableWide(mask, sf ? 64 : 32)) {
-                return of("mov", regSp(rd) + ", " + imm(sf ? mask : (int) mask), ALU);
+                return of("mov", ALU, regSp(rd), imm(sf ? mask : (int) mask));
             }
-            String destination = opc == 3 ? reg(rd) : regSp(rd);
-            return of(LOGICAL[opc * 2], destination + ", " + reg(rn) + ", " + value, ALU);
+            Register destination = opc == 3 ? reg(rd) : regSp(rd);
+            return of(LOGICAL[opc * 2], ALU, destination, reg(rn), value);
         }
 
         private Instruction moveWide() {
@@ -216,25 +294,25 @@ public final class Aarch64Disassembler implements Disassembler {
                 return unknown(ALU);
             }
             int shift = hw * 16;
-            String plain = reg(rd) + ", " + uimm(imm16) + (shift != 0 ? ", lsl #" + shift : "");
+            Shift lsl = shift != 0 ? new Shift("lsl", Immediate.decimal(shift)) : null;
             boolean zeroShifted = imm16 == 0 && hw != 0;
             switch (opc) {
                 case 0 -> {
                     if (!zeroShifted && (sf || imm16 != 0xFFFF)) {
                         long value = ~(imm16 << shift);
-                        return of("mov", reg(rd) + ", " + imm(sf ? value : (int) value), ALU);
+                        return of("mov", ALU, reg(rd), imm(sf ? value : (int) value));
                     }
-                    return of("movn", plain, ALU);
+                    return of("movn", ALU, reg(rd), uimm(imm16), lsl);
                 }
                 case 2 -> {
                     if (!zeroShifted) {
                         long value = imm16 << shift;
-                        return of("mov", reg(rd) + ", " + imm(sf ? value : (int) value), ALU);
+                        return of("mov", ALU, reg(rd), imm(sf ? value : (int) value));
                     }
-                    return of("movz", plain, ALU);
+                    return of("movz", ALU, reg(rd), uimm(imm16), lsl);
                 }
                 default -> {
-                    return of("movk", plain, ALU);
+                    return of("movk", ALU, reg(rd), uimm(imm16), lsl);
                 }
             }
         }
@@ -248,40 +326,38 @@ public final class Aarch64Disassembler implements Disassembler {
             if (opc == 3 || n != (sf ? 1 : 0) || (!sf && (immr >= 32 || imms >= 32))) {
                 return unknown(ALU);
             }
-            String d = reg(rd);
-            String s = reg(rn);
-            String insert = "#" + (width - immr) + ", #" + (imms + 1);
-            String extract = "#" + immr + ", #" + (imms - immr + 1);
+            Register d = reg(rd);
+            Register s = reg(rn);
             switch (opc) {
                 case 0 -> {
                     if (immr == 0 && (imms == 7 || imms == 15 || (sf && imms == 31))) {
                         String mnemonic = imms == 7 ? "sxtb" : imms == 15 ? "sxth" : "sxtw";
-                        return of(mnemonic, d + ", " + w(rn), ALU);
+                        return of(mnemonic, ALU, d, w(rn));
                     }
                     if (imms == width - 1) {
-                        return of("asr", d + ", " + s + ", #" + immr, ALU);
+                        return of("asr", ALU, d, s, decimal(immr));
                     }
-                    return imms < immr ? of("sbfiz", d + ", " + s + ", " + insert, ALU)
-                            : of("sbfx", d + ", " + s + ", " + extract, ALU);
+                    return imms < immr ? of("sbfiz", ALU, d, s, decimal(width - immr), decimal(imms + 1))
+                            : of("sbfx", ALU, d, s, decimal(immr), decimal(imms - immr + 1));
                 }
                 case 1 -> {
-                    return imms < immr ? of("bfi", d + ", " + s + ", " + insert, ALU)
-                            : of("bfxil", d + ", " + s + ", " + extract, ALU);
+                    return imms < immr ? of("bfi", ALU, d, s, decimal(width - immr), decimal(imms + 1))
+                            : of("bfxil", ALU, d, s, decimal(immr), decimal(imms - immr + 1));
                 }
                 default -> {
                     if (imms != width - 1 && imms + 1 == immr) {
-                        return of("lsl", d + ", " + s + ", #" + (width - 1 - imms), ALU);
+                        return of("lsl", ALU, d, s, decimal(width - 1 - imms));
                     }
                     if (imms == width - 1) {
-                        return of("lsr", d + ", " + s + ", #" + immr, ALU);
+                        return of("lsr", ALU, d, s, decimal(immr));
                     }
                     if (imms < immr) {
-                        return of("ubfiz", d + ", " + s + ", " + insert, ALU);
+                        return of("ubfiz", ALU, d, s, decimal(width - immr), decimal(imms + 1));
                     }
                     if (!sf && immr == 0 && (imms == 7 || imms == 15)) {
-                        return of(imms == 7 ? "uxtb" : "uxth", d + ", " + s, ALU);
+                        return of(imms == 7 ? "uxtb" : "uxth", ALU, d, s);
                     }
-                    return of("ubfx", d + ", " + s + ", " + extract, ALU);
+                    return of("ubfx", ALU, d, s, decimal(immr), decimal(imms - immr + 1));
                 }
             }
         }
@@ -292,9 +368,9 @@ public final class Aarch64Disassembler implements Disassembler {
                 return unknown(ALU);
             }
             if (rn == rm) {
-                return of("ror", reg(rd) + ", " + reg(rn) + ", " + uimm(imms), ALU);
+                return of("ror", ALU, reg(rd), reg(rn), uimm(imms));
             }
-            return of("extr", reg(rd) + ", " + reg(rn) + ", " + reg(rm) + ", " + uimm(imms), ALU);
+            return of("extr", ALU, reg(rd), reg(rn), reg(rm), uimm(imms));
         }
 
         // Branches, exception generation and system instructions
@@ -302,21 +378,21 @@ public final class Aarch64Disassembler implements Disassembler {
         private Instruction branchesExceptionsSystem() {
             if ((w & 0x7C00_0000) == 0x1400_0000) {
                 long target = address + (signed(0, 26) << 2);
-                return branch(sf ? "bl" : "b", address(target), sf ? CALL : BRANCH, target);
+                return branch(sf ? "bl" : "b", sf ? CALL : BRANCH, target, label(target));
             }
             if ((w & 0xFF00_0010) == 0x5400_0000) {
                 long target = address + (signed(5, 19) << 2);
-                return branch("b." + CONDITIONS[field(0, 4)], address(target), CONDITIONAL_BRANCH, target);
+                return branch("b." + CONDITIONS[field(0, 4)], CONDITIONAL_BRANCH, target, label(target));
             }
             if ((w & 0x7E00_0000) == 0x3400_0000) {
                 long target = address + (signed(5, 19) << 2);
-                return branch(bit(24) ? "cbnz" : "cbz", reg(rd) + ", " + address(target), CONDITIONAL_BRANCH, target);
+                return branch(bit(24) ? "cbnz" : "cbz", CONDITIONAL_BRANCH, target, reg(rd), label(target));
             }
             if ((w & 0x7E00_0000) == 0x3600_0000) {
                 int bitNumber = (sf ? 32 : 0) | field(19, 5);
                 long target = address + (signed(5, 14) << 2);
-                String operands = reg(rd) + ", " + uimm(bitNumber) + ", " + address(target);
-                return branch(bit(24) ? "tbnz" : "tbz", operands, CONDITIONAL_BRANCH, target);
+                return branch(bit(24) ? "tbnz" : "tbz", CONDITIONAL_BRANCH, target, reg(rd), uimm(bitNumber),
+                        label(target));
             }
             if ((w & 0xFF00_0000) == 0xD400_0000) {
                 return exceptionGeneration();
@@ -352,8 +428,8 @@ public final class Aarch64Disassembler implements Disassembler {
                 return unknown(EXCEPTION);
             }
             // LLVM prints a zero breakpoint as #0 but other immediates in hex.
-            String operand = mnemonic.equals("brk") && imm16 == 0 ? "#0" : uimm(imm16);
-            return of(mnemonic, operand, EXCEPTION);
+            Immediate operand = mnemonic.equals("brk") && imm16 == 0 ? decimal(0) : uimm(imm16);
+            return of(mnemonic, EXCEPTION, operand);
         }
 
         private Instruction system() {
@@ -367,7 +443,7 @@ public final class Aarch64Disassembler implements Disassembler {
             if (!read && op0 == 0 && op1 == 3 && crn == 2 && rt == 31) {
                 int code = crm << 3 | op2;
                 String hint = HINTS.get(code);
-                return hint != null ? of(hint, "", SYSTEM) : of("hint", uimm(code), SYSTEM);
+                return hint != null ? of(hint, SYSTEM) : of("hint", SYSTEM, uimm(code));
             }
             if (!read && op0 == 0 && op1 == 3 && crn == 3 && rt == 31) {
                 return barrier(op2, crm);
@@ -375,11 +451,12 @@ public final class Aarch64Disassembler implements Disassembler {
             if (!read && op0 == 1) {
                 String operation = CACHE_OPERATIONS.get(sysreg(0, op1, crn, crm, op2));
                 if (operation != null) {
-                    return operation.startsWith("ic iall") ? of(operation.substring(0, 2), operation.substring(3), SYSTEM)
-                            : of(operation.substring(0, 2), operation.substring(3) + ", " + x(rt), SYSTEM);
+                    Word name = new Word(operation.substring(3));
+                    return operation.startsWith("ic iall") ? of(operation.substring(0, 2), SYSTEM, name)
+                            : of(operation.substring(0, 2), SYSTEM, name, x(rt));
                 }
-                String operands = uimm(op1) + ", c" + crn + ", c" + crm + ", " + uimm(op2);
-                return of("sys", rt == 31 ? operands : operands + ", " + x(rt), SYSTEM);
+                return of("sys", SYSTEM, uimm(op1), new Word("c" + crn), new Word("c" + crm), uimm(op2),
+                        rt == 31 ? null : x(rt));
             }
             if (op0 >= 2) {
                 String generic = String.format(Locale.ROOT, "S%d_%d_C%d_C%d_%d", op0, op1, crn, crm, op2);
@@ -387,7 +464,8 @@ public final class Aarch64Disassembler implements Disassembler {
                 if (!read && READ_ONLY_REGISTERS.contains(register)) {
                     register = generic;
                 }
-                return read ? of("mrs", x(rt) + ", " + register, SYSTEM) : of("msr", register + ", " + x(rt), SYSTEM);
+                return read ? of("mrs", SYSTEM, x(rt), new Word(register))
+                        : of("msr", SYSTEM, new Word(register), x(rt));
             }
             return unknown(SYSTEM);
         }
@@ -395,14 +473,14 @@ public final class Aarch64Disassembler implements Disassembler {
         private Instruction barrier(int op2, int crm) {
             switch (op2) {
                 case 2 -> {
-                    return of("clrex", crm == 15 ? "" : "#" + crm, SYSTEM);
+                    return of("clrex", SYSTEM, crm == 15 ? null : decimal(crm));
                 }
                 case 4, 5 -> {
-                    String option = BARRIER_OPTIONS[crm];
-                    return of(op2 == 4 ? "dsb" : "dmb", option != null ? option : "#" + crm, SYSTEM);
+                    Word option = BARRIER_WORDS[crm];
+                    return of(op2 == 4 ? "dsb" : "dmb", SYSTEM, option != null ? option : decimal(crm));
                 }
                 case 6 -> {
-                    return of("isb", crm == 15 ? "" : "#" + crm, SYSTEM);
+                    return of("isb", SYSTEM, crm == 15 ? null : decimal(crm));
                 }
                 default -> {
                     return unknown(SYSTEM);
@@ -415,11 +493,11 @@ public final class Aarch64Disassembler implements Disassembler {
                 return unknown(INDIRECT_BRANCH);
             }
             return switch (field(21, 4)) {
-                case 0 -> of("br", x(rn), INDIRECT_BRANCH);
-                case 1 -> of("blr", x(rn), INDIRECT_CALL);
-                case 2 -> of("ret", rn == 30 ? "" : x(rn), RETURN);
-                case 4 -> rn == 31 ? of("eret", "", RETURN) : unknown(RETURN);
-                case 5 -> rn == 31 ? of("drps", "", RETURN) : unknown(RETURN);
+                case 0 -> of("br", INDIRECT_BRANCH, x(rn));
+                case 1 -> of("blr", INDIRECT_CALL, x(rn));
+                case 2 -> of("ret", RETURN, rn == 30 ? null : x(rn));
+                case 4 -> rn == 31 ? of("eret", RETURN) : unknown(RETURN);
+                case 5 -> rn == 31 ? of("drps", RETURN) : unknown(RETURN);
                 default -> unknown(INDIRECT_BRANCH);
             };
         }
@@ -455,40 +533,40 @@ public final class Aarch64Disassembler implements Disassembler {
             int rt2 = field(10, 5);
             int rt = rd;
             String suffix = sizeSuffix(size);
-            String value = reg(rt, size == 3);
-            String base = "[" + x(rn, true) + "]";
+            Register value = reg(rt, size == 3);
+            Memory base = new Memory(xsp(rn), null, null, false);
             if (rt2 != 31 || (o1 && !o2)) {
                 // Exclusive pairs and CASP are not decoded.
                 return unknown(ATOMIC);
             }
             if (!o2) {
-                return load ? of((o0 ? "ldaxr" : "ldxr") + suffix, value + ", " + base, ATOMIC)
-                        : of((o0 ? "stlxr" : "stxr") + suffix, w(rs) + ", " + value + ", " + base, ATOMIC);
+                return load ? of((o0 ? "ldaxr" : "ldxr") + suffix, ATOMIC, value, base)
+                        : of((o0 ? "stlxr" : "stxr") + suffix, ATOMIC, w(rs), value, base);
             }
             if (!o1) {
                 if (rs != 31) {
                     return unknown(ATOMIC);
                 }
                 String mnemonic = (load ? (o0 ? "ldar" : "ldlar") : (o0 ? "stlr" : "stllr")) + suffix;
-                return of(mnemonic, value + ", " + base, load ? LOAD : STORE);
+                return of(mnemonic, load ? LOAD : STORE, value, base);
             }
             String mnemonic = "cas" + (load ? "a" : "") + (o0 ? "l" : "") + suffix;
-            return of(mnemonic, reg(rs, size == 3) + ", " + value + ", " + base, ATOMIC);
+            return of(mnemonic, ATOMIC, reg(rs, size == 3), value, base);
         }
 
         private Instruction loadLiteral() {
             int opc = field(30, 2);
             int rt = rd;
             long target = address + (signed(5, 19) << 2);
-            String where = address(target);
+            Label where = label(target);
             if (bit(26)) {
-                return opc == 3 ? unknown(LOAD) : of("ldr", "sdq".charAt(opc) + String.valueOf(rt) + ", " + where, LOAD);
+                return opc == 3 ? unknown(LOAD) : of("ldr", LOAD, Aarch64Operands.scalar("sdq".charAt(opc), rt), where);
             }
             return switch (opc) {
-                case 0 -> of("ldr", w(rt) + ", " + where, LOAD);
-                case 1 -> of("ldr", x(rt) + ", " + where, LOAD);
-                case 2 -> of("ldrsw", x(rt) + ", " + where, LOAD);
-                default -> of("prfm", prefetchOperation(rt) + ", " + where, PREFETCH);
+                case 0 -> of("ldr", LOAD, w(rt), where);
+                case 1 -> of("ldr", LOAD, x(rt), where);
+                case 2 -> of("ldrsw", LOAD, x(rt), where);
+                default -> of("prfm", PREFETCH, prefetchOperation(rt), where);
             };
         }
 
@@ -500,8 +578,8 @@ public final class Aarch64Disassembler implements Disassembler {
             long imm7 = signed(15, 7);
             int rt = rd;
             int rt2 = field(10, 5);
-            String first;
-            String second;
+            Register first;
+            Register second;
             int scale;
             String mnemonic = indexing == 0 ? (load ? "ldnp" : "stnp") : (load ? "ldp" : "stp");
             if (vector) {
@@ -509,8 +587,8 @@ public final class Aarch64Disassembler implements Disassembler {
                     return unknown(load ? LOAD : STORE);
                 }
                 char type = "sdq".charAt(opc);
-                first = type + String.valueOf(rt);
-                second = type + String.valueOf(rt2);
+                first = Aarch64Operands.scalar(type, rt);
+                second = Aarch64Operands.scalar(type, rt2);
                 scale = 4 << opc;
             } else if (opc == 1) {
                 if (!load || indexing == 0) {
@@ -528,16 +606,19 @@ public final class Aarch64Disassembler implements Disassembler {
                 second = reg(rt2, wide);
                 scale = wide ? 8 : 4;
             }
-            return of(mnemonic, first + ", " + second + ", " + indexed(indexing, imm7 * scale), load ? LOAD : STORE);
+            long offset = imm7 * scale;
+            return of(mnemonic, load ? LOAD : STORE, first, second, indexed(indexing, offset),
+                    indexing == 1 ? imm(offset) : null);
         }
 
-        // [base], #offset (post), [base, #offset]! (pre), otherwise [base, #offset].
-        private String indexed(int indexing, long offset) {
-            String base = x(rn, true);
+        // [base], then #offset as an operand of its own (post), [base, #offset]! (pre),
+        // otherwise [base, #offset].
+        private Memory indexed(int indexing, long offset) {
+            Register base = xsp(rn);
             return switch (indexing) {
-                case 1 -> "[" + base + "], " + imm(offset);
-                case 3 -> "[" + base + ", " + imm(offset) + "]!";
-                default -> offset == 0 ? "[" + base + "]" : "[" + base + ", " + imm(offset) + "]";
+                case 1 -> new Memory(base, null, null, false);
+                case 3 -> new Memory(base, imm(offset), null, true);
+                default -> new Memory(base, offset == 0 ? null : imm(offset), null, false);
             };
         }
 
@@ -551,7 +632,7 @@ public final class Aarch64Disassembler implements Disassembler {
                 return atomicMemory(size);
             }
             String mnemonic;
-            String value;
+            Operand value;
             int scale;
             InstructionKind kind;
             if (vector) {
@@ -560,11 +641,11 @@ public final class Aarch64Disassembler implements Disassembler {
                         return unknown(opc == 2 ? STORE : LOAD);
                     }
                     mnemonic = opc == 2 ? "str" : "ldr";
-                    value = "q" + rt;
+                    value = Aarch64Operands.scalar('q', rt);
                     scale = 4;
                 } else {
                     mnemonic = opc == 0 ? "str" : "ldr";
-                    value = "bhsd".charAt(size) + String.valueOf(rt);
+                    value = Aarch64Operands.scalar("bhsd".charAt(size), rt);
                     scale = size;
                 }
                 kind = mnemonic.equals("str") ? STORE : LOAD;
@@ -602,10 +683,10 @@ public final class Aarch64Disassembler implements Disassembler {
                     }
                 }
             }
-            String base = x(rn, true);
+            Register base = xsp(rn);
             if (bit(24)) {
                 long offset = (long) field(10, 12) << scale;
-                return of(mnemonic, value + ", " + (offset == 0 ? "[" + base + "]" : "[" + base + ", " + uimm(offset) + "]"), kind);
+                return of(mnemonic, kind, value, new Memory(base, offset == 0 ? null : uimm(offset), null, false));
             }
             if (!bit(21)) {
                 long imm9 = signed(12, 9);
@@ -613,24 +694,25 @@ public final class Aarch64Disassembler implements Disassembler {
                 boolean prefetch = mnemonic.equals("prfm");
                 switch (indexing) {
                     case 0 -> {
-                        String unscaled = prefetch ? "prfum" : mnemonic.replaceFirst("^(ld|st)r", "$1ur");
-                        return of(unscaled, value + ", " + indexed(2, imm9), kind);
+                        String unscaled = prefetch ? "prfum" : infix(mnemonic, "ur");
+                        return of(unscaled, kind, value, indexed(2, imm9));
                     }
                     case 2 -> {
                         if (prefetch || vector) {
                             return unknown(kind);
                         }
-                        return of(mnemonic.replaceFirst("^(ld|st)r", "$1tr"), value + ", " + indexed(2, imm9), kind);
+                        return of(infix(mnemonic, "tr"), kind, value, indexed(2, imm9));
                     }
                     default -> {
-                        return prefetch ? unknown(kind) : of(mnemonic, value + ", " + indexed(indexing, imm9), kind);
+                        return prefetch ? unknown(kind)
+                                : of(mnemonic, kind, value, indexed(indexing, imm9), indexing == 1 ? imm(imm9) : null);
                     }
                 }
             }
             return field(10, 2) == 2 ? registerOffset(mnemonic, value, scale, kind) : unknown(kind);
         }
 
-        private Instruction registerOffset(String mnemonic, String value, int scale, InstructionKind kind) {
+        private Instruction registerOffset(String mnemonic, Operand value, int scale, InstructionKind kind) {
             int option = field(13, 3);
             boolean shifted = bit(12);
             if ((option & 2) == 0) {
@@ -640,15 +722,14 @@ public final class Aarch64Disassembler implements Disassembler {
                 // RPRFM, range prefetch: not decoded.
                 return unknown(PREFETCH);
             }
-            String base = x(rn, true);
-            String index = reg(rm, (option & 1) == 1);
-            String extend;
+            Register index = reg(rm, (option & 1) == 1);
+            Shift extend;
             if (option == 3) {
-                extend = shifted ? ", lsl #" + scale : "";
+                extend = shifted ? new Shift("lsl", decimal(scale)) : null;
             } else {
-                extend = ", " + EXTENDS[option] + (shifted ? " #" + scale : "");
+                extend = new Shift(EXTENDS[option], shifted ? decimal(scale) : null);
             }
-            return of(mnemonic, value + ", [" + base + ", " + index + extend + "]", kind);
+            return of(mnemonic, kind, value, new Memory(xsp(rn), index, extend, false));
         }
 
         private Instruction atomicMemory(int size) {
@@ -659,7 +740,7 @@ public final class Aarch64Disassembler implements Disassembler {
             boolean o3 = bit(15);
             int opc = field(12, 3);
             boolean wide = size == 3;
-            String base = "[" + x(rn, true) + "]";
+            Memory base = new Memory(xsp(rn), null, null, false);
             String suffix = sizeSuffix(size);
             String operation;
             if (!o3) {
@@ -667,16 +748,16 @@ public final class Aarch64Disassembler implements Disassembler {
             } else if (opc == 0) {
                 operation = "swp";
             } else if (opc == 4 && acquire && !release && rs == 31) {
-                return of("ldapr" + suffix, reg(rt, wide) + ", " + base, LOAD);
+                return of("ldapr" + suffix, LOAD, reg(rt, wide), base);
             } else {
                 return unknown(ATOMIC);
             }
             if (!o3 && rt == 31 && !acquire) {
                 // The result is discarded: LLVM prefers the store form.
-                return of("st" + operation.substring(2) + (release ? "l" : "") + suffix, reg(rs, wide) + ", " + base, ATOMIC);
+                return of("st" + operation.substring(2) + (release ? "l" : "") + suffix, ATOMIC, reg(rs, wide), base);
             }
             String mnemonic = operation + (acquire ? "a" : "") + (release ? "l" : "") + suffix;
-            return of(mnemonic, reg(rs, wide) + ", " + reg(rt, wide) + ", " + base, ATOMIC);
+            return of(mnemonic, ATOMIC, reg(rs, wide), reg(rt, wide), base);
         }
 
         // Data processing (register)
@@ -698,8 +779,9 @@ public final class Aarch64Disassembler implements Disassembler {
             };
         }
 
-        private String shift(int type, int amount) {
-            return type == 0 && amount == 0 ? "" : ", " + SHIFTS[type] + " #" + amount;
+        // The shift of a shifted register, or null for none (lsl #0).
+        private static Shift shift(int type, int amount) {
+            return type == 0 && amount == 0 ? null : new Shift(SHIFTS[type], decimal(amount));
         }
 
         private Instruction logicalShifted() {
@@ -710,19 +792,19 @@ public final class Aarch64Disassembler implements Disassembler {
             if (!sf && amount >= 32) {
                 return unknown(ALU);
             }
-            String shifted = reg(rm) + shift(type, amount);
+            Shift shift = shift(type, amount);
             if (opc == 1 && rn == 31) {
                 if (!negate && type == 0 && amount == 0) {
-                    return of("mov", reg(rd) + ", " + reg(rm), ALU);
+                    return of("mov", ALU, reg(rd), reg(rm));
                 }
                 if (negate) {
-                    return of("mvn", reg(rd) + ", " + shifted, ALU);
+                    return of("mvn", ALU, reg(rd), reg(rm), shift);
                 }
             }
             if (opc == 3 && !negate && rd == 31) {
-                return of("tst", reg(rn) + ", " + shifted, ALU);
+                return of("tst", ALU, reg(rn), reg(rm), shift);
             }
-            return of(LOGICAL[opc * 2 + (negate ? 1 : 0)], reg(rd) + ", " + reg(rn) + ", " + shifted, ALU);
+            return of(LOGICAL[opc * 2 + (negate ? 1 : 0)], ALU, reg(rd), reg(rn), reg(rm), shift);
         }
 
         private Instruction addSubtractShifted() {
@@ -733,15 +815,15 @@ public final class Aarch64Disassembler implements Disassembler {
             }
             boolean subtract = bit(30);
             boolean setFlags = bit(29);
-            String shifted = reg(rm) + shift(type, amount);
+            Shift shift = shift(type, amount);
             if (setFlags && rd == 31) {
-                return of(subtract ? "cmp" : "cmn", reg(rn) + ", " + shifted, ALU);
+                return of(subtract ? "cmp" : "cmn", ALU, reg(rn), reg(rm), shift);
             }
             if (subtract && rn == 31) {
-                return of(setFlags ? "negs" : "neg", reg(rd) + ", " + shifted, ALU);
+                return of(setFlags ? "negs" : "neg", ALU, reg(rd), reg(rm), shift);
             }
             String mnemonic = (subtract ? "sub" : "add") + (setFlags ? "s" : "");
-            return of(mnemonic, reg(rd) + ", " + reg(rn) + ", " + shifted, ALU);
+            return of(mnemonic, ALU, reg(rd), reg(rn), reg(rm), shift);
         }
 
         private Instruction addSubtractExtended() {
@@ -754,14 +836,14 @@ public final class Aarch64Disassembler implements Disassembler {
             boolean setFlags = bit(29);
             // With SP as an operand, the extend that matches the register size is shown as LSL.
             boolean asShift = (rn == 31 || (!setFlags && rd == 31)) && option == (sf ? 3 : 2);
-            String extend = asShift ? (amount == 0 ? "" : ", lsl #" + amount)
-                    : ", " + EXTENDS[option] + (amount == 0 ? "" : " #" + amount);
-            String index = reg(rm, sf && (option & 3) == 3) + extend;
+            Shift extend = asShift ? (amount == 0 ? null : new Shift("lsl", decimal(amount)))
+                    : new Shift(EXTENDS[option], amount == 0 ? null : decimal(amount));
+            Register index = reg(rm, sf && (option & 3) == 3);
             if (setFlags && rd == 31) {
-                return of(subtract ? "cmp" : "cmn", regSp(rn) + ", " + index, ALU);
+                return of(subtract ? "cmp" : "cmn", ALU, regSp(rn), index, extend);
             }
             String mnemonic = (subtract ? "sub" : "add") + (setFlags ? "s" : "");
-            return of(mnemonic, (setFlags ? reg(rd) : regSp(rd)) + ", " + regSp(rn) + ", " + index, ALU);
+            return of(mnemonic, ALU, setFlags ? reg(rd) : regSp(rd), regSp(rn), index, extend);
         }
 
         private Instruction addSubtractCarry() {
@@ -771,19 +853,19 @@ public final class Aarch64Disassembler implements Disassembler {
             boolean subtract = bit(30);
             boolean setFlags = bit(29);
             if (subtract && rn == 31) {
-                return of(setFlags ? "ngcs" : "ngc", reg(rd) + ", " + reg(rm), ALU);
+                return of(setFlags ? "ngcs" : "ngc", ALU, reg(rd), reg(rm));
             }
             String mnemonic = (subtract ? "sbc" : "adc") + (setFlags ? "s" : "");
-            return of(mnemonic, reg(rd) + ", " + reg(rn) + ", " + reg(rm), ALU);
+            return of(mnemonic, ALU, reg(rd), reg(rn), reg(rm));
         }
 
         private Instruction conditionalCompare() {
             if (!bit(29) || bit(10) || bit(4)) {
                 return unknown(ALU);
             }
-            String second = bit(11) ? uimm(rm) : reg(rm);
-            String operands = reg(rn) + ", " + second + ", " + uimm(field(0, 4)) + ", " + CONDITIONS[field(12, 4)];
-            return of(bit(30) ? "ccmp" : "ccmn", operands, ALU);
+            Operand second = bit(11) ? uimm(rm) : reg(rm);
+            return of(bit(30) ? "ccmp" : "ccmn", ALU, reg(rn), second, uimm(field(0, 4)),
+                    CONDITION_WORDS[field(12, 4)]);
         }
 
         private Instruction conditionalSelect() {
@@ -793,36 +875,38 @@ public final class Aarch64Disassembler implements Disassembler {
             }
             int condition = field(12, 4);
             boolean aliasable = condition < 14;
-            String inverted = CONDITIONS[condition ^ 1];
+            Word inverted = CONDITION_WORDS[condition ^ 1];
             int variant = (bit(30) ? 2 : 0) | op2;
             switch (variant) {
                 case 1 -> {
                     if (aliasable && rm == 31 && rn == 31) {
-                        return of("cset", reg(rd) + ", " + inverted, ALU);
+                        return of("cset", ALU, reg(rd), inverted);
                     }
                     if (aliasable && rm == rn && rn != 31) {
-                        return of("cinc", reg(rd) + ", " + reg(rn) + ", " + inverted, ALU);
+                        return of("cinc", ALU, reg(rd), reg(rn), inverted);
                     }
                 }
                 case 2 -> {
                     if (aliasable && rm == 31 && rn == 31) {
-                        return of("csetm", reg(rd) + ", " + inverted, ALU);
+                        return of("csetm", ALU, reg(rd), inverted);
                     }
                     if (aliasable && rm == rn && rn != 31) {
-                        return of("cinv", reg(rd) + ", " + reg(rn) + ", " + inverted, ALU);
+                        return of("cinv", ALU, reg(rd), reg(rn), inverted);
                     }
                 }
                 case 3 -> {
                     if (aliasable && rm == rn) {
-                        return of("cneg", reg(rd) + ", " + reg(rn) + ", " + inverted, ALU);
+                        return of("cneg", ALU, reg(rd), reg(rn), inverted);
                     }
                 }
                 default -> {
                 }
             }
-            String mnemonic = new String[] {"csel", "csinc", "csinv", "csneg"}[variant];
-            return of(mnemonic, reg(rd) + ", " + reg(rn) + ", " + reg(rm) + ", " + CONDITIONS[condition], ALU);
+            String mnemonic = SELECTS[variant];
+            return of(mnemonic, ALU, reg(rd), reg(rn), reg(rm), CONDITION_WORDS[condition]);
         }
+
+        private static final String[] SELECTS = {"csel", "csinc", "csinv", "csneg"};
 
         private Instruction twoSource() {
             if (bit(29)) {
@@ -843,7 +927,7 @@ public final class Aarch64Disassembler implements Disassembler {
                 default -> null;
             };
             if (mnemonic != null) {
-                return of(mnemonic, reg(rd) + ", " + reg(rn) + ", " + reg(rm), ALU);
+                return of(mnemonic, ALU, reg(rd), reg(rn), reg(rm));
             }
             if ((opcode & 0b111000) == 0b010000) {
                 int size = opcode & 3;
@@ -851,7 +935,7 @@ public final class Aarch64Disassembler implements Disassembler {
                     return unknown(ALU);
                 }
                 String crc = ((opcode & 4) != 0 ? "crc32c" : "crc32") + "bhwx".charAt(size);
-                return of(crc, w(rd) + ", " + w(rn) + ", " + reg(rm, size == 3), ALU);
+                return of(crc, ALU, w(rd), w(rn), reg(rm, size == 3));
             }
             return unknown(ALU);
         }
@@ -872,7 +956,7 @@ public final class Aarch64Disassembler implements Disassembler {
                 case 8 -> "abs";
                 default -> null;
             };
-            return mnemonic == null ? unknown(ALU) : of(mnemonic, reg(rd) + ", " + reg(rn), ALU);
+            return mnemonic == null ? unknown(ALU) : of(mnemonic, ALU, reg(rd), reg(rn));
         }
 
         private Instruction threeSource() {
@@ -885,9 +969,9 @@ public final class Aarch64Disassembler implements Disassembler {
             switch (op31) {
                 case 0 -> {
                     if (ra == 31) {
-                        return of(subtract ? "mneg" : "mul", reg(rd) + ", " + reg(rn) + ", " + reg(rm), ALU);
+                        return of(subtract ? "mneg" : "mul", ALU, reg(rd), reg(rn), reg(rm));
                     }
-                    return of(subtract ? "msub" : "madd", reg(rd) + ", " + reg(rn) + ", " + reg(rm) + ", " + reg(ra), ALU);
+                    return of(subtract ? "msub" : "madd", ALU, reg(rd), reg(rn), reg(rm), reg(ra));
                 }
                 case 1, 5 -> {
                     if (!sf) {
@@ -895,16 +979,16 @@ public final class Aarch64Disassembler implements Disassembler {
                     }
                     String sign = op31 == 1 ? "s" : "u";
                     if (ra == 31) {
-                        return of(sign + (subtract ? "mnegl" : "mull"), x(rd) + ", " + w(rn) + ", " + w(rm), ALU);
+                        return of(sign + (subtract ? "mnegl" : "mull"), ALU, x(rd), w(rn), w(rm));
                     }
                     String mnemonic = sign + (subtract ? "msubl" : "maddl");
-                    return of(mnemonic, x(rd) + ", " + w(rn) + ", " + w(rm) + ", " + x(ra), ALU);
+                    return of(mnemonic, ALU, x(rd), w(rn), w(rm), x(ra));
                 }
                 case 2, 6 -> {
                     if (!sf || subtract || ra != 31) {
                         return unknown(ALU);
                     }
-                    return of(op31 == 2 ? "smulh" : "umulh", x(rd) + ", " + x(rn) + ", " + x(rm), ALU);
+                    return of(op31 == 2 ? "smulh" : "umulh", ALU, x(rd), x(rn), x(rm));
                 }
                 default -> {
                     return unknown(ALU);
@@ -928,13 +1012,13 @@ public final class Aarch64Disassembler implements Disassembler {
         }
 
         private Instruction scalarFloatingPoint() {
-            String type = floatType(field(22, 2));
-            if (type == null) {
+            char type = floatType(field(22, 2));
+            if (type == 0) {
                 return field(10, 6) == 0 ? upperHalfMove() : unknown(FLOATING_POINT);
             }
-            String d = type + rd;
-            String n = type + rn;
-            String m = type + rm;
+            Register d = Aarch64Operands.scalar(type, rd);
+            Register n = Aarch64Operands.scalar(type, rn);
+            Register m = Aarch64Operands.scalar(type, rm);
             boolean conversion = field(10, 6) == 0;
             // Bit 31 is sf for conversions between integer and floating point; elsewhere
             // it must be clear.
@@ -943,8 +1027,8 @@ public final class Aarch64Disassembler implements Disassembler {
             }
             switch (field(10, 2)) {
                 case 1 -> {
-                    String operands = n + ", " + m + ", " + uimm(field(0, 4)) + ", " + CONDITIONS[field(12, 4)];
-                    return of(bit(4) ? "fccmpe" : "fccmp", operands, FLOATING_POINT);
+                    return of(bit(4) ? "fccmpe" : "fccmp", FLOATING_POINT, n, m, uimm(field(0, 4)),
+                            CONDITION_WORDS[field(12, 4)]);
                 }
                 case 2 -> {
                     String mnemonic = switch (field(12, 4)) {
@@ -959,10 +1043,10 @@ public final class Aarch64Disassembler implements Disassembler {
                         case 8 -> "fnmul";
                         default -> null;
                     };
-                    return mnemonic == null ? unknown(FLOATING_POINT) : of(mnemonic, d + ", " + n + ", " + m, FLOATING_POINT);
+                    return mnemonic == null ? unknown(FLOATING_POINT) : of(mnemonic, FLOATING_POINT, d, n, m);
                 }
                 case 3 -> {
-                    return of("fcsel", d + ", " + n + ", " + m + ", " + CONDITIONS[field(12, 4)], FLOATING_POINT);
+                    return of("fcsel", FLOATING_POINT, d, n, m, CONDITION_WORDS[field(12, 4)]);
                 }
                 default -> {
                 }
@@ -971,7 +1055,7 @@ public final class Aarch64Disassembler implements Disassembler {
                 if (field(5, 5) != 0) {
                     return unknown(FLOATING_POINT);
                 }
-                return of("fmov", d + ", " + AdvancedSimd.floatImmediate(field(13, 8)), FLOATING_POINT);
+                return of("fmov", FLOATING_POINT, d, AdvancedSimd.floatImmediate(field(13, 8)));
             }
             if (bit(13)) {
                 return floatCompare(n, m);
@@ -985,20 +1069,20 @@ public final class Aarch64Disassembler implements Disassembler {
             return unknown(FLOATING_POINT);
         }
 
-        private Instruction floatCompare(String n, String m) {
+        private Instruction floatCompare(Register n, Register m) {
             if (field(14, 2) != 0) {
                 return unknown(FLOATING_POINT);
             }
             return switch (field(0, 5)) {
-                case 0 -> of("fcmp", n + ", " + m, FLOATING_POINT);
-                case 8 -> rm == 0 ? of("fcmp", n + ", #0.0", FLOATING_POINT) : unknown(FLOATING_POINT);
-                case 16 -> of("fcmpe", n + ", " + m, FLOATING_POINT);
-                case 24 -> rm == 0 ? of("fcmpe", n + ", #0.0", FLOATING_POINT) : unknown(FLOATING_POINT);
+                case 0 -> of("fcmp", FLOATING_POINT, n, m);
+                case 8 -> rm == 0 ? of("fcmp", FLOATING_POINT, n, FLOAT_ZERO) : unknown(FLOATING_POINT);
+                case 16 -> of("fcmpe", FLOATING_POINT, n, m);
+                case 24 -> rm == 0 ? of("fcmpe", FLOATING_POINT, n, FLOAT_ZERO) : unknown(FLOATING_POINT);
                 default -> unknown(FLOATING_POINT);
             };
         }
 
-        private Instruction floatOneSource(String type, String d, String n) {
+        private Instruction floatOneSource(char type, Register d, Register n) {
             int opcode = field(15, 6);
             String mnemonic = switch (opcode) {
                 case 0 -> "fmov";
@@ -1015,52 +1099,53 @@ public final class Aarch64Disassembler implements Disassembler {
                 default -> null;
             };
             if (mnemonic != null) {
-                return of(mnemonic, d + ", " + n, FLOATING_POINT);
+                return of(mnemonic, FLOATING_POINT, d, n);
             }
             if (opcode >= 16 && opcode <= 19) {
-                if (type.equals("h")) {
+                if (type == 'h') {
                     return unknown(FLOATING_POINT);
                 }
-                return of(new String[] {"frint32z", "frint32x", "frint64z", "frint64x"}[opcode - 16], d + ", " + n, FLOATING_POINT);
+                return of(new String[] {"frint32z", "frint32x", "frint64z", "frint64x"}[opcode - 16], FLOATING_POINT, d, n);
             }
             if (opcode == 6) {
                 // BFCVT: single precision to bfloat16, encoded with the double-precision type.
-                return type.equals("d") ? of("bfcvt", "h" + rd + ", s" + rn, FLOATING_POINT) : unknown(FLOATING_POINT);
+                return type == 'd' ? of("bfcvt", FLOATING_POINT, Aarch64Operands.scalar('h', rd),
+                        Aarch64Operands.scalar('s', rn)) : unknown(FLOATING_POINT);
             }
-            String target = switch (opcode) {
-                case 4 -> "s";
-                case 5 -> "d";
-                case 7 -> "h";
-                default -> null;
+            char target = switch (opcode) {
+                case 4 -> 's';
+                case 5 -> 'd';
+                case 7 -> 'h';
+                default -> 0;
             };
-            if (target == null || target.equals(type)) {
+            if (target == 0 || target == type) {
                 return unknown(FLOATING_POINT);
             }
-            return of("fcvt", target + rd + ", " + n, FLOATING_POINT);
+            return of("fcvt", FLOATING_POINT, Aarch64Operands.scalar(target, rd), n);
         }
 
-        private Instruction floatConversion(String type) {
+        private Instruction floatConversion(char type) {
             int rmode = field(19, 2);
             int opcode = field(16, 3);
-            String general = reg(rd);
-            String source = reg(rn);
-            String vectorD = type + rd;
-            String vectorN = type + rn;
+            Register general = reg(rd);
+            Register source = reg(rn);
+            Register vectorD = Aarch64Operands.scalar(type, rd);
+            Register vectorN = Aarch64Operands.scalar(type, rn);
             String mnemonic;
             switch (rmode << 3 | opcode) {
                 case 0b00_010 -> {
-                    return of("scvtf", vectorD + ", " + source, FLOATING_POINT);
+                    return of("scvtf", FLOATING_POINT, vectorD, source);
                 }
                 case 0b00_011 -> {
-                    return of("ucvtf", vectorD + ", " + source, FLOATING_POINT);
+                    return of("ucvtf", FLOATING_POINT, vectorD, source);
                 }
                 case 0b00_110, 0b00_111 -> {
-                    boolean sameSize = (sf && type.equals("d")) || (!sf && type.equals("s")) || type.equals("h");
+                    boolean sameSize = (sf && type == 'd') || (!sf && type == 's') || type == 'h';
                     if (!sameSize) {
                         return unknown(FLOATING_POINT);
                     }
-                    return opcode == 6 ? of("fmov", general + ", " + vectorN, FLOATING_POINT)
-                            : of("fmov", vectorD + ", " + source, FLOATING_POINT);
+                    return opcode == 6 ? of("fmov", FLOATING_POINT, general, vectorN)
+                            : of("fmov", FLOATING_POINT, vectorD, source);
                 }
                 case 0b00_000 -> mnemonic = "fcvtns";
                 case 0b00_001 -> mnemonic = "fcvtnu";
@@ -1074,13 +1159,13 @@ public final class Aarch64Disassembler implements Disassembler {
                 case 0b11_001 -> mnemonic = "fcvtzu";
                 case 0b11_110 -> {
                     // FJCVTZS: JavaScript's double to int32.
-                    return !sf && type.equals("d") ? of("fjcvtzs", w(rd) + ", " + vectorN, FLOATING_POINT) : unknown(FLOATING_POINT);
+                    return !sf && type == 'd' ? of("fjcvtzs", FLOATING_POINT, w(rd), vectorN) : unknown(FLOATING_POINT);
                 }
                 default -> {
                     return unknown(FLOATING_POINT);
                 }
             }
-            return of(mnemonic, general + ", " + vectorN, FLOATING_POINT);
+            return of(mnemonic, FLOATING_POINT, general, vectorN);
         }
 
         // FMOV between a general register and the upper half of a vector register.
@@ -1088,43 +1173,44 @@ public final class Aarch64Disassembler implements Disassembler {
             if (!sf || field(16, 5) != 0b01110 && field(16, 5) != 0b01111) {
                 return unknown(FLOATING_POINT);
             }
-            return bit(16) ? of("fmov", "v" + rd + ".d[1], " + x(rn), FLOATING_POINT)
-                    : of("fmov", x(rd) + ", v" + rn + ".d[1]", FLOATING_POINT);
+            return bit(16) ? of("fmov", FLOATING_POINT, Aarch64Operands.lane(rd, "d", 1), x(rn))
+                    : of("fmov", FLOATING_POINT, x(rd), Aarch64Operands.lane(rn, "d", 1));
         }
 
         // Conversions between floating point and fixed point with `64 - scale` fraction bits.
         private Instruction fixedPointConversion() {
-            String type = floatType(field(22, 2));
+            char type = floatType(field(22, 2));
             int scale = field(10, 6);
-            if (type == null || (!sf && scale < 32)) {
+            if (type == 0 || (!sf && scale < 32)) {
                 return unknown(FLOATING_POINT);
             }
-            String fraction = uimm(64 - scale);
+            Immediate fraction = uimm(64 - scale);
             return switch (field(16, 5)) {
-                case 0b00_010 -> of("scvtf", type + rd + ", " + reg(rn) + ", " + fraction, FLOATING_POINT);
-                case 0b00_011 -> of("ucvtf", type + rd + ", " + reg(rn) + ", " + fraction, FLOATING_POINT);
-                case 0b11_000 -> of("fcvtzs", reg(rd) + ", " + type + rn + ", " + fraction, FLOATING_POINT);
-                case 0b11_001 -> of("fcvtzu", reg(rd) + ", " + type + rn + ", " + fraction, FLOATING_POINT);
+                case 0b00_010 -> of("scvtf", FLOATING_POINT, Aarch64Operands.scalar(type, rd), reg(rn), fraction);
+                case 0b00_011 -> of("ucvtf", FLOATING_POINT, Aarch64Operands.scalar(type, rd), reg(rn), fraction);
+                case 0b11_000 -> of("fcvtzs", FLOATING_POINT, reg(rd), Aarch64Operands.scalar(type, rn), fraction);
+                case 0b11_001 -> of("fcvtzu", FLOATING_POINT, reg(rd), Aarch64Operands.scalar(type, rn), fraction);
                 default -> unknown(FLOATING_POINT);
             };
         }
 
         private Instruction floatingPointThreeSource() {
-            String type = floatType(field(22, 2));
-            if (type == null || bit(31)) {
+            char type = floatType(field(22, 2));
+            if (type == 0 || bit(31)) {
                 return unknown(FLOATING_POINT);
             }
             String mnemonic = new String[] {"fmadd", "fmsub", "fnmadd", "fnmsub"}[(bit(21) ? 2 : 0) | (bit(15) ? 1 : 0)];
-            String operands = type + rd + ", " + type + rn + ", " + type + rm + ", " + type + field(10, 5);
-            return of(mnemonic, operands, FLOATING_POINT);
+            return of(mnemonic, FLOATING_POINT, Aarch64Operands.scalar(type, rd), Aarch64Operands.scalar(type, rn),
+                    Aarch64Operands.scalar(type, rm), Aarch64Operands.scalar(type, field(10, 5)));
         }
 
-        private static String floatType(int ptype) {
+        // The scalar register type of a floating point type field, or 0 for none.
+        private static char floatType(int ptype) {
             return switch (ptype) {
-                case 0 -> "s";
-                case 1 -> "d";
-                case 3 -> "h";
-                default -> null;
+                case 0 -> 's';
+                case 1 -> 'd';
+                case 3 -> 'h';
+                default -> 0;
             };
         }
 
@@ -1143,38 +1229,29 @@ public final class Aarch64Disassembler implements Disassembler {
         }
 
         // A general-purpose register of the instruction's width; 31 is the zero register.
-        private String reg(int register) {
-            return reg(register, sf);
+        private Register reg(int register) {
+            return Aarch64Operands.general(register, sf);
         }
 
         // A general-purpose register of the instruction's width; 31 is the stack pointer.
-        private String regSp(int register) {
-            if (register == 31) {
-                return sf ? "sp" : "wsp";
-            }
-            return reg(register);
+        private Register regSp(int register) {
+            return Aarch64Operands.generalSp(register, sf);
         }
 
-        private static String reg(int register, boolean wide) {
-            if (register == 31) {
-                return wide ? "xzr" : "wzr";
-            }
-            return (wide ? "x" : "w") + register;
+        private static Register reg(int register, boolean wide) {
+            return Aarch64Operands.general(register, wide);
         }
 
-        private static String x(int register, boolean stackPointer) {
-            if (register == 31) {
-                return stackPointer ? "sp" : "xzr";
-            }
-            return "x" + register;
+        private static Register xsp(int register) {
+            return Aarch64Operands.xsp(register);
         }
 
-        private static String x(int register) {
-            return reg(register, true);
+        private static Register x(int register) {
+            return Aarch64Operands.x(register);
         }
 
-        private static String w(int register) {
-            return reg(register, false);
+        private static Register w(int register) {
+            return Aarch64Operands.w(register);
         }
 
         private static String sizeSuffix(int size) {
@@ -1182,38 +1259,36 @@ public final class Aarch64Disassembler implements Disassembler {
         }
 
         // <type><target><policy>, e.g. pldl1keep; target 3 is the system level cache.
-        private static String prefetchOperation(int rt) {
-            int type = rt >> 3;
-            if (type == 3) {
-                return uimm(rt);
-            }
-            int target = (rt >> 1) & 3;
-            return new String[] {"pld", "pli", "pst"}[type] + (target == 3 ? "slc" : "l" + (target + 1))
-                    + ((rt & 1) == 0 ? "keep" : "strm");
+        private static Operand prefetchOperation(int rt) {
+            return rt >> 3 == 3 ? uimm(rt) : PREFETCH_OPERATIONS[rt];
         }
 
-        private static String imm(long value) {
-            return value < 0 ? "#-0x" + Long.toHexString(-value) : "#0x" + Long.toHexString(value);
+        private static Immediate imm(long value) {
+            return Immediate.signedHex(value);
         }
 
-        private static String uimm(long value) {
-            return "#0x" + Long.toUnsignedString(value, 16);
+        private static Immediate uimm(long value) {
+            return Immediate.hex(value);
         }
 
-        private static String address(long value) {
-            return "0x" + Long.toUnsignedString(value, 16);
+        private static Immediate decimal(long value) {
+            return Immediate.decimal(value);
         }
 
-        private Instruction of(String mnemonic, String operands, InstructionKind kind) {
-            return new Instruction(address, 4, mnemonic, operands, kind, OptionalLong.empty());
+        private static Label label(long value) {
+            return new Label(value);
         }
 
-        private Instruction branch(String mnemonic, String operands, InstructionKind kind, long target) {
-            return new Instruction(address, 4, mnemonic, operands, kind, OptionalLong.of(target));
+        private Instruction of(String mnemonic, InstructionKind kind, Operand... operands) {
+            return instruction(w, address, mnemonic, kind, OptionalLong.empty(), operands);
+        }
+
+        private Instruction branch(String mnemonic, InstructionKind kind, long target, Operand... operands) {
+            return instruction(w, address, mnemonic, kind, OptionalLong.of(target), operands);
         }
 
         private Instruction unknown(InstructionKind kind) {
-            return new Instruction(address, 4, ".word", String.format("0x%08x", w), kind, OptionalLong.empty());
+            return undecoded(w, address, kind);
         }
     }
 
@@ -1261,5 +1336,13 @@ public final class Aarch64Disassembler implements Disassembler {
             }
         }
         return false;
+    }
+
+    // ldr/str with "ur" or "tr" in place of the "r" (ldrsw to ldursw), as
+    // replaceFirst("^(ld|st)r", "$1ur") gave without compiling a pattern on every load.
+    private static String infix(String mnemonic, String replacement) {
+        return mnemonic.startsWith("ldr") || mnemonic.startsWith("str")
+                ? mnemonic.substring(0, 2) + replacement + mnemonic.substring(3)
+                : mnemonic;
     }
 }

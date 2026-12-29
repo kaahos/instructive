@@ -4,23 +4,17 @@ import instructive.analyse.CardMarkModel.Add;
 import instructive.analyse.CardMarkModel.CardCheck;
 import instructive.analyse.CardMarkModel.CardIndex;
 import instructive.analyse.CardMarkModel.CardStore;
-import instructive.analyse.CardMarkModel.Compare;
-import instructive.analyse.CardMarkModel.Move;
 import instructive.analyse.CardMarkModel.Operation;
 import instructive.disassemble.Instruction;
-import instructive.disassemble.InstructionKind;
 import instructive.disassemble.RegisterModel;
-import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.ToLongFunction;
 
 /**
@@ -95,37 +89,26 @@ public final class CardMarkRule {
         List<Instruction> code = controlFlow.instructions();
         long[] samples = new long[code.size()];
         long total = 0;
-        List<Optional<Operation>> described = new ArrayList<>();
+        CardRegions cards = graphs.cardRegions(model);
+        Operation[] described = cards.described();
         for (int i = 0; i < code.size(); i++) {
             samples[i] = sampleCount.applyAsLong(code.get(i));
             total += samples[i];
-            described.add(model.describe(code.get(i)));
         }
         List<ControlFlowGraph.Loop> loops = controlFlow.loops();
-        List<BitSet> bodies = new ArrayList<>();
-        for (ControlFlowGraph.Loop loop : loops) {
-            BitSet body = new BitSet();
-            BitSet blocks = loop.blocks();
-            for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
-                ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                body.set(basicBlock.start(), basicBlock.end());
-            }
-            bodies.add(body);
-        }
-        List<BitSet> cycles = Cycles.of(controlFlow);
+        List<BitSet> bodies = graphs.loopBodies();
+        List<BitSet> cycles = graphs.cycles();
 
         // Each card mark in the smallest natural loop containing it, or else the cycle.
         Map<BitSet, List<CardMarkInLoop.CardMark>> byLoop = new LinkedHashMap<>();
         Map<BitSet, Long> headers = new LinkedHashMap<>();
-        // Roots traced in a region are kept for every card store in it.
-        Map<BitSet, CardRoots> rootsByRegion = new IdentityHashMap<>();
         for (int i = 0; i < code.size(); i++) {
-            if (described.get(i).isEmpty() || !(described.get(i).get() instanceof CardStore)) {
+            if (!(described[i] instanceof CardStore)) {
                 continue;
             }
             List<BitSet> regions = new ArrayList<>();
             List<Long> regionHeaders = new ArrayList<>();
-            int loop = smallestLoop(controlFlow, bodies, i);
+            int loop = graphs.smallestLoop(i);
             if (loop >= 0) {
                 regions.add(bodies.get(loop));
                 regionHeaders.add(code.get(controlFlow.blocks().get(loops.get(loop).header()).start()).address());
@@ -137,8 +120,7 @@ public final class CardMarkRule {
                 }
             }
             for (int region = 0; region < regions.size(); region++) {
-                CardMarkInLoop.CardMark mark = new Tracer(graph, described, rootsByRegion.computeIfAbsent(regions.get(region),
-                        body -> new CardRoots(graph, described, body))).mark(i, samples);
+                CardMarkInLoop.CardMark mark = new Tracer(graph, described, cards.roots(regions.get(region))).mark(i, samples);
                 if (mark != null) {
                     byLoop.computeIfAbsent(regions.get(region), r -> new ArrayList<>()).add(mark);
                     headers.put(regions.get(region), regionHeaders.get(region));
@@ -163,29 +145,15 @@ public final class CardMarkRule {
         return findings;
     }
 
-    // The smallest loop containing instruction `i`, or -1.
-    private static int smallestLoop(ControlFlowGraph controlFlow, List<BitSet> bodies, int i) {
-        int smallest = -1;
-        for (int loop = 0; loop < bodies.size(); loop++) {
-            if (controlFlow.loops().get(loop).contains(controlFlow.blockOf(i))
-                    && (smallest == -1 || bodies.get(loop).cardinality() < bodies.get(smallest).cardinality())) {
-                smallest = loop;
-            }
-        }
-        return smallest;
-    }
-
     // Traces values within one loop's body, through adds and moves.
     private static final class Tracer {
         final DependencyGraph graph;
-        final List<Optional<Operation>> described;
-        final BitSet body;
+        final Operation[] described;
         final CardRoots roots;
 
-        Tracer(DependencyGraph graph, List<Optional<Operation>> described, CardRoots roots) {
+        Tracer(DependencyGraph graph, Operation[] described, CardRoots roots) {
             this.graph = graph;
             this.described = described;
-            this.body = roots.body();
             this.roots = roots;
         }
 
@@ -193,32 +161,34 @@ public final class CardMarkRule {
         CardMarkInLoop.CardMark mark(int dirty, long[] samples) {
             CardStore store = (CardStore) operation(dirty);
             // The card's address: the table's base plus the card index.
-            Map<Object, BitSet> address = roots.withPaths(dirty, store.address());
-            List<Integer> indexes = address.keySet().stream().filter(root -> operation(root) instanceof CardIndex)
-                    .map(root -> (Integer) root).toList();
-            if (indexes.size() != 1) {
+            CardRoots.RootPaths address = roots.withPaths(dirty, store.address());
+            int found = -1;
+            for (int k = 0; k < address.size(); k++) {
+                if (operation(address.root(k)) instanceof CardIndex) {
+                    if (found >= 0) {
+                        return null;
+                    }
+                    found = k;
+                }
+            }
+            if (found < 0) {
                 return null;
             }
-            int index = indexes.get(0);
-            BitSet barrier = (BitSet) address.get(index).clone();
+            int index = address.root(found);
+            BitSet barrier = (BitSet) address.path(found).clone();
             barrier.set(index);
             barrier.set(dirty);
             // The reference store the barrier follows: its address and the shifted value
             // come from the same instructions.
-            Set<Object> shifted = roots.of(index, ((CardIndex) operation(index)).source());
+            CardRoots.Roots shifted = roots.of(index, ((CardIndex) operation(index)).source());
+            // The nearest, the first of equals: looked up by the shifted value's roots.
             int referenceStore = -1;
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                Instruction instruction = graph.instruction(i);
-                if (i == dirty || instruction.kind() != InstructionKind.STORE || operation(i) instanceof CardStore) {
+            BitSet stores = roots.storesAddressedFrom(shifted);
+            for (int i = stores.nextSetBit(0); i >= 0; i = stores.nextSetBit(i + 1)) {
+                if (i == dirty || operation(i) instanceof CardStore) {
                     continue;
                 }
-                RegisterUsage usage = graph.usage(i);
-                List<String> base = new ArrayList<>(usage.reads());
-                base.removeAll(usage.stored());
-                if (usage.stored().isEmpty() || base.isEmpty()) {
-                    continue;
-                }
-                if (roots.intersects(i, base, shifted) && (referenceStore < 0 || distance(i, index) < distance(referenceStore, index))) {
+                if (referenceStore < 0 || distance(i, index) < distance(referenceStore, index)) {
                     referenceStore = i;
                 }
             }
@@ -227,22 +197,17 @@ public final class CardMarkRule {
             }
             // With -XX:+UseCondCardMark, a load of the same card, compared with 0 (dirty).
             // G1 compares it with 2 (young) and dirties it on a slow path: not this barrier.
-            int check = -1;
-            for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
-                if (operation(i) instanceof CardCheck load && roots.contains(i, load.address(), index)) {
-                    if (load.comparedWith().isPresent() && load.comparedWith().getAsLong() != 0) {
-                        return null;
-                    }
-                    for (int j = body.nextSetBit(0); j >= 0; j = body.nextSetBit(j + 1)) {
-                        if (operation(j) instanceof Compare compare && compare.value() != 0
-                                && roots.of(j, compare.register()).contains(i)) {
-                            return null;
-                        }
-                    }
-                    check = i;
-                    barrier.set(i);
-                    break;
+            // The first in the body: looked up by the card index.
+            int check = roots.cardChecksAddressedFrom(index).first(index);
+            if (check >= 0) {
+                CardCheck load = (CardCheck) operation(check);
+                if (load.comparedWith().isPresent() && load.comparedWith().getAsLong() != 0) {
+                    return null;
                 }
+                if (roots.comparedWithNonZero(check)) {
+                    return null;
+                }
+                barrier.set(check);
             }
             BitSet counted = new BitSet();
             for (int i = barrier.nextSetBit(0); i >= 0; i = barrier.nextSetBit(i + 1)) {
@@ -259,13 +224,9 @@ public final class CardMarkRule {
             return Math.abs(a - b);
         }
 
-        private Operation operation(int i) {
-            return described.get(i).orElse(null);
-        }
-
         // An instruction's operation, or null if `root` is an invariant register.
-        private Operation operation(Object root) {
-            return root instanceof Integer i ? operation(i.intValue()) : null;
+        private Operation operation(int root) {
+            return CardRoots.isInstruction(root) ? described[root] : null;
         }
     }
 }

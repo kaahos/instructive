@@ -69,8 +69,9 @@ class LowIpcRuleTest {
         InferredIpc ipc = infer(architecture, code);
         assertEquals(schedule.paths(), ipc.paths());
         for (InferredIpc.Path path : ipc.taken()) {
-            assertWholeBlocksLinked(schedule, path.rows());
-            List<IssueSchedule.Row> rows = path.rows().stream().map(schedule.rows()::get).toList();
+            List<Integer> pathRows = java.util.Arrays.stream(path.rows()).boxed().toList();
+            assertWholeBlocksLinked(schedule, pathRows);
+            List<IssueSchedule.Row> rows = pathRows.stream().map(schedule.rows()::get).toList();
             assertEquals(rows.stream().map(IssueSchedule.Row::instruction).distinct().count(), path.instructions());
             assertTrue(rows.stream().noneMatch(IssueSchedule.Row::greyed), listing);
             assertEquals(IssueSchedule.width(rows), path.chartCycles());
@@ -81,8 +82,8 @@ class LowIpcRuleTest {
             // The chart times each join from its hottest way in: a path that takes it is timed
             // as drawn, so overlapping its iterations can only shorten it.
             boolean asDrawn = true;
-            for (int i = 1; i < path.rows().size(); i++) {
-                asDrawn &= schedule.rows().get(path.rows().get(i)).previous() == path.rows().get(i - 1);
+            for (int i = 1; i < path.rows().length; i++) {
+                asDrawn &= schedule.rows().get(path.rows()[i]).previous() == path.rows()[i - 1];
             }
             if (asDrawn) {
                 assertTrue(path.cycles() <= path.chartCycles(), () -> path.cycles() + " > " + path.chartCycles());
@@ -193,7 +194,7 @@ class LowIpcRuleTest {
         assertEquals(1, ipc.taken().size());
         assertEquals(ipc.minimumIpc(), ipc.maximumIpc());
         long greyed = schedule.pathRows(64).stream()
-                .filter(path -> path.stream().anyMatch(r -> schedule.rows().get(r).greyed())).count();
+                .filter(path -> java.util.Arrays.stream(path).anyMatch(r -> schedule.rows().get(r).greyed())).count();
         assertEquals(15, greyed);
     }
 

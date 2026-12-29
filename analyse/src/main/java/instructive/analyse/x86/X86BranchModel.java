@@ -3,8 +3,6 @@ package instructive.analyse.x86;
 import instructive.analyse.BranchModel;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
-import instructive.disassemble.x86.X86RegisterModel;
-import java.util.List;
 import java.util.Set;
 
 /**
@@ -53,7 +51,6 @@ public final class X86BranchModel implements BranchModel {
         if (mnemonic.equals("lea") || mnemonic.equals("nop")) {
             return false;
         }
-        List<String> operands = X86RegisterModel.split(instruction.operands());
-        return operands.stream().anyMatch(X86RegisterModel::isMemory);
+        return instruction.hasOperandList() && X86Operands.hasMemory(instruction);
     }
 }

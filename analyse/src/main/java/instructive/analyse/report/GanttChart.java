@@ -62,6 +62,9 @@ public final class GanttChart {
     private final String subtitle;
     private InstructionRoles roles;
     private List<Analysis.Finding> findings = List.of();
+    // charted() and implicated(), worked out once per set of findings.
+    private List<Analysis.Finding> charted;
+    private Map<Long, List<Integer>> implicated;
     private int minorFindings;
     private int minorPercent;
     private String ipcWithheld;
@@ -155,6 +158,8 @@ public final class GanttChart {
      */
     public GanttChart withFindings(List<Analysis.Finding> findings, int minorFindings, int minorPercent) {
         this.findings = List.copyOf(findings);
+        this.charted = null;
+        this.implicated = null;
         this.minorFindings = minorFindings;
         this.minorPercent = minorPercent;
         return this;
@@ -163,6 +168,13 @@ public final class GanttChart {
     // The findings with an instruction in the chart, in the order given: their indexes are
     // their colours.
     private List<Analysis.Finding> charted() {
+        if (charted == null) {
+            charted = findCharted();
+        }
+        return charted;
+    }
+
+    private List<Analysis.Finding> findCharted() {
         java.util.Set<Long> drawn = new java.util.HashSet<>();
         List<Instruction> code = schedule.controlFlow().instructions();
         for (IssueSchedule.Row row : schedule.rows()) {
@@ -171,13 +183,19 @@ public final class GanttChart {
         return findings.stream().filter(finding -> finding.addresses().stream().anyMatch(drawn::contains)).toList();
     }
 
-    // For each address in the chart, the indexes into charted() of the findings implicating it.
-    private Map<Long, List<Integer>> implicated(List<Analysis.Finding> charted) {
-        Map<Long, List<Integer>> implicated = new HashMap<>();
-        for (int k = 0; k < charted.size(); k++) {
-            for (long address : charted.get(k).addresses()) {
-                implicated.computeIfAbsent(address, a -> new ArrayList<>()).add(k);
+    // For each address in the chart, the indexes into charted() of the findings implicating
+    // it, ascending (so in the findings' order). A finding implicating a charted address is
+    // charted, so these are all the findings implicating it.
+    private Map<Long, List<Integer>> implicated() {
+        if (implicated == null) {
+            List<Analysis.Finding> charted = charted();
+            Map<Long, List<Integer>> byAddress = new HashMap<>();
+            for (int k = 0; k < charted.size(); k++) {
+                for (long address : charted.get(k).addresses()) {
+                    byAddress.computeIfAbsent(address, a -> new ArrayList<>()).add(k);
+                }
             }
+            implicated = byAddress;
         }
         return implicated;
     }
@@ -464,18 +482,30 @@ public final class GanttChart {
             return;
         }
         List<Analysis.Finding> charted = charted();
-        List<Analysis.Finding> elsewhere = findings.stream().filter(finding -> !charted.contains(finding)).toList();
-        Map<Long, List<Integer>> implicated = implicated(charted);
+        java.util.Set<Analysis.Finding> isCharted = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        isCharted.addAll(charted);
+        List<Analysis.Finding> elsewhere = new ArrayList<>();
+        for (Analysis.Finding finding : findings) {
+            if (!isCharted.contains(finding)) {
+                elsewhere.add(finding);
+            }
+        }
+        Map<Long, List<Integer>> implicated = implicated();
+        // The rows each charted finding shades, counted in one pass over the rows.
+        long[] shadedRows = new long[charted.size()];
+        List<Instruction> code = schedule.controlFlow().instructions();
+        for (IssueSchedule.Row row : schedule.rows()) {
+            for (int k : implicated.getOrDefault(code.get(row.instruction()).address(), List.of())) {
+                shadedRows[k]++;
+            }
+        }
         page.append("<div class=\"findings\">\n<h2>Findings</h2>\n");
         if (charted.isEmpty()) {
             page.append("<p>No finding implicates an instruction in this chart.</p>\n");
         }
         for (int k = 0; k < charted.size(); k++) {
             Analysis.Finding finding = charted.get(k);
-            int k0 = k;
-            long rows = schedule.rows().stream().filter(row -> implicated.getOrDefault(
-                    schedule.controlFlow().instructions().get(row.instruction()).address(), List.of()).contains(k0))
-                    .count();
+            long rows = shadedRows[k];
             page.append("<div class=\"finding\" data-k=\"").append(k).append("\"><span class=\"swatch\" style=\"background:")
                     .append(findingColour(k)).append("\"></span><div>");
             finding(page, finding, String.format(Locale.ROOT, " (%d row%s shaded)", rows, rows == 1 ? "" : "s"));
@@ -650,7 +680,7 @@ public final class GanttChart {
             textLength = Math.max(textLength, label(code.get(row.instruction())).length());
         }
         List<Analysis.Finding> charted = charted();
-        Map<Long, List<Integer>> implicated = implicated(charted);
+        Map<Long, List<Integer>> implicated = implicated();
         double markX = 8;
         double offsetX = markX + (charted.isEmpty() ? 0 : Math.max(charted.size() * MARK_STEP, 5 * CHAR_WIDTH) + 8);
         int whereLength = 6;
@@ -708,7 +738,7 @@ public final class GanttChart {
             double barWidth = row.cycles() * CYCLE_WIDTH;
             double labelWidth = barLabel(instruction, barWidth).length() * BAR_CHAR_WIDTH + 8;
             double extra = (labelWidth > barWidth - 4 ? labelWidth : 0)
-                    + (row.exits().isEmpty() ? 0 : 12 + (7 + 8 * row.exits().size()) * 6.2);
+                    + (row.exits().length == 0 ? 0 : 12 + (7 + 8 * row.exits().length) * 6.2);
             overflow = Math.max(overflow, (row.end() - cycles) * CYCLE_WIDTH + extra);
         }
         double plotRight = plotX + cycles * CYCLE_WIDTH;
@@ -959,7 +989,7 @@ public final class GanttChart {
                         top[r] + height[r] / 2.0 + 4, WARNING));
                 textEnd[r] = after + 14;
             }
-            if (!row.exits().isEmpty()) {
+            if (row.exits().length > 0) {
                 StringBuilder exits = new StringBuilder("→ exit");
                 for (int block : row.exits()) {
                     exits.append(' ').append(where(code.get(schedule.controlFlow().blocks().get(block).start())));
@@ -1141,10 +1171,10 @@ public final class GanttChart {
         if (instruction.address() == interpreterCall) {
             text.append("\n\n\u26a0 ").append(capitalise(Analysis.INTERPRETER_CALL_COST)).append('.');
         }
-        for (Analysis.Finding finding : findings) {
-            if (finding.addresses().contains(instruction.address())) {
-                text.append("\n\n").append(finding.rule()).append(": ").append(finding.summary());
-            }
+        List<Analysis.Finding> charted = charted();
+        for (int k : implicated().getOrDefault(instruction.address(), List.of())) {
+            Analysis.Finding finding = charted.get(k);
+            text.append("\n\n").append(finding.rule()).append(": ").append(finding.summary());
         }
         return text.toString();
     }

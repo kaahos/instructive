@@ -141,7 +141,9 @@ public final class PointerChasingRule {
         BitSet onCycle = Bits.of(cycle);
         for (int i = 0; i < graph.size(); i++) {
             if (!reached.get(i) && loop.contains(controlFlow.blockOf(i))) {
-                for (int writer : graph.carriedWritersOf(i)) {
+                Relation carriedRows = graph.carriedWriters();
+                for (int wk = carriedRows.start(i), wEnd = carriedRows.end(i); wk < wEnd; wk++) {
+                    int writer = carriedRows.value(wk);
                     if (onCycle.get(writer)) {
                         reached.set(i);
                         work.push(i);
@@ -157,7 +159,9 @@ public final class PointerChasingRule {
         }
         for (int i = 0; i < graph.size(); i++) {
             if (loop.contains(controlFlow.blockOf(i))) {
-                for (int writer : graph.writersOf(i)) {
+                Relation withinRows = graph.writers();
+                for (int wk = withinRows.start(i), wEnd = withinRows.end(i); wk < wEnd; wk++) {
+                    int writer = withinRows.value(wk);
                     uses.get(writer).add(i);
                 }
             }

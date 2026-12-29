@@ -2,12 +2,13 @@ package instructive.analyse;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
 import instructive.disassemble.RegisterModel;
+import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
-import java.util.ArrayDeque;
 import java.util.BitSet;
-import java.util.HashMap;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -112,6 +113,8 @@ public final class Spills {
     public static Spills find(DependencyGraph graph, RegisterModel registers, FrameModel frames, SpillModel moves) {
         ControlFlowGraph controlFlow = graph.controlFlow();
         List<Instruction> code = controlFlow.instructions();
+        // By index: the method's cache, the one MethodGraphs shares if it is.
+        CachingRegisterModel caching = CachingRegisterModel.forCode(registers, controlFlow);
         Map<Integer, Kind> kinds = new TreeMap<>();
         // Every access to the stack in the method, loops or not: a slot stored before a loop
         // and reloaded in it is a spill all the same.
@@ -126,11 +129,11 @@ public final class Spills {
             if (controlFlow.blocks().get(controlFlow.blockOf(i)).start() == i) {
                 pushed = false;
             }
-            if (!registers.addresses(instruction).contains(frames.stackPointer())) {
+            if (!caching.addresses(i).contains(frames.stackPointer())) {
                 continue;
             }
-            access[i] = stackAccess(instruction, registers).orElse(null);
-            boolean movesSp = registers.usage(instruction).writes().contains(frames.stackPointer());
+            access[i] = stackAccess(instruction, caching.usage(i)).orElse(null);
+            boolean movesSp = caching.usage(i).writes().contains(frames.stackPointer());
             if (movesSp && access[i] == Kind.STACK_SPILL) {
                 pushed = true;
             }
@@ -141,12 +144,12 @@ public final class Spills {
                 pushed = false;
             }
         }
-        CallSequences calls = new CallSequences(controlFlow, registers, frames, access, slots);
+        CallSequences calls = new CallSequences(controlFlow, caching, frames, access, slots);
         for (int i = 0; i < code.size(); i++) {
             if (access[i] == null || controlFlow.innermostLoop(controlFlow.blockOf(i)) < 0) {
                 continue;
             }
-            boolean push = registers.usage(code.get(i)).writes().contains(frames.stackPointer());
+            boolean push = caching.usage(i).writes().contains(frames.stackPointer());
             boolean save = access[i] == Kind.STACK_SPILL;
             boolean slowPath = !controlFlow.runsEveryIteration(controlFlow.blockOf(i),
                     controlFlow.loops().get(controlFlow.innermostLoop(controlFlow.blockOf(i))));
@@ -164,27 +167,38 @@ public final class Spills {
                 kinds.put(i, Kind.CALL_RESTORE);
             }
         }
-        // The readers of each instruction's result, from the dependency graph's writers.
-        List<List<Integer>> readers = new ArrayList<>();
+        // Moves into vector registers, and the readers of each one's result (from the
+        // dependency graph's writers): few instructions are such moves, so readers are kept
+        // for those alone.
+        boolean[] toVector = new boolean[code.size()];
+        boolean anyToVector = false;
         for (int i = 0; i < code.size(); i++) {
-            readers.add(new ArrayList<>());
-        }
-        for (int i = 0; i < code.size(); i++) {
-            for (int writer : graph.writersOf(i)) {
-                readers.get(writer).add(i);
-            }
-            for (int writer : graph.carriedWritersOf(i)) {
-                readers.get(writer).add(i);
+            if (moves.transfer(code.get(i)).orElse(null) == SpillModel.Direction.TO_VECTOR) {
+                toVector[i] = true;
+                anyToVector = true;
             }
         }
-        for (int i = 0; i < code.size(); i++) {
-            if (moves.transfer(code.get(i)).orElse(null) != SpillModel.Direction.TO_VECTOR) {
-                continue;
+        if (anyToVector) {
+            // Per move, whether it has a reader and whether every reader moves out of a vector.
+            boolean[] read = new boolean[code.size()];
+            boolean[] allFromVector = new boolean[code.size()];
+            java.util.Arrays.fill(allFromVector, true);
+            for (int i = 0; i < code.size(); i++) {
+                for (Relation writers : graph.allWriters()) {
+                    for (int wk = writers.start(i), wEnd = writers.end(i); wk < wEnd; wk++) {
+                        int writer = writers.value(wk);
+                        if (toVector[writer]) {
+                            read[writer] = true;
+                            allFromVector[writer] &= moves.transfer(code.get(i)).orElse(null)
+                                    == SpillModel.Direction.FROM_VECTOR;
+                        }
+                    }
+                }
             }
-            List<Integer> uses = readers.get(i);
-            if (!uses.isEmpty() && uses.stream()
-                    .allMatch(use -> moves.transfer(code.get(use)).orElse(null) == SpillModel.Direction.FROM_VECTOR)) {
-                kinds.put(i, Kind.VECTOR_SPILL);
+            for (int i = 0; i < code.size(); i++) {
+                if (toVector[i] && read[i] && allFromVector[i]) {
+                    kinds.put(i, Kind.VECTOR_SPILL);
+                }
             }
         }
         for (int i = 0; i < code.size(); i++) {
@@ -192,10 +206,14 @@ public final class Spills {
                 continue;
             }
             List<Integer> writers = new ArrayList<>();
-            for (int writer : graph.writersOf(i)) {
+            Relation withinRows = graph.writers();
+            for (int wk = withinRows.start(i), wEnd = withinRows.end(i); wk < wEnd; wk++) {
+                int writer = withinRows.value(wk);
                 writers.add(writer);
             }
-            for (int writer : graph.carriedWritersOf(i)) {
+            Relation carriedRows = graph.carriedWriters();
+            for (int wk = carriedRows.start(i), wEnd = carriedRows.end(i); wk < wEnd; wk++) {
+                int writer = carriedRows.value(wk);
                 writers.add(writer);
             }
             if (!writers.isEmpty() && writers.stream().allMatch(writer -> kinds.get(writer) == Kind.VECTOR_SPILL)) {
@@ -241,13 +259,13 @@ public final class Spills {
     private static final class CallSequences {
         private final ControlFlowGraph controlFlow;
         private final List<Instruction> code;
-        private final RegisterModel registers;
+        private final CachingRegisterModel registers;
         private final Set<String> callRegisters;
         private final Kind[] access;
         private final FrameModel.StackSlot[] slots;
         private final Map<Integer, Boolean> stores = new HashMap<>();
 
-        CallSequences(ControlFlowGraph controlFlow, RegisterModel registers, FrameModel frames, Kind[] access,
+        CallSequences(ControlFlowGraph controlFlow, CachingRegisterModel registers, FrameModel frames, Kind[] access,
                 FrameModel.StackSlot[] slots) {
             this.controlFlow = controlFlow;
             this.code = controlFlow.instructions();
@@ -288,7 +306,7 @@ public final class Spills {
                 if (access[i] != null) {
                     continue;
                 }
-                if (writesMemory(instruction) || !callRegisters.containsAll(registers.usage(instruction).writes())) {
+                if (writesMemory(i) || !callRegisters.containsAll(registers.usage(i).writes())) {
                     return false;
                 }
             }
@@ -300,7 +318,10 @@ public final class Spills {
             FrameModel.StackSlot slot = slots[index] == null ? EVERY_SLOT : slots[index];
             boolean found = false;
             BitSet visited = new BitSet();
-            ArrayDeque<Integer> work = new ArrayDeque<>();
+            // A queue of blocks, each queued at most once (visited).
+            int[] work = new int[blocks.size()];
+            int head = 0;
+            int tail = 0;
             ControlFlowGraph.BasicBlock block = blocks.get(controlFlow.blockOf(index));
             int step = forward ? 1 : -1;
             int scan = index + step;
@@ -342,14 +363,14 @@ public final class Spills {
                     for (int next : forward ? block.successors() : block.predecessors()) {
                         if (!visited.get(next)) {
                             visited.set(next);
-                            work.add(next);
+                            work[tail++] = next;
                         }
                     }
                 }
-                if (work.isEmpty()) {
+                if (head == tail) {
                     return found;
                 }
-                block = blocks.get(work.poll());
+                block = blocks.get(work[head++]);
                 scan = forward ? block.start() : block.end() - 1;
             }
         }
@@ -361,24 +382,42 @@ public final class Spills {
             };
         }
 
-        private boolean writesMemory(Instruction instruction) {
-            InstructionKind kind = instruction.kind();
+        private boolean writesMemory(int index) {
+            InstructionKind kind = code.get(index).kind();
             return kind == InstructionKind.STORE || kind == InstructionKind.ATOMIC
-                    || !registers.usage(instruction).stored().isEmpty();
+                    || !registers.usage(index).stored().isEmpty();
         }
     }
 
+    // Whether an x86 operand is memory with a size and no segment: "qword ptr [rsp + 0x8]".
+    private static boolean sizedMemory(Instruction instruction) {
+        if (!instruction.hasOperandList()) {
+            return false;
+        }
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            Operand operand = instruction.operand(i);
+            if (operand instanceof Operand.Masked masked) {
+                operand = masked.operand();
+            }
+            if (operand instanceof Operand.Pointer pointer && pointer.segment() == null
+                    && !Operand.Pointer.sizeName(pointer.size()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // A store to a stack slot is a spill; anything else that reads memory from one a reload.
-    private static Optional<Kind> stackAccess(Instruction instruction, RegisterModel registers) {
+    private static Optional<Kind> stackAccess(Instruction instruction, RegisterUsage usage) {
         InstructionKind kind = instruction.kind();
-        if (kind == InstructionKind.STORE || !registers.usage(instruction).stored().isEmpty()) {
+        if (kind == InstructionKind.STORE || !usage.stored().isEmpty()) {
             return Optional.of(Kind.STACK_SPILL);
         }
         if (kind == InstructionKind.LOAD) {
             return Optional.of(Kind.STACK_RELOAD);
         }
         // x86 folds a reload into other instructions; lea computes an address without a load.
-        boolean memory = instruction.operands().contains("ptr [") && !instruction.mnemonic().equals("lea")
+        boolean memory = sizedMemory(instruction) && !instruction.mnemonic().equals("lea")
                 && !instruction.mnemonic().startsWith("prefetch");
         if (memory && kind != InstructionKind.ATOMIC && kind != InstructionKind.PREFETCH) {
             return Optional.of(Kind.STACK_RELOAD);

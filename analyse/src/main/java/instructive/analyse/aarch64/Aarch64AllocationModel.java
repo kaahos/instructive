@@ -1,12 +1,20 @@
 package instructive.analyse.aarch64;
 
+import static instructive.disassemble.aarch64.Aarch64Operands.is;
+import static instructive.disassemble.aarch64.Aarch64Operands.isUnsignedInteger;
+import static instructive.disassemble.aarch64.Aarch64Operands.isX;
+import static instructive.disassemble.aarch64.Aarch64Operands.isXOrSp;
+import static instructive.disassemble.aarch64.Aarch64Operands.value;
+
 import instructive.analyse.AllocationModel;
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.Shift;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link AllocationModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
@@ -25,49 +33,60 @@ public final class Aarch64AllocationModel implements AllocationModel {
 
     private static final String THREAD = "x28";
 
-    private static final Pattern THREAD_FIELD = Pattern.compile("(x\\d+), \\[x28(?:, #(0x[0-9a-f]+|\\d+))?\\]");
-    private static final Pattern ADD_IMMEDIATE = Pattern.compile("(x\\d+), (x\\d+), #(0x[0-9a-f]+|\\d+)(, lsl #12)?");
-    private static final Pattern ADD_REGISTER = Pattern.compile("(x\\d+), (x\\d+), (x\\d+)(?:, .*)?");
-    private static final Pattern TWO_REGISTERS = Pattern.compile("(x\\d+|sp), (x\\d+|sp)");
-
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        String operands = instruction.operands();
+        if (!instruction.hasOperandList()) {
+            return Optional.empty();
+        }
+        int count = instruction.operandCount();
         switch (mnemonic) {
             case "ldr", "str" -> {
-                Matcher field = THREAD_FIELD.matcher(operands);
-                if (!field.matches() || field.group(1).equals(THREAD)) {
+                // "ldr x10, [x28, #0x1c8]"
+                if (count != 2 || !isX(instruction.operand(0)) || !(instruction.operand(1) instanceof Memory field)
+                        || !is(field.base(), THREAD) || field.extend() != null || field.preIndexed()
+                        || field.offset() != null && !isUnsignedInteger(field.offset())
+                        || is(instruction.operand(0), THREAD)) {
                     return Optional.empty();
                 }
-                long offset = field.group(2) == null ? 0 : Long.decode(field.group(2));
-                return Optional.of(mnemonic.equals("ldr") ? new ThreadLoad(offset) : new ThreadStore(offset, field.group(1)));
+                long offset = field.offset() == null ? 0 : value(field.offset());
+                String value = ((Register) instruction.operand(0)).name();
+                return Optional.of(mnemonic.equals("ldr") ? new ThreadLoad(offset) : new ThreadStore(offset, value));
             }
             case "add" -> {
-                Matcher immediate = ADD_IMMEDIATE.matcher(operands);
-                if (immediate.matches()) {
-                    long size = Long.decode(immediate.group(3)) << (immediate.group(4) == null ? 0 : 12);
-                    return Optional.of(new Bump(List.of(immediate.group(2)), OptionalLong.of(size)));
-                }
-                Matcher register = ADD_REGISTER.matcher(operands);
-                if (register.matches()) {
-                    return Optional.of(new Bump(List.of(register.group(2), register.group(3)), OptionalLong.empty()));
+                // "add x11, x10, #0x10", "add x11, x10, #0x1, lsl #12", "add x11, x10, x12"
+                if (count >= 3 && isX(instruction.operand(0)) && isX(instruction.operand(1))) {
+                    String base = ((Register) instruction.operand(1)).name();
+                    Operand third = instruction.operand(2);
+                    if (isUnsignedInteger(third) && (count == 3 || count == 4 && isLsl12(instruction.operand(3)))) {
+                        long size = value(third) << (count == 4 ? 12 : 0);
+                        return Optional.of(new Bump(List.of(base), OptionalLong.of(size)));
+                    }
+                    if (isX(third)) {
+                        return Optional.of(new Bump(List.of(base, ((Register) third).name()), OptionalLong.empty()));
+                    }
                 }
                 return Optional.empty();
             }
             case "mov" -> {
-                Matcher registers = TWO_REGISTERS.matcher(operands);
-                return registers.matches() ? Optional.of(new Move(registers.group(2))) : Optional.empty();
+                return count == 2 && isXOrSp(instruction.operand(0)) && isXOrSp(instruction.operand(1))
+                        ? Optional.of(new Move(((Register) instruction.operand(1)).name()))
+                        : Optional.empty();
             }
             case "cmp" -> {
-                Matcher registers = TWO_REGISTERS.matcher(operands);
-                return registers.matches()
-                        ? Optional.of(new Compare(List.of(registers.group(1), registers.group(2)), OptionalLong.empty()))
+                return count == 2 && isXOrSp(instruction.operand(0)) && isXOrSp(instruction.operand(1))
+                        ? Optional.of(new Compare(List.of(((Register) instruction.operand(0)).name(),
+                                ((Register) instruction.operand(1)).name()), OptionalLong.empty()))
                         : Optional.empty();
             }
             default -> {
                 return Optional.empty();
             }
         }
+    }
+
+    private static boolean isLsl12(Operand operand) {
+        return operand instanceof Shift shift && shift.operation().equals("lsl") && shift.amount() != null
+                && shift.amount().value() == 12;
     }
 }

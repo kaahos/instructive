@@ -151,7 +151,9 @@ final class ExpressionBuilder {
      */
     int writer(int user, String register) {
         int found = -1;
-        for (int writer : graph.writersOf(user)) {
+        Relation withinRows = graph.writers();
+        for (int wk = withinRows.start(user), wEnd = withinRows.end(user); wk < wEnd; wk++) {
+            int writer = withinRows.value(wk);
             if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
                 if (found != -1) {
                     return -2;
@@ -159,7 +161,9 @@ final class ExpressionBuilder {
                 found = writer;
             }
         }
-        for (int writer : graph.carriedWritersOf(user)) {
+        Relation carriedRows = graph.carriedWriters();
+        for (int wk = carriedRows.start(user), wEnd = carriedRows.end(user); wk < wEnd; wk++) {
+            int writer = carriedRows.value(wk);
             if (body.get(writer) && graph.usage(writer).writes().contains(register)) {
                 return -2;
             }

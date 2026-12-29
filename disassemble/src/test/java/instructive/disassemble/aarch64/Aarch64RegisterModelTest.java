@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import instructive.disassemble.Address;
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand;
 import instructive.disassemble.MemoryAccess;
 import instructive.disassemble.RegisterUsage;
 import java.io.BufferedReader;
@@ -288,6 +289,47 @@ class Aarch64RegisterModelTest {
         Set<String> union = new java.util.HashSet<>(a);
         union.addAll(b);
         return union;
+    }
+
+    @Test
+    void integerImmediatesHoldTheValuesTheirTextShows() throws IOException {
+        Pattern integer = Pattern.compile("#(-?)(0x[0-9a-f]+|\\d+)");
+        int checked = 0;
+        for (String line : resource("llvm-vectors.tsv")) {
+            String[] fields = line.split("\t");
+            Instruction instruction =
+                    disassembler.decode(Integer.parseUnsignedInt(fields[1], 16), Long.parseUnsignedLong(fields[0], 16));
+            if (!instruction.isDecoded()) {
+                continue;
+            }
+            List<Operand> immediates = new ArrayList<>();
+            for (Operand operand : instruction.operandList()) {
+                immediates.add(operand);
+                if (operand instanceof Operand.Memory memory) {
+                    immediates.add(memory.offset());
+                    immediates.add(memory.extend());
+                }
+                if (operand instanceof Operand.Shift shift) {
+                    immediates.add(shift.amount());
+                }
+                if (operand instanceof Operand.Memory memory && memory.extend() instanceof Operand.Shift shift) {
+                    immediates.add(shift.amount());
+                }
+            }
+            for (Operand operand : immediates) {
+                if (operand instanceof Operand.Immediate immediate && immediate.isInteger()) {
+                    var matcher = integer.matcher(immediate.text());
+                    assertTrue(matcher.matches(), immediate.text() + " in " + instruction.text());
+                    String digits = matcher.group(2);
+                    long magnitude = digits.startsWith("0x") ? Long.parseUnsignedLong(digits.substring(2), 16)
+                            : Long.parseLong(digits);
+                    long value = matcher.group(1).isEmpty() ? magnitude : -magnitude;
+                    assertEquals(value, immediate.value(), immediate.text() + " in " + instruction.text());
+                    checked++;
+                }
+            }
+        }
+        assertTrue(checked > 5000, "immediates: " + checked);
     }
 
     private static List<String> resource(String name) throws IOException {

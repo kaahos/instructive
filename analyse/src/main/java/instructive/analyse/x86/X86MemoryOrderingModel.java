@@ -2,10 +2,8 @@ package instructive.analyse.x86;
 
 import instructive.analyse.MemoryOrderingModel;
 import instructive.disassemble.Instruction;
-import instructive.disassemble.x86.X86RegisterModel;
 import java.util.List;
 import java.util.Optional;
-import java.util.regex.Pattern;
 
 /**
  * {@link MemoryOrderingModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
@@ -27,9 +25,6 @@ import java.util.regex.Pattern;
  */
 public final class X86MemoryOrderingModel implements MemoryOrderingModel {
 
-    // "lock add dword ptr [rsp - 0x40], 0x0": a full fence, not an update of anything.
-    private static final Pattern STACK_FENCE = Pattern.compile("(add|or) \\w+ ptr \\[rsp(?: [+-] 0x[0-9a-f]+)?\\], 0x0");
-
     @Override
     public Optional<Ordering> classify(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
@@ -37,11 +32,13 @@ public final class X86MemoryOrderingModel implements MemoryOrderingModel {
             return Optional.of(Ordering.FENCE);
         }
         if (mnemonic.startsWith("lock ")) {
+            // "lock add dword ptr [rsp - 0x40], 0x0": a full fence, not an update of anything.
             String operation = mnemonic.substring("lock ".length());
-            return Optional.of(STACK_FENCE.matcher(operation + " " + instruction.operands()).matches()
-                    ? Ordering.FENCE : Ordering.ATOMIC_UPDATE);
+            boolean fence = (operation.equals("add") || operation.equals("or")) && instruction.hasOperandList()
+                    && X86Operands.isStackFence(instruction);
+            return Optional.of(fence ? Ordering.FENCE : Ordering.ATOMIC_UPDATE);
         }
-        if (mnemonic.equals("xchg") && X86RegisterModel.split(instruction.operands()).stream().anyMatch(X86RegisterModel::isMemory)) {
+        if (mnemonic.equals("xchg") && instruction.hasOperandList() && X86Operands.hasMemory(instruction)) {
             return Optional.of(Ordering.ATOMIC_UPDATE);
         }
         return Optional.empty();

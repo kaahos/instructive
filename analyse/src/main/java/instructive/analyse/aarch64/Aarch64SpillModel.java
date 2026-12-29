@@ -1,9 +1,12 @@
 package instructive.analyse.aarch64;
 
+import static instructive.disassemble.aarch64.Aarch64Operands.isGeneral;
+
 import instructive.analyse.SpillModel;
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Register;
 import java.util.Optional;
-import java.util.regex.Pattern;
 
 /**
  * {@link SpillModel} for AArch64: {@code fmov} between a {@code d}/{@code s}/{@code h}
@@ -11,8 +14,6 @@ import java.util.regex.Pattern;
  * moves ({@code mov v.d[0], x}, an {@code ins}; {@code mov x, v.d[0]}, a {@code umov}).
  */
 public final class Aarch64SpillModel implements SpillModel {
-    private static final Pattern GENERAL = Pattern.compile("[xw]([0-9]|[12][0-9]|30)");
-    private static final Pattern VECTOR = Pattern.compile("[dsh][0-9]+|v[0-9]+\\.[bhsd]\\[[0-9]+\\]");
 
     @Override
     public Optional<Direction> transfer(Instruction instruction) {
@@ -23,16 +24,32 @@ public final class Aarch64SpillModel implements SpillModel {
                 return Optional.empty();
             }
         }
-        String[] operands = instruction.operands().split(", ");
-        if (operands.length != 2) {
+        if (!instruction.hasOperandList() || instruction.operandCount() != 2) {
             return Optional.empty();
         }
-        if (VECTOR.matcher(operands[0]).matches() && GENERAL.matcher(operands[1]).matches()) {
+        Operand first = instruction.operand(0);
+        Operand second = instruction.operand(1);
+        if (isVector(first) && isGeneral(second)) {
             return Optional.of(Direction.TO_VECTOR);
         }
-        if (GENERAL.matcher(operands[0]).matches() && VECTOR.matcher(operands[1]).matches()) {
+        if (isGeneral(first) && isVector(second)) {
             return Optional.of(Direction.FROM_VECTOR);
         }
         return Optional.empty();
+    }
+
+    // A d, s or h register, or one lane of b, h, s or d elements of a v register: "d0",
+    // "v1.d[1]".
+    private static boolean isVector(Operand operand) {
+        if (!(operand instanceof Register register)) {
+            return false;
+        }
+        char bank = register.bank();
+        if (bank == 'd' || bank == 's' || bank == 'h') {
+            return register.suffix().isEmpty();
+        }
+        String suffix = register.suffix();
+        return bank == 'v' && register.lane() >= 0 && suffix.length() > 2 && "bhsd".indexOf(suffix.charAt(1)) >= 0
+                && suffix.charAt(2) == '[';
     }
 }

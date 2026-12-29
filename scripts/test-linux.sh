@@ -9,6 +9,12 @@
 # DISTRO is ubuntu (glibc, the default) or alpine (musl); JDK is 17, 21 or 25 (the
 # default). If OUT is set, the native library built for each platform is copied to
 # $OUT/META-INF/native-libs/<platform>/; if REPORTS is set, test reports are copied there.
+# If NATIVE_IMAGE is set (with DISTRO=ubuntu), the build runs in the Dockerfile's
+# native-image stage, which has GraalVM, and the command-line tool's native image, if a
+# task built it (:cli:nativeImage, or :analyse:nativeImageTest, which tests it), is copied
+# to $NATIVE_IMAGE/linux-<arch>/instructive-analyse:
+#
+#   NATIVE_IMAGE=out/native-image scripts/test-linux.sh arm64 :analyse:nativeImageTest
 #
 # The repository is mounted read-only and copied inside the container without its
 # build outputs, so Linux and host builds never mix. Gradle's home (its caches, and the
@@ -26,6 +32,14 @@ done
 docker="${DOCKER:-docker}"
 distro="${DISTRO:-ubuntu}"
 jdk="${JDK:-25}"
+target="$distro"
+if [[ -n "${NATIVE_IMAGE:-}" ]]; then
+    if [[ "$distro" != ubuntu ]]; then
+        echo "NATIVE_IMAGE needs DISTRO=ubuntu: the native image is built there for every Linux" >&2
+        exit 2
+    fi
+    target=native-image
+fi
 
 case "${1:-all}" in
     all) architectures=(amd64 arm64) ;;
@@ -44,13 +58,17 @@ if [[ -n "${REPORTS:-}" ]]; then
     mkdir -p "$REPORTS"
     mounts+=(-v "$(cd "$REPORTS" && pwd):/reports")
 fi
+if [[ -n "${NATIVE_IMAGE:-}" ]]; then
+    mkdir -p "$NATIVE_IMAGE"
+    mounts+=(-v "$(cd "$NATIVE_IMAGE" && pwd):/native-image")
+fi
 
 status=0
 for arch in "${architectures[@]}"; do
     name="$distro-jdk$jdk linux/$arch"
-    image="instructive-linux-build:$distro-$jdk-$arch"
-    echo "=== $name: building image"
-    "$docker" build --quiet --platform "linux/$arch" --target "$distro" --build-arg "JDK=$jdk" \
+    image="instructive-linux-build:$target-$jdk-$arch"
+    echo "=== $name: building image ($target)"
+    "$docker" build --quiet --platform "linux/$arch" --target "$target" --build-arg "JDK=$jdk" \
         -t "$image" -f "$root/docker/linux-build.Dockerfile" "$root/docker" > /dev/null
     if [[ -n "${GRADLE_CACHE:-}" ]]; then
         mkdir -p "$GRADLE_CACHE/$distro-$arch"

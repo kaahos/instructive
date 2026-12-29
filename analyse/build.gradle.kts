@@ -32,3 +32,18 @@ jmh {
     // e.g. ./gradlew :analyse:jmh -Pjmh.includes=PointerChasing
     providers.gradleProperty("jmh.includes").orNull?.let { includes = listOf(it) }
 }
+
+// MainTest again, every command run by the native image of the command-line tool
+// (`:cli:nativeImage`, which needs GraalVM) instead of Main in the test JVM.
+val nativeImageTest = tasks.register<Test>("nativeImageTest") {
+    description = "Runs MainTest against the command-line tool's native image."
+    group = "verification"
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    filter { includeTestsMatching("instructive.analyse.report.MainTest") }
+    val binary = project(":cli").layout.buildDirectory.file("native/instructive-analyse")
+    inputs.file(binary)
+    dependsOn(":cli:nativeImage")
+    systemProperty("instructive.analyse.native", binary.get().asFile.path)
+}

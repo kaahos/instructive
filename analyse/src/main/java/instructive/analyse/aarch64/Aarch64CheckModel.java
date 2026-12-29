@@ -1,14 +1,18 @@
 package instructive.analyse.aarch64;
 
+import static instructive.disassemble.aarch64.Aarch64Operands.is;
+import static instructive.disassemble.aarch64.Aarch64Operands.isGeneral;
+
 import instructive.analyse.CheckModel;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link CheckModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
@@ -31,9 +35,6 @@ import java.util.regex.Pattern;
  */
 public final class Aarch64CheckModel implements CheckModel {
 
-    private static final Pattern TRAP_REQUEST = Pattern.compile("w1, #(-0x[0-9a-f]+|-\\d+)");
-    private static final Pattern COMPARE = Pattern.compile("[wx](\\d+), [wx](\\d+)");
-    private static final Pattern BASE = Pattern.compile("\\[[wx](\\d+)\\b");
     private static final Set<String> UNSIGNED = Set.of("b.hs", "b.hi", "b.ls", "b.lo");
     private static final Set<String> DERIVING = Set.of("lsl", "add", "mov");
 
@@ -48,35 +49,47 @@ public final class Aarch64CheckModel implements CheckModel {
         if (branch == 0 || !UNSIGNED.contains(code.get(branch).mnemonic())) {
             return Optional.empty();
         }
+        // "cmp w1, w2"
         Instruction compare = code.get(branch - 1);
-        Matcher operands = COMPARE.matcher(compare.operands());
-        if (!compare.mnemonic().equals("cmp") || !operands.matches()) {
+        if (!compare.mnemonic().equals("cmp") || !compare.hasOperandList() || compare.operandCount() != 2
+                || !isGeneral(compare.operand(0)) || !isGeneral(compare.operand(1))) {
             return Optional.empty();
         }
-        return Optional.of(List.of("x" + operands.group(1), "x" + operands.group(2)));
+        return Optional.of(List.of(((Register) compare.operand(0)).canonical(), ((Register) compare.operand(1)).canonical()));
     }
 
     @Override
     public OptionalInt trapRequest(Instruction instruction) {
-        Matcher request = TRAP_REQUEST.matcher(instruction.operands());
-        if (!instruction.mnemonic().equals("mov") || !request.matches()) {
+        // "mov w1, #-0x1c"
+        if (!instruction.mnemonic().equals("mov") || !instruction.hasOperandList() || instruction.operandCount() != 2
+                || !is(instruction.operand(0), "w1") || !(instruction.operand(1) instanceof Immediate request)
+                || !request.isInteger() || request.format() == Immediate.HEX || request.value() >= 0) {
             return OptionalInt.empty();
         }
-        return OptionalInt.of(Long.decode(request.group(1)).intValue());
+        return OptionalInt.of((int) request.value());
     }
 
     @Override
     public boolean popsFrame(Instruction instruction) {
-        return instruction.mnemonic().equals("ldp") && instruction.operands().startsWith("x29, x30, [sp");
+        // "ldp x29, x30, [sp, #0x10]"
+        return instruction.mnemonic().equals("ldp") && instruction.hasOperandList() && instruction.operandCount() >= 3
+                && is(instruction.operand(0), "x29") && is(instruction.operand(1), "x30")
+                && instruction.operand(2) instanceof Memory memory && is(memory.base(), "sp");
     }
 
     @Override
     public Set<String> dereferences(Instruction instruction) {
-        if (instruction.kind() != InstructionKind.LOAD && instruction.kind() != InstructionKind.STORE) {
+        if (instruction.kind() != InstructionKind.LOAD && instruction.kind() != InstructionKind.STORE
+                || !instruction.hasOperandList()) {
             return Set.of();
         }
-        Matcher base = BASE.matcher(instruction.operands());
-        return base.find() ? Set.of("x" + base.group(1)) : Set.of();
+        // The first memory operand based on a general register.
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            if (instruction.operand(i) instanceof Memory memory && isGeneral(memory.base())) {
+                return Set.of(memory.base().canonical());
+            }
+        }
+        return Set.of();
     }
 
     @Override

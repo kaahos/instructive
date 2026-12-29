@@ -133,7 +133,7 @@ class MemoryRecurrenceTest {
         String load = arch == Architecture.AARCH64 ? "ldr w12, [sp]" : "mov r9, qword ptr [rsp]";
         int storeRow = row(schedule, method, store);
         int loadRow = row(schedule, method, load);
-        assertTrue(schedule.rows().get(loadRow).dependencies().contains(storeRow));
+        assertTrue(schedule.rows().get(loadRow).dependsOn(storeRow));
         assertTrue(schedule.rows().get(loadRow).start() >= schedule.rows().get(storeRow).end());
     }
 

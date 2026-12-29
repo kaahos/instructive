@@ -1,6 +1,7 @@
 package instructive.analyse;
 
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand;
 import java.util.List;
 
 /**
@@ -48,9 +49,11 @@ public record G1PostBarrierInLoop(
 
         /** The region size the barrier was compiled for, in bytes: 2 to the region shift. */
         public long regionSize() {
-            String text = regionShift.operands();
-            String amount = text.substring(text.lastIndexOf(' ') + 1).replace("#", "");
-            return 1L << Long.decode(amount);
+            if (regionShift.hasOperandList() && regionShift.operandCount() > 0
+                    && regionShift.operand(regionShift.operandCount() - 1) instanceof Operand.Immediate shift) {
+                return 1L << shift.value();
+            }
+            throw new IllegalStateException("no shift amount: " + regionShift.text());
         }
     }
 
