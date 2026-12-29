@@ -1,11 +1,20 @@
 package instructive.analyse.aarch64;
 
+import static instructive.disassemble.aarch64.Aarch64Operands.firstChar;
+import static instructive.disassemble.aarch64.Aarch64Operands.is;
+import static instructive.disassemble.aarch64.Aarch64Operands.isX;
+import static instructive.disassemble.aarch64.Aarch64Operands.memoryIndex;
+import static instructive.disassemble.aarch64.Aarch64Operands.value;
+
 import instructive.analyse.FrameModel;
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.RegisterList;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** {@link FrameModel} for AArch64: HotSpot keeps the current thread in {@code x28}. */
 public final class Aarch64FrameModel implements FrameModel {
@@ -26,44 +35,50 @@ public final class Aarch64FrameModel implements FrameModel {
 
     @Override
     public boolean isSafepointPoll(Instruction instruction) {
-        return instruction.mnemonic().equals("ldr") && instruction.operands().startsWith("wzr, [x");
+        // "ldr wzr, [x8]"
+        return instruction.mnemonic().equals("ldr") && instruction.hasOperandList() && instruction.operandCount() >= 2
+                && is(instruction.operand(0), "wzr") && instruction.operand(1) instanceof Memory memory
+                && memory.base().name().startsWith("x");
     }
 
-    // The registers before the brackets, then an immediate offset from sp; pre-indexed with
-    // "!", post-indexed with ", #0x.." after the brackets (both at the old sp's offset or the
-    // new one's, whichever the access uses).
-    private static final Pattern SLOT = Pattern.compile("^([^\\[]*)\\[sp(?:, #(-?0x[0-9a-f]+))?\\]!?(?:, #-?0x[0-9a-f]+)?$");
-
+    // The registers before the memory operand, then an immediate offset from sp in hex;
+    // pre-indexed with "!", post-indexed with a hex immediate after it (both at the old sp's
+    // offset or the new one's, whichever the access uses).
     @Override
     public Optional<StackSlot> stackSlot(Instruction instruction) {
-        // Most instructions don't address sp: a literal check is cheaper than the pattern.
-        if (!instruction.operands().contains("[sp")) {
+        if (!instruction.hasOperandList()) {
             return Optional.empty();
         }
-        Matcher matcher = slotMatcher.reset(instruction.operands());
-        if (!matcher.matches()) {
+        int memory = memoryIndex(instruction);
+        int count = instruction.operandCount();
+        if (memory < 0 || !(instruction.operand(memory) instanceof Memory slot) || !is(slot.base(), "sp")
+                || slot.extend() != null || slot.offset() != null && !isHex(slot.offset())
+                || count > memory + 2 || count == memory + 2 && !isHex(instruction.operand(memory + 1))) {
             return Optional.empty();
         }
-        String[] registers = matcher.group(1).split(",");
-        int count = 0;
-        int width = 0;
-        for (String register : registers) {
-            String name = register.trim();
-            if (name.isEmpty()) {
-                continue;
-            }
-            count++;
-            if (width == 0) {
-                width = switch (name.charAt(0)) {
-                    case 'b' -> 1;
-                    case 'h' -> 2;
-                    case 'w', 's' -> 4;
-                    case 'x', 'd' -> 8;
-                    case 'q' -> 16;
-                    default -> 0;
-                };
+        // The registers transferred, as the text lists them: each of a list's.
+        int registers = 0;
+        for (int i = 0; i < memory; i++) {
+            Operand operand = instruction.operand(i);
+            if (operand instanceof RegisterList list) {
+                if (list.lane() >= 0) {
+                    return Optional.empty();
+                }
+                registers += list.registers().length;
+            } else if (operand instanceof Register register && register.lane() >= 0) {
+                return Optional.empty();
+            } else {
+                registers++;
             }
         }
+        int width = memory == 0 ? 0 : switch (firstChar(instruction)) {
+            case 'b' -> 1;
+            case 'h' -> 2;
+            case 'w', 's' -> 4;
+            case 'x', 'd' -> 8;
+            case 'q' -> 16;
+            default -> 0;
+        };
         String mnemonic = instruction.mnemonic();
         if (mnemonic.endsWith("b") && !mnemonic.startsWith("ldp") && !mnemonic.startsWith("stp")) {
             width = 1;
@@ -72,23 +87,23 @@ public final class Aarch64FrameModel implements FrameModel {
         } else if (mnemonic.equals("ldrsw") || mnemonic.equals("ldursw")) {
             width = 4;
         }
-        if (width == 0 || count == 0) {
+        if (width == 0 || registers == 0) {
             return Optional.empty();
         }
-        long offset = matcher.group(2) == null ? 0 : Long.decode(matcher.group(2));
-        return Optional.of(new StackSlot(offset, width * count));
+        long offset = slot.offset() == null ? 0 : value(slot.offset());
+        return Optional.of(new StackSlot(offset, width * registers));
     }
 
-    private static final Pattern POLLING_WORD = Pattern.compile("x\\d+, \\[x28, #0x[0-9a-f]+\\]");
-
-    // One matcher per pattern, reset for each instruction rather than built for it: a
-    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
-    // each Analysis has its own.
-    private final Matcher slotMatcher = SLOT.matcher("");
-    private final Matcher pollingWordMatcher = POLLING_WORD.matcher("");
+    private static boolean isHex(Operand operand) {
+        return operand instanceof Immediate immediate && immediate.isHex();
+    }
 
     @Override
     public boolean loadsPollingWord(Instruction instruction) {
-        return instruction.mnemonic().equals("ldr") && pollingWordMatcher.reset(instruction.operands()).matches();
+        // "ldr x8, [x28, #0x30]"
+        return instruction.mnemonic().equals("ldr") && instruction.hasOperandList() && instruction.operandCount() == 2
+                && isX(instruction.operand(0)) && instruction.operand(1) instanceof Memory memory
+                && is(memory.base(), "x28") && memory.offset() instanceof Immediate offset && offset.isHex()
+                && offset.isUnsignedInteger() && memory.extend() == null && !memory.preIndexed();
     }
 }

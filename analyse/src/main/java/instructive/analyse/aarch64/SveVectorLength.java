@@ -2,7 +2,14 @@ package instructive.analyse.aarch64;
 
 import instructive.analyse.ControlFlowGraph;
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.RegisterList;
+import instructive.disassemble.Operand.Shift;
 import instructive.disassemble.RegisterModel;
+import instructive.disassemble.aarch64.Aarch64Operands;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
@@ -68,22 +75,13 @@ public final class SveVectorLength {
     public record Inference(int bytes, Method method, int votes, int others) {}
 
     private static final Pattern ACCESS_MNEMONIC = Pattern.compile("(?:ld1|ldnt1|ldnf1|ldff1|st1|stnt1)s?([bhwd])");
-    private static final Pattern ACCESS_OPERANDS = Pattern.compile(
-            "\\{ z\\d+\\.([bhsd]) }, p\\d+(?:/z)?, \\[(x\\d+|sp)(?:, #(0x0|0), mul vl|, (x\\d+)(?:, lsl #(\\d))?)?]");
-    private static final Pattern MOVE_IMMEDIATE = Pattern.compile("(x\\d+|sp), (x\\d+|sp)(?:, #(-?(?:0x[0-9a-f]+|\\d+))"
-            + "(?:, lsl #(12))?)?");
-    private static final Pattern STEP = Pattern.compile("([wx]\\d+), ([wx]\\d+), #(0x[0-9a-f]+|\\d+)");
-    private static final Pattern SCALE = Pattern.compile("x\\d+, [wx](\\d+), #(\\d)(?:, #\\d+)?");
-    private static final Pattern COMPARE = Pattern.compile("([wx]\\d+), .*");
-    private static final Pattern ANY_Z = Pattern.compile("\\bz\\d+\\b|\\bz\\d+\\.[bhsdq]\\b");
 
     private SveVectorLength() {}
 
     /** Whether the code uses SVE vector registers at all. */
     public static boolean usesSve(List<Instruction> code) {
-        Matcher z = ANY_Z.matcher("");
         for (Instruction instruction : code) {
-            if (z.reset(instruction.operands().toLowerCase(Locale.ROOT)).find()) {
+            if (instruction.hasOperandList() && Aarch64Operands.vectorBytes(instruction) == Aarch64Operands.SCALABLE) {
                 return true;
             }
         }
@@ -94,19 +92,57 @@ public final class SveVectorLength {
     // and its shift; the ratio of register element to memory element size.
     private record Access(String base, String index, int shift, int registerSize, int memorySize) {}
 
+    // "ld1d { z16.d }, p7/z, [x12]", "[x12, #0, mul vl]", "[x12, x13, lsl #3]"
     private static Optional<Access> access(Instruction instruction) {
+        if (!instruction.hasOperandList() || instruction.operandCount() != 3
+                || !(instruction.operand(0) instanceof RegisterList list) || list.lane() >= 0
+                || list.registers().length != 1 || !(instruction.operand(1) instanceof Register predicate)
+                || predicate.bank() != 'p' || !predicate.name().startsWith("p") || predicate.name().startsWith("pn")
+                || !(predicate.suffix().isEmpty() || predicate.suffix().equals("/z"))
+                || !(instruction.operand(2) instanceof Memory memory) || memory.preIndexed()
+                || !(Aarch64Operands.isX(memory.base()) || Aarch64Operands.is(memory.base(), "sp"))) {
+            return Optional.empty();
+        }
+        Register vector = list.registers()[0];
+        if (vector.bank() != 'z' || vector.suffix().length() != 2 || "bhsd".indexOf(vector.suffix().charAt(1)) < 0) {
+            return Optional.empty();
+        }
         Matcher mnemonic = ACCESS_MNEMONIC.matcher(instruction.mnemonic().toLowerCase(Locale.ROOT));
-        Matcher operands = ACCESS_OPERANDS.matcher(instruction.operands().toLowerCase(Locale.ROOT));
-        if (!mnemonic.matches() || !operands.matches()) {
+        if (!mnemonic.matches()) {
             return Optional.empty();
         }
-        int memory = size(mnemonic.group(1).charAt(0));
-        int register = size(operands.group(1).charAt(0));
-        if (memory > register) {
+        String index = null;
+        int shift = 0;
+        Operand offset = memory.offset();
+        Operand extend = memory.extend();
+        if (offset instanceof Immediate immediate) {
+            // Only "#0, mul vl", as LLVM never prints: "#0x0" is the same.
+            if (!(immediate.isInteger() && immediate.value() == 0 && extend instanceof Shift times
+                    && times.operation().equals("mul vl"))) {
+                return Optional.empty();
+            }
+        } else if (offset != null) {
+            if (!Aarch64Operands.isX(offset)) {
+                return Optional.empty();
+            }
+            index = ((Register) offset).name();
+            if (extend != null) {
+                if (!(extend instanceof Shift lsl && lsl.operation().equals("lsl") && lsl.amount() != null
+                        && lsl.amount().format() == Immediate.DECIMAL && lsl.amount().value() >= 0
+                        && lsl.amount().value() <= 9)) {
+                    return Optional.empty();
+                }
+                shift = (int) lsl.amount().value();
+            }
+        } else if (extend != null) {
             return Optional.empty();
         }
-        int shift = operands.group(5) == null ? 0 : Integer.parseInt(operands.group(5));
-        return Optional.of(new Access(operands.group(2), operands.group(4), shift, register, memory));
+        int memorySize = size(mnemonic.group(1).charAt(0));
+        int registerSize = size(vector.suffix().charAt(1));
+        if (memorySize > registerSize) {
+            return Optional.empty();
+        }
+        return Optional.of(new Access(memory.base().name(), index, shift, registerSize, memorySize));
     }
 
     private static int size(char element) {
@@ -116,13 +152,6 @@ public final class SveVectorLength {
             case 'w', 's' -> 4;
             default -> 8;
         };
-    }
-
-    private static long parse(String immediate) {
-        boolean negative = immediate.startsWith("-");
-        String digits = negative ? immediate.substring(1) : immediate;
-        long value = digits.startsWith("0x") ? Long.parseLong(digits.substring(2), 16) : Long.parseLong(digits);
-        return negative ? -value : value;
     }
 
     // A register's value as an offset from another register's value at a point in the block.
@@ -196,23 +225,45 @@ public final class SveVectorLength {
     }
 
     // add/sub of an immediate, or mov, of 64-bit registers: the result as an offset of a root.
+    // "add x12, x11, #0x10", "sub x12, x11, #0x1, lsl #12", "mov x12, x11"
     private static Optional<Map.Entry<String, Offset>> offsetMove(Instruction instruction,
             Map<String, Integer> version, Map<String, Offset> offsets) {
         String mnemonic = instruction.mnemonic().toLowerCase(Locale.ROOT);
-        if (!mnemonic.equals("add") && !mnemonic.equals("sub") && !mnemonic.equals("mov")) {
+        if (!mnemonic.equals("add") && !mnemonic.equals("sub") && !mnemonic.equals("mov")
+                || !instruction.hasOperandList()) {
             return Optional.empty();
         }
-        Matcher m = MOVE_IMMEDIATE.matcher(instruction.operands().toLowerCase(Locale.ROOT));
-        if (!m.matches() || mnemonic.equals("mov") != (m.group(3) == null)) {
+        int count = instruction.operandCount();
+        if (count < 2 || count > 4 || !isXOrSp(instruction.operand(0)) || !isXOrSp(instruction.operand(1))
+                || mnemonic.equals("mov") != (count == 2)) {
             return Optional.empty();
         }
-        long amount = m.group(3) == null ? 0 : parse(m.group(3)) << (m.group(4) == null ? 0 : 12);
+        long amount = 0;
+        if (count >= 3) {
+            if (!Aarch64Operands.isInteger(instruction.operand(2))) {
+                return Optional.empty();
+            }
+            int shift = 0;
+            if (count == 4) {
+                if (!(instruction.operand(3) instanceof Shift lsl && lsl.operation().equals("lsl")
+                        && lsl.amount() != null && lsl.amount().value() == 12)) {
+                    return Optional.empty();
+                }
+                shift = 12;
+            }
+            amount = Aarch64Operands.value(instruction.operand(2)) << shift;
+        }
         if (mnemonic.equals("sub")) {
             amount = -amount;
         }
-        String source = m.group(2);
+        String source = ((Register) instruction.operand(1)).name();
         Offset from = offsets.getOrDefault(source, new Offset(source, version.getOrDefault(source, -1), 0));
-        return Optional.of(Map.entry(m.group(1), new Offset(from.root(), from.version(), from.offset() + amount)));
+        String destination = ((Register) instruction.operand(0)).name();
+        return Optional.of(Map.entry(destination, new Offset(from.root(), from.version(), from.offset() + amount)));
+    }
+
+    private static boolean isXOrSp(Operand operand) {
+        return Aarch64Operands.isX(operand) || Aarch64Operands.is(operand, "sp");
     }
 
     // A loop accessing each array once per iteration: the bytes its induction step covers.
@@ -240,9 +291,11 @@ public final class SveVectorLength {
             for (int i = block.end() - 2; i >= block.start(); i--) {
                 String mnemonic = code.get(i).mnemonic().toLowerCase(Locale.ROOT);
                 if (mnemonic.equals("cmp") || mnemonic.equals("cmn") || mnemonic.equals("subs")) {
-                    Matcher m = COMPARE.matcher(code.get(i).operands().toLowerCase(Locale.ROOT));
-                    if (m.matches()) {
-                        counter = number(m.group(1));
+                    // "cmp w11, w12": the register compared first.
+                    Instruction compare = code.get(i);
+                    if (compare.hasOperandList() && compare.operandCount() >= 2
+                            && Aarch64Operands.isGeneral(compare.operand(0))) {
+                        counter = ((Register) compare.operand(0)).canonical();
                     }
                     break;
                 }
@@ -258,24 +311,32 @@ public final class SveVectorLength {
             for (int i = block.start(); i < block.end(); i++) {
                 Instruction instruction = code.get(i);
                 String mnemonic = instruction.mnemonic().toLowerCase(Locale.ROOT);
-                String operands = instruction.operands().toLowerCase(Locale.ROOT);
-                Matcher add = STEP.matcher(operands);
-                if ((mnemonic.equals("add") || mnemonic.equals("sub")) && add.matches()
-                        && number(add.group(1)).equals(counter)) {
+                if (!instruction.hasOperandList()) {
+                    continue;
+                }
+                int count = instruction.operandCount();
+                // "add w11, w11, #0x4"
+                if ((mnemonic.equals("add") || mnemonic.equals("sub")) && count == 3
+                        && Aarch64Operands.isGeneral(instruction.operand(0)) && Aarch64Operands.isGeneral(instruction.operand(1))
+                        && Aarch64Operands.isUnsignedInteger(instruction.operand(2))
+                        && ((Register) instruction.operand(0)).canonical().equals(counter)) {
                     if (step != 0) {
                         return Optional.empty();
                     }
-                    step = parse(add.group(3));
+                    step = Aarch64Operands.value(instruction.operand(2));
                 }
-                Matcher scaled = SCALE.matcher(operands);
+                // "sbfiz x10, x11, #3, #32", "lsl x10, x11, #3"
                 if ((mnemonic.equals("sbfiz") || mnemonic.equals("ubfiz") || mnemonic.equals("lsl"))
-                        && scaled.matches() && scaled.group(1).equals(counter.substring(1))) {
-                    scale = Integer.parseInt(scaled.group(2));
+                        && (count == 3 || count == 4 && isDecimal(instruction.operand(3), 0, Long.MAX_VALUE))
+                        && Aarch64Operands.isX(instruction.operand(0)) && Aarch64Operands.isGeneral(instruction.operand(1))
+                        && isDecimal(instruction.operand(2), 0, 9)
+                        && ((Register) instruction.operand(1)).canonical().equals(counter)) {
+                    scale = (int) Aarch64Operands.value(instruction.operand(2));
                 }
             }
         }
         for (Access access : accesses) {
-            if (access.index() != null && number(access.index()).equals(counter)) {
+            if (access.index() != null && ("x" + access.index().substring(1)).equals(counter)) {
                 scale = access.shift();
             }
         }
@@ -296,9 +357,10 @@ public final class SveVectorLength {
         return Optional.of(bytes);
     }
 
-    // A register's number with its x name, for comparing w and x views.
-    private static String number(String register) {
-        return "x" + register.substring(1);
+    // A decimal immediate from `min` to `max`: "#3".
+    private static boolean isDecimal(Operand operand, long min, long max) {
+        return operand instanceof Immediate immediate && immediate.format() == Immediate.DECIMAL
+                && immediate.value() >= min && immediate.value() <= max;
     }
 
     private static boolean plausible(long bytes) {

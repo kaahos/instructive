@@ -20,6 +20,14 @@ import static instructive.disassemble.InstructionKind.UNKNOWN;
 import instructive.disassemble.Disassembler;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Label;
+import instructive.disassemble.Operand.Masked;
+import instructive.disassemble.Operand.Pointer;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.Word;
+import instructive.disassemble.Operand;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
 
@@ -57,7 +65,33 @@ public final class X86Disassembler implements Disassembler {
     private static final String[] CONDITIONS = {
         "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"
     };
-    private static final String[] ROUNDING = {"{rn-sae}", "{rd-sae}", "{ru-sae}", "{rz-sae}"};
+    private static final Word[] ROUNDING = {
+        new Word("{rn-sae}"), new Word("{rd-sae}"), new Word("{ru-sae}"), new Word("{rz-sae}")
+    };
+    private static final Word SAE = new Word("{sae}");
+    private static final Word[] SEGMENT_WORDS = words(SEGMENTS);
+    private static final Word ST = new Word("st");
+    private static final Word[] ST_I = words("st(0)", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)");
+    private static final Word FS = new Word("fs");
+    private static final Word GS = new Word("gs");
+    private static final Operand[] NONE = {};
+
+    private static Word[] words(String... texts) {
+        Word[] words = new Word[texts.length];
+        for (int i = 0; i < texts.length; i++) {
+            words[i] = new Word(texts[i]);
+        }
+        return words;
+    }
+
+    // ".byte 0x0f": two digits at least.
+    private static final Immediate.Format BYTE = (value, text) -> {
+        text.append("0x");
+        if (value < 0x10) {
+            text.append('0');
+        }
+        text.append(Long.toHexString(value));
+    };
 
     /** Thrown, without a stack trace, for an encoding that isn't valid. */
     private static final class Invalid extends RuntimeException {
@@ -364,7 +398,7 @@ public final class X86Disassembler implements Disassembler {
 
     private Instruction decodeWithoutEncoding(byte[] code, int offset, long address) {
         if (offset >= code.length) {
-            return new Instruction(address, 0, ".byte", "", UNKNOWN, OptionalLong.empty());
+            return new Instruction(address, 0, ".byte", NONE, UNKNOWN, OptionalLong.empty(), 0, 0);
         }
         try {
             if ((code[offset] & 0xFF) == 0xF0 && offset + 1 < code.length) {
@@ -373,14 +407,15 @@ public final class X86Disassembler implements Disassembler {
                 Instruction rest = decodeWithoutEncoding(code, offset + 1, address + 1);
                 if (rest.isDecoded() && rest.length() < MAX_LENGTH) {
                     String mnemonic = rest.mnemonic().startsWith("lock ") ? rest.mnemonic() : "lock " + rest.mnemonic();
-                    return new Instruction(address, rest.length() + 1, mnemonic, rest.operands(), ATOMIC, rest.branchTarget());
+                    return new Instruction(address, rest.length() + 1, mnemonic, rest.operandList().toArray(NONE), ATOMIC,
+                            rest.branchTarget(), 0, 0);
                 }
                 throw INVALID;
             }
             return new Decoding(code, offset, address).decode();
         } catch (Invalid | ArrayIndexOutOfBoundsException e) {
-            return new Instruction(address, 1, ".byte", String.format("0x%02x", code[offset] & 0xFF), UNKNOWN,
-                    OptionalLong.empty());
+            return new Instruction(address, 1, ".byte", new Operand[] {new Immediate(code[offset] & 0xFF, BYTE)},
+                    UNKNOWN, OptionalLong.empty(), 0, 0);
         }
     }
 
@@ -512,9 +547,9 @@ public final class X86Disassembler implements Disassembler {
                             throw INVALID;
                         }
                         repeat = 0;
-                        return finish("pause", "", SYSTEM, -1);
+                        return finish("pause", NONE, SYSTEM, -1);
                     }
-                    return finish("nop", "", SYSTEM, -1);
+                    return finish("nop", NONE, SYSTEM, -1);
                 case 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97:
                     return general(op("xchg rA,Zv", ATOMIC), opcode);
                 case 0x8F: {
@@ -571,20 +606,20 @@ public final class X86Disassembler implements Disassembler {
                 case 0x1E:
                     if (repeat == 0xF3 && (code[pos] & 0xFF) == 0xFA) {
                         next();
-                        return finish("endbr64", "", SYSTEM, -1);
+                        return finish("endbr64", NONE, SYSTEM, -1);
                     }
                     if (repeat == 0xF3 && (code[pos] & 0xFF) == 0xFB) {
                         next();
-                        return finish("endbr32", "", SYSTEM, -1);
+                        return finish("endbr32", NONE, SYSTEM, -1);
                     }
                     if (repeat == 0xF3 && w && (code[pos] & 0xFF) == 0xF8) {
                         next();
-                        return finish("ibhf", "", SYSTEM, -1);
+                        return finish("ibhf", NONE, SYSTEM, -1);
                     }
                     if (repeat == 0xF3) {
                         readModrm();
                         if (mod == 3 && reg == 1) {
-                            return finish(w ? "rdsspq" : "rdsspd", (w ? GPR64 : GPR32)[rm | (b ? 8 : 0)], SYSTEM, -1);
+                            return finish(w ? "rdsspq" : "rdsspd", gpr(rm | (b ? 8 : 0), w ? 64 : 32), SYSTEM, -1);
                         }
                     }
                     throw INVALID;
@@ -600,7 +635,7 @@ public final class X86Disassembler implements Disassembler {
                     if (!w && (operandSize || repeat == 0xF2)) {
                         throw INVALID;
                     }
-                    return finish(repeat == 0xF3 ? "wbnoinvd" : "wbinvd", "", SYSTEM, -1);
+                    return finish(repeat == 0xF3 ? "wbnoinvd" : "wbinvd", NONE, SYSTEM, -1);
                 case 0x1C: {
                     readModrm();
                     if (mod == 3 || reg != 0) {
@@ -628,9 +663,9 @@ public final class X86Disassembler implements Disassembler {
                     if (mod != 3) {
                         throw INVALID;
                     }
-                    String special = (opcode & 1) == 0 ? "cr" + (reg | (r ? 8 : 0)) : "dr" + (reg | (r ? 8 : 0));
-                    String gpr = GPR64[rm | (b ? 8 : 0)];
-                    String operands = opcode < 0x22 ? gpr + ", " + special : special + ", " + gpr;
+                    Word special = new Word((opcode & 1) == 0 ? "cr" + (reg | (r ? 8 : 0)) : "dr" + (reg | (r ? 8 : 0)));
+                    Register gpr = X86Registers.q(rm | (b ? 8 : 0));
+                    Operand[] operands = opcode < 0x22 ? new Operand[] {gpr, special} : new Operand[] {special, gpr};
                     return finish("mov", operands, SYSTEM, -1);
                 }
                 case 0xAE:
@@ -654,7 +689,7 @@ public final class X86Disassembler implements Disassembler {
             if (group != null) {
                 readModrm();
                 if (opcode == 0x00 && reg == 6 && repeat == 0xF2) {
-                    return finish("lkgs", mod != 3 ? memory("w") : GPR16[rm | (b ? 8 : 0)], SYSTEM, -1);
+                    return finish("lkgs", mod != 3 ? memory("w") : gpr(rm | (b ? 8 : 0), 16), SYSTEM, -1);
                 }
                 Op op = group[reg];
                 if (op == null) {
@@ -684,7 +719,7 @@ public final class X86Disassembler implements Disassembler {
                 if (name == null) {
                     throw INVALID;
                 }
-                String operand = reg == 4 || reg == 6 ? memory("w") : reg == 7 ? memory("b") : memory("-");
+                Pointer operand = reg == 4 || reg == 6 ? memory("w") : reg == 7 ? memory("b") : memory("-");
                 return finish(name, operand, SYSTEM, -1);
             }
             int modrm = 0xC0 | reg << 3 | rm;
@@ -717,7 +752,7 @@ public final class X86Disassembler implements Disassembler {
                 default -> null;
             } : null;
             if (prefixed != null) {
-                return finish(prefixed, "", SYSTEM, -1);
+                return finish(prefixed, NONE, SYSTEM, -1);
             }
             String name = switch (modrm) {
                 case 0xC1 -> "vmcall";
@@ -769,7 +804,7 @@ public final class X86Disassembler implements Disassembler {
                 }
                 throw INVALID;
             }
-            return finish(name, "", SYSTEM, -1);
+            return finish(name, NONE, SYSTEM, -1);
         }
 
         Instruction group15() {
@@ -795,25 +830,25 @@ public final class X86Disassembler implements Disassembler {
                 return finish(name, memory(size), kind, -1);
             }
             if (repeat == 0xF3 && reg == 4) {
-                return finish("ptwrite", (w ? GPR64 : GPR32)[rm | (b ? 8 : 0)], SYSTEM, -1);
+                return finish("ptwrite", gpr(rm | (b ? 8 : 0), w ? 64 : 32), SYSTEM, -1);
             }
             if (repeat == 0xF3 && reg == 5 && !operandSize) {
-                return finish(w ? "incsspq" : "incsspd", (w ? GPR64 : GPR32)[rm | (b ? 8 : 0)], SYSTEM, -1);
+                return finish(w ? "incsspq" : "incsspd", gpr(rm | (b ? 8 : 0), w ? 64 : 32), SYSTEM, -1);
             }
             if (reg == 6 && (repeat != 0 || operandSize)) {
                 if (repeat == 0xF3) {
-                    return finish("umonitor", (addressSize ? GPR32 : GPR64)[rm | (b ? 8 : 0)], SYSTEM, -1);
+                    return finish("umonitor", gpr(rm | (b ? 8 : 0), addressSize ? 32 : 64), SYSTEM, -1);
                 }
-                return finish(repeat == 0xF2 ? "umwait" : "tpause", GPR32[rm | (b ? 8 : 0)], SYSTEM, -1);
+                return finish(repeat == 0xF2 ? "umwait" : "tpause", X86Registers.d(rm | (b ? 8 : 0)), SYSTEM, -1);
             }
             if (repeat == 0xF3 && reg < 4) {
                 String[] names = {"rdfsbase", "rdgsbase", "wrfsbase", "wrgsbase"};
-                return finish(names[reg], (w ? GPR64 : GPR32)[rm | (b ? 8 : 0)], SYSTEM, -1);
+                return finish(names[reg], gpr(rm | (b ? 8 : 0), w ? 64 : 32), SYSTEM, -1);
             }
             return switch (reg) {
-                case 5 -> finish("lfence", "", SYSTEM, -1);
-                case 6 -> finish("mfence", "", SYSTEM, -1);
-                case 7 -> finish("sfence", "", SYSTEM, -1);
+                case 5 -> finish("lfence", NONE, SYSTEM, -1);
+                case 6 -> finish("mfence", NONE, SYSTEM, -1);
+                case 7 -> finish("sfence", NONE, SYSTEM, -1);
                 default -> throw INVALID;
             };
         }
@@ -839,12 +874,12 @@ public final class X86Disassembler implements Disassembler {
                 }
             }
             if (reg == 6 && repeat == 0xF3) {
-                return finish("senduipi", GPR64[rm | (b ? 8 : 0)], SYSTEM, -1);
+                return finish("senduipi", X86Registers.q(rm | (b ? 8 : 0)), SYSTEM, -1);
             }
             if (reg == 6 || reg == 7) {
                 String name = reg == 6 ? "rdrand" : repeat == 0xF3 ? "rdpid" : "rdseed";
                 if (name.equals("rdpid")) {
-                    return finish(name, GPR64[rm | (b ? 8 : 0)], SYSTEM, -1);
+                    return finish(name, X86Registers.q(rm | (b ? 8 : 0)), SYSTEM, -1);
                 }
                 int size = w ? 64 : operandSize ? 16 : 32;
                 return finish(name, gpr(rm | (b ? 8 : 0), size), SYSTEM, -1);
@@ -870,50 +905,50 @@ public final class X86Disassembler implements Disassembler {
                         ? SYSTEM : FLOATING_POINT;
                 return finish(name, memory(size), kind, -1);
             }
-            String st = "st(" + rm + ")";
+            Word st = ST_I[rm];
             String name = X87_REGISTER[row][reg];
-            String operands;
+            Operand[] operands;
             switch (row) {
-                case 0 -> operands = reg == 2 || reg == 3 ? st : "st, " + st;
+                case 0 -> operands = reg == 2 || reg == 3 ? new Operand[] {st} : new Operand[] {ST, st};
                 case 1 -> {
                     if (reg >= 2) {
                         name = X87_D9[(reg - 2) * 8 + rm];
-                        operands = "";
+                        operands = NONE;
                     } else {
-                        operands = st;
+                        operands = new Operand[] {st};
                     }
                 }
                 case 2 -> {
                     if (reg == 5) {
                         name = rm == 1 ? "fucompp" : null;
-                        operands = "";
+                        operands = NONE;
                     } else {
-                        operands = "st, " + st;
+                        operands = new Operand[] {ST, st};
                     }
                 }
                 case 3 -> {
                     if (reg == 4) {
                         name = rm == 2 ? "fnclex" : rm == 3 ? "fninit" : null;
-                        operands = "";
+                        operands = NONE;
                     } else {
-                        operands = "st, " + st;
+                        operands = new Operand[] {ST, st};
                     }
                 }
                 case 4, 6 -> {
                     if (row == 6 && reg == 3) {
                         name = rm == 1 ? "fcompp" : null;
-                        operands = "";
+                        operands = NONE;
                     } else {
-                        operands = st + ", st";
+                        operands = new Operand[] {st, ST};
                     }
                 }
-                case 5 -> operands = st;
+                case 5 -> operands = new Operand[] {st};
                 default -> {
                     if (reg == 4) {
                         name = rm == 0 ? "fnstsw" : null;
-                        operands = "ax";
+                        operands = new Operand[] {gpr(0, 16)};
                     } else {
-                        operands = reg == 0 ? st : "st, " + st;
+                        operands = reg == 0 ? new Operand[] {st} : new Operand[] {ST, st};
                     }
                 }
             }
@@ -953,13 +988,13 @@ public final class X86Disassembler implements Disassembler {
             if (needsModrm && !hasModrm) {
                 readModrm();
             }
-            StringBuilder text = new StringBuilder();
+            Operand[] operands = new Operand[op.operands().length];
             long target = -1;
             boolean hasTarget = false;
             boolean memoryDestination = false, memorySource = false;
             for (int i = 0; i < op.operands().length; i++) {
                 String operand = op.operands()[i];
-                String formatted;
+                Operand formatted;
                 switch (operand) {
                     case "Ib" -> formatted = imm(nextSigned(1), true);
                     case "Iu" -> formatted = imm(next(), false);
@@ -977,19 +1012,20 @@ public final class X86Disassembler implements Disassembler {
                         long rel = nextSigned(operand.equals("Jb") ? 1 : rel16 ? 2 : 4);
                         target = address + (pos - start) + rel;
                         hasTarget = true;
-                        formatted = "0x" + Long.toHexString(target);
+                        formatted = new Label(target);
                     }
-                    case "AL" -> formatted = "al";
-                    case "CL" -> formatted = "cl";
-                    case "DX" -> formatted = "dx";
+                    case "AL" -> formatted = gpr(0, 8);
+                    case "CL" -> formatted = gpr(1, 8);
+                    case "DX" -> formatted = gpr(2, 16);
                     case "rA" -> formatted = gpr(0, size);
-                    case "eA" -> formatted = operandSize && !w ? "ax" : "eax";
-                    case "fs", "gs" -> formatted = operand;
+                    case "eA" -> formatted = gpr(0, operandSize && !w ? 16 : 32);
+                    case "fs" -> formatted = FS;
+                    case "gs" -> formatted = GS;
                     case "Sw" -> {
                         if (reg >= 6) {
                             throw INVALID;
                         }
-                        formatted = SEGMENTS[reg];
+                        formatted = SEGMENT_WORDS[reg];
                     }
                     case "Ob", "Ov" -> {
                         addressSizeUsed = true;
@@ -1000,12 +1036,12 @@ public final class X86Disassembler implements Disassembler {
                             addressSizeUsed = false;
                             long value = nextSigned(4) & 0xFFFFFFFFL;
                             String sz = operand.equals("Ob") ? "b" : sizeLetter(size);
-                            formatted = sizeName(sz) + segmentPrefix() + "[" + imm(value, true) + "]";
+                            formatted = new Pointer(sizeBytes(sz), segmentName(), null, null, 1, value, "");
                             break;
                         }
                         long value = addressSize ? nextSigned(4) & 0xFFFFFFFFL : nextSigned(8);
                         String sz = operand.equals("Ob") ? "b" : sizeLetter(size);
-                        formatted = sizeName(sz) + segmentPrefix() + "[" + imm(value, true) + "]";
+                        formatted = new Pointer(sizeBytes(sz), segmentName(), null, null, 1, value, "");
                     }
                     case "Xb", "Xv", "Xz" -> formatted = stringOperand(operand, size, false);
                     case "Yb", "Yv", "Yz" -> formatted = stringOperand(operand, size, true);
@@ -1053,10 +1089,7 @@ public final class X86Disassembler implements Disassembler {
                         }
                     }
                 }
-                if (i > 0) {
-                    text.append(", ");
-                }
-                text.append(formatted);
+                operands[i] = formatted;
             }
             InstructionKind kind = op.kind();
             if (kind == null) {
@@ -1072,19 +1105,20 @@ public final class X86Disassembler implements Disassembler {
                 addressSizeUsed = true;
             }
             if (hasTarget) {
-                return finishBranch(mnemonic, text.toString(), kind, target);
+                return finishBranch(mnemonic, operands, kind, target);
             }
-            return finish(mnemonic, text.toString(), kind, -1);
+            return finish(mnemonic, operands, kind, -1);
         }
 
-        String stringOperand(String operand, int size, boolean destination) {
+        Pointer stringOperand(String operand, int size, boolean destination) {
             stringInstruction = true;
             String sz = operand.charAt(1) == 'b' ? "b" : operand.charAt(1) == 'z' ? sizeLetter(Math.min(size, 32))
                     : sizeLetter(size);
             addressSizeUsed = true;
-            String register = destination ? (addressSize ? "edi" : "rdi") : (addressSize ? "esi" : "rsi");
-            String seg = destination ? "es:" : segmentPrefix();
-            return sizeName(sz) + seg + "[" + register + "]";
+            Register register = destination ? (addressSize ? X86Registers.d(7) : X86Registers.q(7))
+                    : (addressSize ? X86Registers.d(6) : X86Registers.q(6));
+            String seg = destination ? "es" : segmentName();
+            return new Pointer(sizeBytes(sz), seg, register, null, 1, 0, "");
         }
 
         // ---------------------------------------------------------------- VEX, EVEX and SSE
@@ -1208,12 +1242,12 @@ public final class X86Disassembler implements Disassembler {
                 mnemonic = entry.immediateNames[imm1];
                 dropImmediate = true;
             }
-            StringBuilder text = new StringBuilder();
+            List<Operand> operands = new ArrayList<>(entry.operands.length);
             for (int i = 0; i < entry.operands.length; i++) {
                 OpcodeTable.Operand operand = entry.operands[i];
                 String detail = operand.details()[vl];
                 String source = operand.source();
-                String formatted;
+                Operand formatted;
                 switch (source) {
                     case "R" -> formatted = addressSizedRegister(entry, detail) != null ? addressSizedRegister(entry, detail)
                             : register(detail, reg | (r ? 8 : 0) | (rPrime ? 16 : 0));
@@ -1230,38 +1264,32 @@ public final class X86Disassembler implements Disassembler {
                     }
                     case "J" -> formatted = detail.equals("s") ? imm((byte) imm2, true) : imm(imm2, false);
                     case "RC" -> formatted = ROUNDING[vectorLength];
-                    case "SAE" -> formatted = "{sae}";
-                    case "KM" -> formatted = "{k" + aaa + "}";
+                    case "SAE" -> formatted = SAE;
+                    case "KM" -> formatted = new Masked(null, X86Registers.k(aaa), false);
                     default -> {
-                        if (source.startsWith("=")) {
-                            formatted = source.substring(1);
-                        } else if (source.startsWith("C")) {
-                            formatted = source.substring(1);
+                        if (source.equals("=xmm0")) {
+                            formatted = X86Registers.xmm(0);
+                        } else if (source.length() == 3 && source.startsWith("=k")) {
+                            formatted = X86Registers.k(source.charAt(2) - '0');
+                        } else if (source.startsWith("=") || source.startsWith("C")) {
+                            formatted = new Word(source.substring(1));
                         } else {
                             throw new IllegalStateException(source);
                         }
                     }
                 }
-                if (text.length() > 0) {
-                    text.append(", ");
+                if (i == 0 && encoding == OpcodeTable.EVEX && !source.equals("KM") && (aaa != 0 || zero)) {
+                    formatted = new Masked(formatted, X86Registers.k(aaa), zero);
                 }
-                text.append(formatted);
-                if (i == 0 && encoding == OpcodeTable.EVEX && !source.equals("KM")) {
-                    if (aaa != 0 || zero) {
-                        text.append(" {k").append(aaa).append('}');
-                    }
-                    if (zero) {
-                        text.append(" {z}");
-                    }
-                }
+                operands.add(formatted);
             }
-            return finish(mnemonic, text.toString(), entry.kind, -1);
+            return finish(mnemonic, operands.toArray(NONE), entry.kind, -1);
         }
 
         /** movdir64b and enqcmd name their destination register at the address size. */
-        String addressSizedRegister(OpcodeTable.Entry entry, String detail) {
+        Register addressSizedRegister(OpcodeTable.Entry entry, String detail) {
             if (addressSize && !w && detail.equals("q") && (entry.mnemonic.equals("movdir64b") || entry.mnemonic.startsWith("enqcmd"))) {
-                return GPR32[reg | (r ? 8 : 0)];
+                return X86Registers.d(reg | (r ? 8 : 0));
             }
             return null;
         }
@@ -1276,24 +1304,24 @@ public final class X86Disassembler implements Disassembler {
             return zero ? e.zeroing : e.merging;
         }
 
-        String register(String detail, int number) {
+        Register register(String detail, int number) {
             return switch (detail) {
-                case "x" -> "xmm" + number;
-                case "y" -> "ymm" + number;
-                case "z" -> "zmm" + number;
+                case "x" -> X86Registers.xmm(number);
+                case "y" -> X86Registers.ymm(number);
+                case "z" -> X86Registers.zmm(number);
                 case "k" -> {
                     // LLVM ignores EVEX.R' and V' here but rejects the REX-style extension bit.
                     if ((number & 15) > 7) {
                         throw INVALID;
                     }
-                    yield "k" + (number & 7);
+                    yield X86Registers.k(number & 7);
                 }
-                case "m" -> "mm" + (number & 7);
+                case "m" -> X86Registers.mm(number & 7);
                 case "t" -> {
                     if (number > 7) {
                         throw INVALID;
                     }
-                    yield "tmm" + (number & 7);
+                    yield X86Registers.tmm(number & 7);
                 }
                 case "b" -> gpr(number & 15, 8);
                 case "w" -> gpr(number & 15, 16);
@@ -1303,7 +1331,7 @@ public final class X86Disassembler implements Disassembler {
             };
         }
 
-        String vectorMemory(String detail) {
+        Pointer vectorMemory(String detail) {
             int scaleAt = detail.indexOf('@');
             int disp8Scale = 1;
             if (scaleAt >= 0) {
@@ -1321,7 +1349,7 @@ public final class X86Disassembler implements Disassembler {
             if (evex && displacement8) {
                 displacement *= disp8Scale;
             }
-            return memory(size, indexClass) + broadcast;
+            return memory(size, indexClass, broadcast.intern());
         }
 
         // ---------------------------------------------------------------- ModRM and memory
@@ -1364,86 +1392,76 @@ public final class X86Disassembler implements Disassembler {
             }
         }
 
-        String memory(String size) {
-            return memory(size, null);
+        Pointer memory(String size) {
+            return memory(size, null, "");
         }
 
-        String memory(String size, String vsibClass) {
+        Pointer memory(String size, String vsibClass, String broadcast) {
             // An address made only of a displacement doesn't show the address size.
             addressSizeUsed |= ripRelative || base >= 0 || (sib && (index != 4 || vsibClass != null || scale != 1));
-            StringBuilder s = new StringBuilder(sizeName(size)).append(segmentPrefix()).append('[');
-            String[] registers = addressSize ? GPR32 : GPR64;
-            boolean any = false;
+            Register baseRegister = null;
             if (ripRelative) {
-                s.append(addressSize ? "eip" : "rip");
-                any = true;
+                baseRegister = addressSize ? X86Registers.EIP : X86Registers.RIP;
             } else if (base >= 0) {
-                s.append(registers[base]);
-                any = true;
+                baseRegister = addressSize ? X86Registers.d(base) : X86Registers.q(base);
             }
+            Register indexRegister = null;
             if (sib) {
-                String indexName = null;
                 if (vsibClass != null) {
-                    indexName = vsibClass + "mm" + (index | (evex && vPrime ? 16 : 0));
+                    int number = index | (evex && vPrime ? 16 : 0);
+                    indexRegister = switch (vsibClass) {
+                        case "x" -> X86Registers.xmm(number);
+                        case "y" -> X86Registers.ymm(number);
+                        default -> X86Registers.zmm(number);
+                    };
                 } else if (index != 4) {
-                    indexName = registers[index];
+                    indexRegister = addressSize ? X86Registers.d(index) : X86Registers.q(index);
                 } else if (!tileMemory && (scale != 1 || (base >= 0 && (base & 7) != 4))) {
-                    indexName = addressSize ? "eiz" : "riz";
-                }
-                if (indexName != null) {
-                    if (any) {
-                        s.append(" + ");
-                    }
-                    if (scale != 1 || base < 0) {
-                        s.append(scale).append('*');
-                    }
-                    s.append(indexName);
-                    any = true;
+                    indexRegister = addressSize ? X86Registers.EIZ : X86Registers.RIZ;
                 }
             }
-            if (any) {
-                if (displacement != 0) {
-                    s.append(displacement < 0 ? " - " : " + ").append(hex(Math.abs(displacement)));
-                }
-            } else {
-                s.append(imm(displacement, true));
-            }
-            return s.append(']').toString();
+            return new Pointer(sizeBytes(size), segmentName(), baseRegister, indexRegister,
+                    indexRegister == null ? 1 : scale, displacement, broadcast);
         }
 
-        String segmentPrefix() {
-            return segment >= 0 ? SEGMENTS[segment] + ":" : "";
+        String segmentName() {
+            return segment >= 0 ? SEGMENTS[segment] : null;
         }
 
-        String gpr(int number, int bits) {
-            return switch (bits) {
-                case 8 -> rex || number >= 8 ? GPR8[number] : GPR8_LEGACY[number];
-                case 16 -> GPR16[number];
-                case 32 -> GPR32[number];
-                default -> GPR64[number];
-            };
+        Register gpr(int number, int bits) {
+            return X86Registers.general(number, bits, rex);
         }
 
         // ---------------------------------------------------------------- output
 
-        Instruction finishBranch(String mnemonic, String operands, InstructionKind kind, long target) {
-            Instruction i = finish(mnemonic, operands, kind, -1);
-            return new Instruction(i.address(), i.length(), i.mnemonic(), i.operands(), kind, OptionalLong.of(target));
+        Instruction finishBranch(String mnemonic, Operand[] operands, InstructionKind kind, long target) {
+            return finish(mnemonic, operands, kind, OptionalLong.of(target));
         }
 
         Instruction branch(String mnemonic, long rel, InstructionKind kind) {
             long target = address + (pos - start) + rel;
-            return finishBranch(mnemonic, "0x" + Long.toHexString(target), kind, target);
+            return finishBranch(mnemonic, new Operand[] {new Label(target)}, kind, target);
         }
 
-        Instruction finish(String mnemonic, String operands, InstructionKind kind, long unused) {
+        Instruction finish(String mnemonic, Operand operand, InstructionKind kind, long unused) {
+            return finish(mnemonic, new Operand[] {operand}, kind, OptionalLong.empty());
+        }
+
+        Instruction finish(String mnemonic, Operand[] operands, InstructionKind kind, long unused) {
+            return finish(mnemonic, operands, kind, OptionalLong.empty());
+        }
+
+        Instruction finish(String mnemonic, Operand[] operands, InstructionKind kind, OptionalLong target) {
             String prefixes = "";
             boolean flagsShown = !twoByte || mandatory == 0;
             if (lock) {
                 if (flagsShown) {
                     prefixes = "lock ";
                 }
-                kind = ATOMIC;
+                // A branch keeps its kind.
+                if (target.isEmpty()) {
+                    kind = ATOMIC;
+                }
             }
             // LLVM prints a repeat prefix unless it was a mandatory prefix, except on string
             // instructions, where it is part of the instruction.
@@ -1454,7 +1472,7 @@ public final class X86Disassembler implements Disassembler {
                 prefixes += "addr32 ";
             }
             mnemonic = prefixes + mnemonic;
-            return new Instruction(address, pos - start, mnemonic, operands, kind, OptionalLong.empty());
+            return new Instruction(address, pos - start, mnemonic, operands, kind, target, 0, 0);
         }
     }
 
@@ -1481,7 +1499,7 @@ public final class X86Disassembler implements Disassembler {
             case "z" -> 64;
             case "t" -> 10;
             case "f" -> 6;
-            default -> 1;
+            default -> 0;
         };
     }
 
@@ -1501,11 +1519,8 @@ public final class X86Disassembler implements Disassembler {
     }
 
     /** An immediate as LLVM prints it: hex, with a sign when {@code signed}. */
-    static String imm(long value, boolean signed) {
-        if (signed && value < 0) {
-            return value == Long.MIN_VALUE ? "-0x8000000000000000" : "-0x" + Long.toHexString(-value);
-        }
-        return "0x" + Long.toHexString(value);
+    static Immediate imm(long value, boolean signed) {
+        return signed ? Immediate.bareSignedHex(value) : Immediate.bareHex(value);
     }
 
     static String hex(long value) {

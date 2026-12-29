@@ -2,16 +2,16 @@ package instructive.analyse;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
 import instructive.disassemble.RegisterModel;
 import instructive.disassemble.RegisterUsage;
-import java.util.ArrayDeque;
+import instructive.disassemble.aarch64.Aarch64Operands;
+import instructive.disassemble.x86.X86Registers;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1356,68 +1356,6 @@ public final class IssueSchedule {
         return true;
     }
 
-    // Whether the operands name an SVE vector register: z<n> or z<n>.<b|h|s|d|q>, as whole
-    // words (\bz\d+\b|\bz\d+\.[bhsdq]\b), scanned by hand: this runs for every instruction
-    // of every schedule.
-    static boolean namesSveRegister(String operands) {
-        for (int i = operands.indexOf('z'); i >= 0; i = operands.indexOf('z', i + 1)) {
-            if (i > 0 && isWordChar(operands.charAt(i - 1))) {
-                continue;
-            }
-            int end = digits(operands, i + 1);
-            if (end == i + 1) {
-                continue;
-            }
-            if (end == operands.length() || !isWordChar(operands.charAt(end))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // Whether the operands name a full 128-bit AArch64 vector: v<n>.16b/8h/4s/2d or q<n>, as
-    // whole words (\bv\d+\.(16b|8h|4s|2d)\b|\bq\d+\b).
-    static boolean namesFullVector(String operands) {
-        for (int i = 0; i < operands.length(); i++) {
-            char c = operands.charAt(i);
-            if (c != 'v' && c != 'q' || i > 0 && isWordChar(operands.charAt(i - 1))) {
-                continue;
-            }
-            int end = digits(operands, i + 1);
-            if (end == i + 1) {
-                continue;
-            }
-            if (c == 'q') {
-                if (end == operands.length() || !isWordChar(operands.charAt(end))) {
-                    return true;
-                }
-            } else if (end < operands.length() && operands.charAt(end) == '.') {
-                for (String arrangement : FULL_ARRANGEMENTS) {
-                    int after = end + 1 + arrangement.length();
-                    if (operands.startsWith(arrangement, end + 1)
-                            && (after == operands.length() || !isWordChar(operands.charAt(after)))) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    private static final String[] FULL_ARRANGEMENTS = {"16b", "8h", "4s", "2d"};
-
-    private static int digits(String text, int from) {
-        int i = from;
-        while (i < text.length() && text.charAt(i) >= '0' && text.charAt(i) <= '9') {
-            i++;
-        }
-        return i;
-    }
-
-    private static boolean isWordChar(char c) {
-        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
-    }
-
     /**
      * The 64-bit elements an instruction's widest register holds, SVE vectors taken as 128
      * bits: see {@link #lanes(Instruction, int)}.
@@ -1447,31 +1385,66 @@ public final class IssueSchedule {
     /**
      * {@link #lanes(Instruction, int)} before the SVE vector length is known: the lanes, or
      * {@link #SVE_LANES} for an instruction naming a {@code z} register. It depends only on
-     * the instruction's text, so it can be remembered by encoding.
+     * the instruction's encoding, so it can be remembered by encoding.
      */
     static int laneClass(Instruction instruction) {
-        String operands = instruction.operands().toLowerCase(Locale.ROOT);
+        if (!instruction.hasOperandList()) {
+            return 1;
+        }
+        int x86 = x86LaneClass(instruction);
+        if (x86 > 0) {
+            return x86;
+        }
+        int bytes = Aarch64Operands.vectorBytes(instruction);
+        return bytes == Aarch64Operands.SCALABLE ? SVE_LANES : bytes == 16 ? 2 : 1;
+    }
+
+    // The lanes of an instruction naming x86 vector registers or accessing a vector in memory
+    // ({@code xmmword ptr}): 8 for zmm, 4 for ymm, 2 for xmm unless scalar SSE; 0 if it names
+    // none.
+    private static int x86LaneClass(Instruction instruction) {
+        int widest = 0;
+        boolean xmmword = false;
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            Operand operand = instruction.operand(i);
+            if (operand instanceof Operand.Masked masked) {
+                operand = masked.operand();
+            }
+            if (operand instanceof Operand.Register register) {
+                widest = Math.max(widest, x86Lanes(register));
+            } else if (operand instanceof Operand.Pointer pointer) {
+                if (pointer.index() != null) {
+                    widest = Math.max(widest, x86Lanes(pointer.index()));
+                }
+                switch (pointer.size()) {
+                    case 64 -> widest = Math.max(widest, 8);
+                    case 32 -> widest = Math.max(widest, 4);
+                    case 16 -> {
+                        widest = Math.max(widest, 2);
+                        xmmword = true;
+                    }
+                    default -> { }
+                }
+            }
+        }
+        if (widest != 2) {
+            return widest;
+        }
         String mnemonic = instruction.mnemonic().toLowerCase(Locale.ROOT);
-        if (operands.contains("zmm")) {
-            return 8;
-        }
-        if (operands.contains("ymm")) {
-            return 4;
-        }
-        if (operands.contains("xmm")) {
-            boolean scalar = mnemonic.endsWith("ss") || mnemonic.endsWith("sd") || mnemonic.equals("movq")
-                    || mnemonic.equals("movd") || mnemonic.equals("vmovq") || mnemonic.equals("vmovd")
-                    || mnemonic.startsWith("cvtsi2") || mnemonic.startsWith("vcvtsi2")
-                    || mnemonic.startsWith("cvtts") || mnemonic.startsWith("cvts");
-            return scalar && !operands.contains("xmmword") ? 1 : 2;
-        }
-        if (namesSveRegister(operands)) {
-            return SVE_LANES;
-        }
-        if (namesFullVector(operands)) {
-            return 2;
-        }
-        return 1;
+        boolean scalar = mnemonic.endsWith("ss") || mnemonic.endsWith("sd") || mnemonic.equals("movq")
+                || mnemonic.equals("movd") || mnemonic.equals("vmovq") || mnemonic.equals("vmovd")
+                || mnemonic.startsWith("cvtsi2") || mnemonic.startsWith("vcvtsi2")
+                || mnemonic.startsWith("cvtts") || mnemonic.startsWith("cvts");
+        return scalar && !xmmword ? 1 : 2;
+    }
+
+    private static int x86Lanes(Operand.Register register) {
+        return switch (register.bank()) {
+            case X86Registers.ZMM -> 8;
+            case X86Registers.YMM -> 4;
+            case X86Registers.XMM -> 2;
+            default -> 0;
+        };
     }
 
     // Paths from each block to the region's end, along forward edges, saturating.

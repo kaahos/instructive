@@ -6,6 +6,13 @@ import static instructive.disassemble.InstructionKind.STORE;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.RegisterList;
+import instructive.disassemble.Operand.Shift;
+import instructive.disassemble.Operand.Word;
 import java.util.Locale;
 import java.util.OptionalLong;
 
@@ -149,15 +156,13 @@ final class AdvancedSimd {
                 if (scalar || dbl) {
                     return unknown();
                 }
-                return simd(high ? "fmlsl" : "fmlal", vector(rd, q ? "4s" : "2s") + ", " + vector(rn, q ? "4h" : "2h")
-                        + ", " + vector(rm, q ? "4h" : "2h"));
+                return simd(high ? "fmlsl" : "fmlal", vector(rd, q ? "4s" : "2s"), vector(rn, q ? "4h" : "2h"), vector(rm, q ? "4h" : "2h"));
             }
             if (opcode == 0b11001 && u) {
                 if (scalar || dbl) {
                     return unknown();
                 }
-                return simd(high ? "fmlsl2" : "fmlal2", vector(rd, q ? "4s" : "2s") + ", " + vector(rn, q ? "4h" : "2h")
-                        + ", " + vector(rm, q ? "4h" : "2h"));
+                return simd(high ? "fmlsl2" : "fmlal2", vector(rd, q ? "4s" : "2s"), vector(rn, q ? "4h" : "2h"), vector(rm, q ? "4h" : "2h"));
             }
             if (mnemonic == null) {
                 return unknown();
@@ -167,13 +172,13 @@ final class AdvancedSimd {
                     return unknown();
                 }
                 char type = dbl ? 'd' : 's';
-                return simd(mnemonic, type + "" + rd + ", " + type + rn + ", " + type + rm);
+                return simd(mnemonic, Aarch64Operands.scalar(type, rd), Aarch64Operands.scalar(type, rn), Aarch64Operands.scalar(type, rm));
             }
             if (dbl && !q) {
                 return unknown();
             }
             String t = dbl ? "2d" : q ? "4s" : "2s";
-            return simd(mnemonic, vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t));
+            return simd(mnemonic, vector(rd, t), vector(rn, t), vector(rm, t));
         }
         if (opcode == 0b00011) {
             if (scalar) {
@@ -182,9 +187,9 @@ final class AdvancedSimd {
             String t = q ? "16b" : "8b";
             String mnemonic = (u ? new String[] {"eor", "bsl", "bit", "bif"} : new String[] {"and", "bic", "orr", "orn"})[size];
             if (mnemonic.equals("orr") && rn == rm) {
-                return simd("mov", vector(rd, t) + ", " + vector(rn, t));
+                return simd("mov", vector(rd, t), vector(rn, t));
             }
-            return simd(mnemonic, vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t));
+            return simd(mnemonic, vector(rd, t), vector(rn, t), vector(rm, t));
         }
         String mnemonic = (u ? THREE_SAME_UNSIGNED : THREE_SAME_SIGNED)[opcode];
         if (mnemonic == null) {
@@ -210,7 +215,7 @@ final class AdvancedSimd {
                 }
             }
             char type = SCALARS.charAt(size);
-            return simd(mnemonic, type + "" + rd + ", " + type + rn + ", " + type + rm);
+            return simd(mnemonic, Aarch64Operands.scalar(type, rd), Aarch64Operands.scalar(type, rn), Aarch64Operands.scalar(type, rm));
         }
         switch (opcode) {
             case 0b10011 -> {
@@ -236,7 +241,7 @@ final class AdvancedSimd {
             }
         }
         String t = arrangement(size, q);
-        return simd(mnemonic, vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t));
+        return simd(mnemonic, vector(rd, t), vector(rn, t), vector(rm, t));
     }
 
     private static final String SCALAR_FLOAT_THREE_SAME = " fmulx fcmeq frecps frsqrts fcmge facge fabd fcmgt facgt ";
@@ -252,10 +257,10 @@ final class AdvancedSimd {
             if (!SCALAR_FLOAT_THREE_SAME.contains(" " + mnemonic + " ")) {
                 return unknown();
             }
-            return simd(mnemonic, "h" + rd + ", h" + rn + ", h" + rm);
+            return simd(mnemonic, Aarch64Operands.scalar('h', rd), Aarch64Operands.scalar('h', rn), Aarch64Operands.scalar('h', rm));
         }
         String t = q ? "8h" : "4h";
-        return simd(mnemonic, vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t));
+        return simd(mnemonic, vector(rd, t), vector(rn, t), vector(rm, t));
     }
 
     private Instruction threeSameExtra(boolean scalar) {
@@ -265,7 +270,7 @@ final class AdvancedSimd {
                 return unknown();
             }
             char type = SCALARS.charAt(size);
-            return simd(opcode == 0 ? "sqrdmlah" : "sqrdmlsh", type + "" + rd + ", " + type + rn + ", " + type + rm);
+            return simd(opcode == 0 ? "sqrdmlah" : "sqrdmlsh", Aarch64Operands.scalar(type, rd), Aarch64Operands.scalar(type, rn), Aarch64Operands.scalar(type, rm));
         }
         String wide = q ? "4s" : "2s";
         String bytes = q ? "16b" : "8b";
@@ -274,21 +279,21 @@ final class AdvancedSimd {
                 return unknown();
             }
             String t = arrangement(size, q);
-            return simd(opcode == 0 ? "sqrdmlah" : "sqrdmlsh", vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t));
+            return simd(opcode == 0 ? "sqrdmlah" : "sqrdmlsh", vector(rd, t), vector(rn, t), vector(rm, t));
         }
         if (opcode == 0b0010 || opcode == 0b0011) {
             if (size != 2 || (opcode == 0b0011 && u)) {
                 return unknown();
             }
             String mnemonic = opcode == 0b0011 ? "usdot" : u ? "udot" : "sdot";
-            return simd(mnemonic, vector(rd, wide) + ", " + vector(rn, bytes) + ", " + vector(rm, bytes));
+            return simd(mnemonic, vector(rd, wide), vector(rn, bytes), vector(rm, bytes));
         }
         if (opcode == 0b0100 || opcode == 0b0101) {
             if (size != 2 || !q || (opcode == 0b0101 && u)) {
                 return unknown();
             }
             String mnemonic = opcode == 0b0101 ? "usmmla" : u ? "ummla" : "smmla";
-            return simd(mnemonic, vector(rd, "4s") + ", " + vector(rn, "16b") + ", " + vector(rm, "16b"));
+            return simd(mnemonic, vector(rd, "4s"), vector(rn, "16b"), vector(rm, "16b"));
         }
         if (!u) {
             return unknown();
@@ -298,23 +303,23 @@ final class AdvancedSimd {
                 return unknown();
             }
             String t = arrangement(size, q);
-            return simd("fcmla", vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t) + ", #" + (opcode & 3) * 90);
+            return simd("fcmla", vector(rd, t), vector(rn, t), vector(rm, t), Immediate.decimal((opcode & 3) * 90));
         }
         if (opcode == 0b1100 || opcode == 0b1110) {
             if (size == 0 || (size == 3 && !q)) {
                 return unknown();
             }
             String t = arrangement(size, q);
-            return simd("fcadd", vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t) + ", #" + (opcode == 0b1100 ? 90 : 270));
+            return simd("fcadd", vector(rd, t), vector(rn, t), vector(rm, t), Immediate.decimal((opcode == 0b1100 ? 90 : 270)));
         }
         if (opcode == 0b1111 && size == 1) {
-            return simd("bfdot", vector(rd, wide) + ", " + vector(rn, q ? "8h" : "4h") + ", " + vector(rm, q ? "8h" : "4h"));
+            return simd("bfdot", vector(rd, wide), vector(rn, q ? "8h" : "4h"), vector(rm, q ? "8h" : "4h"));
         }
         if (opcode == 0b1101 && size == 1 && q) {
-            return simd("bfmmla", vector(rd, "4s") + ", " + vector(rn, "8h") + ", " + vector(rm, "8h"));
+            return simd("bfmmla", vector(rd, "4s"), vector(rn, "8h"), vector(rm, "8h"));
         }
         if (opcode == 0b1111 && size == 3) {
-            return simd(q ? "bfmlalt" : "bfmlalb", vector(rd, "4s") + ", " + vector(rn, "8h") + ", " + vector(rm, "8h"));
+            return simd(q ? "bfmlalt" : "bfmlalb", vector(rd, "4s"), vector(rn, "8h"), vector(rm, "8h"));
         }
         return unknown();
     }
@@ -343,15 +348,14 @@ final class AdvancedSimd {
             }
             char wide = SCALARS.charAt(size + 1);
             char narrow = SCALARS.charAt(size);
-            return simd(mnemonic, wide + "" + rd + ", " + narrow + rn + ", " + narrow + rm);
+            return simd(mnemonic, Aarch64Operands.scalar(wide, rd), Aarch64Operands.scalar(narrow, rn), Aarch64Operands.scalar(narrow, rm));
         }
         if (opcode == 0b1110) {
             if (size == 1 || size == 2) {
                 return unknown();
             }
             String wide = size == 0 ? "8h" : "1q";
-            return simd(mnemonic + (q ? "2" : ""), vector(rd, wide) + ", " + vector(rn, arrangement(size, q)) + ", "
-                    + vector(rm, arrangement(size, q)));
+            return simd(mnemonic + (q ? "2" : ""), vector(rd, wide), vector(rn, arrangement(size, q)), vector(rm, arrangement(size, q)));
         }
         if (size == 3 || (doubling && size == 0)) {
             return unknown();
@@ -360,9 +364,9 @@ final class AdvancedSimd {
         String narrow = arrangement(size, q);
         String name = mnemonic + (q ? "2" : "");
         return switch (opcode) {
-            case 0b0001, 0b0011 -> simd(name, vector(rd, wide) + ", " + vector(rn, wide) + ", " + vector(rm, narrow));
-            case 0b0100, 0b0110 -> simd(name, vector(rd, narrow) + ", " + vector(rn, wide) + ", " + vector(rm, wide));
-            default -> simd(name, vector(rd, wide) + ", " + vector(rn, narrow) + ", " + vector(rm, narrow));
+            case 0b0001, 0b0011 -> simd(name, vector(rd, wide), vector(rn, wide), vector(rm, narrow));
+            case 0b0100, 0b0110 -> simd(name, vector(rd, narrow), vector(rn, wide), vector(rm, wide));
+            default -> simd(name, vector(rd, wide), vector(rn, narrow), vector(rm, narrow));
         };
     }
 
@@ -378,8 +382,8 @@ final class AdvancedSimd {
             return floatTwoRegisterMisc(scalar, half, opcode, high);
         }
         String t = arrangement(size, q);
-        String d = scalar ? SCALARS.charAt(size) + "" + rd : vector(rd, t);
-        String n = scalar ? SCALARS.charAt(size) + "" + rn : vector(rn, t);
+        Register d = scalar ? Aarch64Operands.scalar(SCALARS.charAt(size), rd) : vector(rd, t);
+        Register n = scalar ? Aarch64Operands.scalar(SCALARS.charAt(size), rn) : vector(rn, t);
         switch (opcode) {
             case 0b00000, 0b00001 -> {
                 // REV64, REV16, REV32: elements narrower than the container.
@@ -387,34 +391,34 @@ final class AdvancedSimd {
                 if (scalar || size >= container || (opcode == 1 && u)) {
                     return unknown();
                 }
-                return simd(opcode == 1 ? "rev16" : u ? "rev32" : "rev64", d + ", " + n);
+                return simd(opcode == 1 ? "rev16" : u ? "rev32" : "rev64", d, n);
             }
             case 0b00010, 0b00110 -> {
                 if (scalar || size == 3) {
                     return unknown();
                 }
                 String mnemonic = (u ? "u" : "s") + (opcode == 2 ? "addlp" : "adalp");
-                return simd(mnemonic, vector(rd, arrangement(size + 1, q)) + ", " + n);
+                return simd(mnemonic, vector(rd, arrangement(size + 1, q)), n);
             }
             case 0b00011, 0b00111 -> {
                 if (!scalar && size == 3 && !q) {
                     return unknown();
                 }
                 String mnemonic = opcode == 3 ? (u ? "usqadd" : "suqadd") : (u ? "sqneg" : "sqabs");
-                return simd(mnemonic, d + ", " + n);
+                return simd(mnemonic, d, n);
             }
             case 0b00100 -> {
                 if (scalar || size == 3) {
                     return unknown();
                 }
-                return simd(u ? "clz" : "cls", d + ", " + n);
+                return simd(u ? "clz" : "cls", d, n);
             }
             case 0b00101 -> {
                 if (scalar || (size != 0 && !(u && size == 1))) {
                     return unknown();
                 }
                 String b = q ? "16b" : "8b";
-                return simd(!u ? "cnt" : size == 0 ? "mvn" : "rbit", vector(rd, b) + ", " + vector(rn, b));
+                return simd(!u ? "cnt" : size == 0 ? "mvn" : "rbit", vector(rd, b), vector(rn, b));
             }
             case 0b01000, 0b01001, 0b01010, 0b01011 -> {
                 if (scalar ? size != 3 : size == 3 && !q) {
@@ -424,10 +428,10 @@ final class AdvancedSimd {
                     return unknown();
                 }
                 if (opcode == 0b01011) {
-                    return simd(u ? "neg" : "abs", d + ", " + n);
+                    return simd(u ? "neg" : "abs", d, n);
                 }
                 String mnemonic = opcode == 0b01000 ? (u ? "cmge" : "cmgt") : opcode == 0b01001 ? (u ? "cmle" : "cmeq") : "cmlt";
-                return simd(mnemonic, d + ", " + n + ", #0");
+                return simd(mnemonic, d, n, Immediate.decimal(0));
             }
             case 0b10010, 0b10100 -> {
                 if (size == 3) {
@@ -438,16 +442,15 @@ final class AdvancedSimd {
                     if (mnemonic.equals("xtn")) {
                         return unknown();
                     }
-                    return simd(mnemonic, SCALARS.charAt(size) + "" + rd + ", " + SCALARS.charAt(size + 1) + rn);
+                    return simd(mnemonic, Aarch64Operands.scalar(SCALARS.charAt(size), rd), Aarch64Operands.scalar(SCALARS.charAt(size + 1), rn));
                 }
-                return simd(mnemonic + (q ? "2" : ""), vector(rd, t) + ", " + vector(rn, arrangement(size + 1, true)));
+                return simd(mnemonic + (q ? "2" : ""), vector(rd, t), vector(rn, arrangement(size + 1, true)));
             }
             case 0b10011 -> {
                 if (scalar || !u || size == 3) {
                     return unknown();
                 }
-                return simd("shll" + (q ? "2" : ""), vector(rd, arrangement(size + 1, true)) + ", " + vector(rn, t) + ", #"
-                        + (8 << size));
+                return simd("shll" + (q ? "2" : ""), vector(rd, arrangement(size + 1, true)), vector(rn, t), Immediate.decimal((8 << size)));
             }
             default -> {
                 return unknown();
@@ -463,10 +466,10 @@ final class AdvancedSimd {
             t = null;
         }
         char type = half ? 'h' : dbl ? 'd' : 's';
-        String d = scalar ? type + "" + rd : t == null ? null : vector(rd, t);
-        String n = scalar ? type + "" + rn : t == null ? null : vector(rn, t);
+        Register d = scalar ? Aarch64Operands.scalar(type, rd) : t == null ? null : vector(rd, t);
+        Register n = scalar ? Aarch64Operands.scalar(type, rn) : t == null ? null : vector(rn, t);
         String mnemonic;
-        String suffix = "";
+        Operand suffix = null;
         // Conversions between sizes (not in half precision or scalar, except FCVTXN).
         if (!half && (opcode == 0b10110 || opcode == 0b10111)) {
             if (opcode == 0b10111) {
@@ -474,23 +477,23 @@ final class AdvancedSimd {
                     return unknown();
                 }
                 String narrow = dbl ? (q ? "4s" : "2s") : (q ? "8h" : "4h");
-                return simd("fcvtl" + (q ? "2" : ""), vector(rd, dbl ? "2d" : "4s") + ", " + vector(rn, narrow));
+                return simd("fcvtl" + (q ? "2" : ""), vector(rd, dbl ? "2d" : "4s"), vector(rn, narrow));
             }
             if (high) {
                 // BFCVTN: single to bfloat16.
                 if (u || scalar || dbl) {
                     return unknown();
                 }
-                return simd("bfcvtn" + (q ? "2" : ""), vector(rd, q ? "8h" : "4h") + ", " + vector(rn, "4s"));
+                return simd("bfcvtn" + (q ? "2" : ""), vector(rd, q ? "8h" : "4h"), vector(rn, "4s"));
             }
             if (u && !dbl) {
                 return unknown();
             }
             if (scalar) {
-                return u ? simd("fcvtxn", "s" + rd + ", d" + rn) : unknown();
+                return u ? simd("fcvtxn", Aarch64Operands.scalar('s', rd), Aarch64Operands.scalar('d', rn)) : unknown();
             }
             String narrow = dbl ? (q ? "4s" : "2s") : (q ? "8h" : "4h");
-            return simd((u ? "fcvtxn" : "fcvtn") + (q ? "2" : ""), vector(rd, narrow) + ", " + vector(rn, dbl ? "2d" : "4s"));
+            return simd((u ? "fcvtxn" : "fcvtn") + (q ? "2" : ""), vector(rd, narrow), vector(rn, dbl ? "2d" : "4s"));
         }
         if (t == null) {
             return unknown();
@@ -501,7 +504,7 @@ final class AdvancedSimd {
                     return unknown();
                 }
                 mnemonic = opcode == 0b01100 ? (u ? "fcmge" : "fcmgt") : opcode == 0b01101 ? (u ? "fcmle" : "fcmeq") : "fcmlt";
-                suffix = ", #0.0";
+                suffix = new Word("#0.0");
             }
             case 0b01111 -> {
                 if (!high || scalar) {
@@ -550,7 +553,7 @@ final class AdvancedSimd {
         if (mnemonic == null) {
             return unknown();
         }
-        return simd(mnemonic, d + ", " + n + suffix);
+        return simd(mnemonic, d, n, suffix);
     }
 
     private Instruction acrossLanes() {
@@ -562,12 +565,12 @@ final class AdvancedSimd {
                 if (bit(22)) {
                     return unknown();
                 }
-                return simd(mnemonic, "h" + rd + ", " + vector(rn, q ? "8h" : "4h"));
+                return simd(mnemonic, Aarch64Operands.scalar('h', rd), vector(rn, q ? "8h" : "4h"));
             }
             if (bit(22) || !q) {
                 return unknown();
             }
-            return simd(mnemonic, "s" + rd + ", " + vector(rn, "4s"));
+            return simd(mnemonic, Aarch64Operands.scalar('s', rd), vector(rn, "4s"));
         }
         String mnemonic = switch (opcode) {
             case 0b00011 -> u ? "uaddlv" : "saddlv";
@@ -580,14 +583,14 @@ final class AdvancedSimd {
             return unknown();
         }
         char result = SCALARS.charAt(opcode == 0b00011 ? size + 1 : size);
-        return simd(mnemonic, result + "" + rd + ", " + vector(rn, arrangement(size, q)));
+        return simd(mnemonic, Aarch64Operands.scalar(result, rd), vector(rn, arrangement(size, q)));
     }
 
     // Scalar pairwise: ADDP and the floating-point reductions of two elements.
     private Instruction pairwise() {
         int opcode = field(12, 5);
         if (opcode == 0b11011 && !u) {
-            return size == 3 ? simd("addp", "d" + rd + ", " + vector(rn, "2d")) : unknown();
+            return size == 3 ? simd("addp", Aarch64Operands.scalar('d', rd), vector(rn, "2d")) : unknown();
         }
         String mnemonic = switch (opcode) {
             case 0b01100 -> bit(23) ? "fminnmp" : "fmaxnmp";
@@ -600,9 +603,9 @@ final class AdvancedSimd {
         }
         if (!u) {
             // Half precision.
-            return bit(22) ? unknown() : simd(mnemonic, "h" + rd + ", " + vector(rn, "2h"));
+            return bit(22) ? unknown() : simd(mnemonic, Aarch64Operands.scalar('h', rd), vector(rn, "2h"));
         }
-        return bit(22) ? simd(mnemonic, "d" + rd + ", " + vector(rn, "2d")) : simd(mnemonic, "s" + rd + ", " + vector(rn, "2s"));
+        return bit(22) ? simd(mnemonic, Aarch64Operands.scalar('d', rd), vector(rn, "2d")) : simd(mnemonic, Aarch64Operands.scalar('s', rd), vector(rn, "2s"));
     }
 
     // Copies between elements and general registers
@@ -616,52 +619,52 @@ final class AdvancedSimd {
         }
         int index = imm5 >> (elementSize + 1);
         char element = SCALARS.charAt(elementSize);
-        String lane = "v" + rd + "." + element + "[" + index + "]";
+        Register lane = Aarch64Operands.lane(rd, element, index);
         if (scalar) {
             if (u || imm4 != 0) {
                 return unknown();
             }
-            return simd("mov", element + "" + rd + ", v" + rn + "." + element + "[" + index + "]");
+            return simd("mov", Aarch64Operands.scalar(element, rd), Aarch64Operands.lane(rn, element, index));
         }
         if (u) {
             if (!q) {
                 return unknown();
             }
             int source = imm4 >> elementSize;
-            return simd("mov", lane + ", v" + rn + "." + element + "[" + source + "]");
+            return simd("mov", lane, Aarch64Operands.lane(rn, element, source));
         }
         switch (imm4) {
             case 0b0000 -> {
                 if (elementSize == 3 && !q) {
                     return unknown();
                 }
-                return simd("dup", vector(rd, arrangement(elementSize, q)) + ", v" + rn + "." + element + "[" + index + "]");
+                return simd("dup", vector(rd, arrangement(elementSize, q)), Aarch64Operands.lane(rn, element, index));
             }
             case 0b0001 -> {
                 if (elementSize == 3 && !q) {
                     return unknown();
                 }
-                String general = elementSize == 3 ? x(rn) : wreg(rn);
-                return simd("dup", vector(rd, arrangement(elementSize, q)) + ", " + general);
+                Register general = elementSize == 3 ? x(rn) : wreg(rn);
+                return simd("dup", vector(rd, arrangement(elementSize, q)), general);
             }
             case 0b0011 -> {
                 if (!q) {
                     return unknown();
                 }
-                return simd("mov", lane + ", " + (elementSize == 3 ? x(rn) : wreg(rn)));
+                return simd("mov", lane, (elementSize == 3 ? x(rn) : wreg(rn)));
             }
             case 0b0101 -> {
                 if (elementSize >= (q ? 3 : 2)) {
                     return unknown();
                 }
-                return simd("smov", (q ? x(rd) : wreg(rd)) + ", v" + rn + "." + element + "[" + index + "]");
+                return simd("smov", (q ? x(rd) : wreg(rd)), Aarch64Operands.lane(rn, element, index));
             }
             case 0b0111 -> {
                 if (q != (elementSize == 3)) {
                     return unknown();
                 }
                 String mnemonic = elementSize >= 2 ? "mov" : "umov";
-                return simd(mnemonic, (q ? x(rd) : wreg(rd)) + ", v" + rn + "." + element + "[" + index + "]");
+                return simd(mnemonic, (q ? x(rd) : wreg(rd)), Aarch64Operands.lane(rn, element, index));
             }
             default -> {
                 return unknown();
@@ -683,7 +686,7 @@ final class AdvancedSimd {
             return unknown();
         }
         String t = arrangement(size, q);
-        return simd(mnemonic, vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t));
+        return simd(mnemonic, vector(rd, t), vector(rn, t), vector(rm, t));
     }
 
     private Instruction extract() {
@@ -692,7 +695,7 @@ final class AdvancedSimd {
             return unknown();
         }
         String t = q ? "16b" : "8b";
-        return simd("ext", vector(rd, t) + ", " + vector(rn, t) + ", " + vector(rm, t) + ", " + uimm(imm4));
+        return simd("ext", vector(rd, t), vector(rn, t), vector(rm, t), uimm(imm4));
     }
 
     private Instruction tableLookup() {
@@ -700,7 +703,7 @@ final class AdvancedSimd {
             return unknown();
         }
         String t = q ? "16b" : "8b";
-        return simd(bit(12) ? "tbx" : "tbl", vector(rd, t) + ", " + list(rn, field(13, 2) + 1, "16b") + ", " + vector(rm, t));
+        return simd(bit(12) ? "tbx" : "tbl", vector(rd, t), list(rn, field(13, 2) + 1, "16b"), vector(rm, t));
     }
 
     // By element
@@ -724,8 +727,7 @@ final class AdvancedSimd {
             }
             mnemonic = (opcode & 4) == 0 ? "fmlal" : "fmlsl";
             int index = (h ? 4 : 0) | (l ? 2 : 0) | (m ? 1 : 0);
-            return simd(mnemonic + (u ? "2" : ""), vector(rd, q ? "4s" : "2s") + ", " + vector(rn, q ? "4h" : "2h") + ", v" + rm4
-                    + ".h[" + index + "]");
+            return simd(mnemonic + (u ? "2" : ""), vector(rd, q ? "4s" : "2s"), vector(rn, q ? "4h" : "2h"), Aarch64Operands.lane(rm4, "h", index));
         }
         if (u && (opcode & 0b1001) == 0b0001) {
             // Complex pairs: a 64-bit vector holds two of halves and none of singles.
@@ -734,8 +736,8 @@ final class AdvancedSimd {
             }
             String t = arrangement(size, q);
             int index = size == 1 ? (h ? 2 : 0) | (l ? 1 : 0) : (h ? 1 : 0);
-            String element = "v" + rmFull + "." + (size == 1 ? "h" : "s") + "[" + index + "]";
-            return simd("fcmla", vector(rd, t) + ", " + vector(rn, t) + ", " + element + ", #" + field(13, 2) * 90);
+            Register element = Aarch64Operands.lane(rmFull, size == 1 ? 'h' : 's', index);
+            return simd("fcmla", vector(rd, t), vector(rn, t), element, Immediate.decimal(field(13, 2) * 90));
         }
         if (opcode == 0b1110 || (opcode == 0b1111 && !u)) {
             if (scalar) {
@@ -753,22 +755,21 @@ final class AdvancedSimd {
                     case 0 -> mnemonic = "sudot";
                     case 2 -> mnemonic = "usdot";
                     case 1 -> {
-                        return simd("bfdot", vector(rd, wide) + ", " + vector(rn, q ? "8h" : "4h") + ", v" + rmFull + ".2h[" + index + "]");
+                        return simd("bfdot", vector(rd, wide), vector(rn, q ? "8h" : "4h"), Aarch64Operands.lane(rmFull, "2h", index));
                     }
                     default -> {
                         int bfIndex = index << 1 | (m ? 1 : 0);
-                        return simd(q ? "bfmlalt" : "bfmlalb", vector(rd, "4s") + ", " + vector(rn, "8h") + ", v" + rm4 + ".h["
-                                + bfIndex + "]");
+                        return simd(q ? "bfmlalt" : "bfmlalb", vector(rd, "4s"), vector(rn, "8h"), Aarch64Operands.lane(rm4, "h", bfIndex));
                     }
                 }
             }
-            return simd(mnemonic, vector(rd, wide) + ", " + vector(rn, q ? "16b" : "8b") + ", v" + rmFull + ".4b[" + index + "]");
+            return simd(mnemonic, vector(rd, wide), vector(rn, q ? "16b" : "8b"), Aarch64Operands.lane(rmFull, "4b", index));
         }
         if (size == 0 || size == 3) {
             return unknown();
         }
         int index = size == 1 ? (h ? 4 : 0) | (l ? 2 : 0) | (m ? 1 : 0) : (h ? 2 : 0) | (l ? 1 : 0);
-        String element = size == 1 ? "v" + rm4 + ".h[" + index + "]" : "v" + rmFull + ".s[" + index + "]";
+        Register element = size == 1 ? Aarch64Operands.lane(rm4, 'h', index) : Aarch64Operands.lane(rmFull, 's', index);
         if (!u) {
             mnemonic = switch (opcode) {
                 case 0b0010 -> "smlal";
@@ -805,29 +806,28 @@ final class AdvancedSimd {
             }
             char narrow = SCALARS.charAt(size);
             char result = longResult ? SCALARS.charAt(size + 1) : narrow;
-            return simd(mnemonic, result + "" + rd + ", " + narrow + rn + ", " + element);
+            return simd(mnemonic, Aarch64Operands.scalar(result, rd), Aarch64Operands.scalar(narrow, rn), element);
         }
         if (longResult) {
-            return simd(mnemonic + (q ? "2" : ""), vector(rd, arrangement(size + 1, true)) + ", " + vector(rn, arrangement(size, q))
-                    + ", " + element);
+            return simd(mnemonic + (q ? "2" : ""), vector(rd, arrangement(size + 1, true)), vector(rn, arrangement(size, q)), element);
         }
         String t = arrangement(size, q);
-        return simd(mnemonic, vector(rd, t) + ", " + vector(rn, t) + ", " + element);
+        return simd(mnemonic, vector(rd, t), vector(rn, t), element);
     }
 
     private Instruction floatByElement(boolean scalar, String mnemonic, boolean h, boolean l, boolean m, int rm4, int rmFull) {
-        String element;
+        Register element;
         String t;
         char type;
         switch (size) {
             case 0 -> {
                 int index = (h ? 4 : 0) | (l ? 2 : 0) | (m ? 1 : 0);
-                element = "v" + rm4 + ".h[" + index + "]";
+                element = Aarch64Operands.lane(rm4, 'h', index);
                 t = q ? "8h" : "4h";
                 type = 'h';
             }
             case 2 -> {
-                element = "v" + rmFull + ".s[" + ((h ? 2 : 0) | (l ? 1 : 0)) + "]";
+                element = Aarch64Operands.lane(rmFull, 's', (h ? 2 : 0) | (l ? 1 : 0));
                 t = q ? "4s" : "2s";
                 type = 's';
             }
@@ -835,7 +835,7 @@ final class AdvancedSimd {
                 if (l || (!scalar && !q)) {
                     return unknown();
                 }
-                element = "v" + rmFull + ".d[" + (h ? 1 : 0) + "]";
+                element = Aarch64Operands.lane(rmFull, 'd', h ? 1 : 0);
                 t = "2d";
                 type = 'd';
             }
@@ -844,9 +844,9 @@ final class AdvancedSimd {
             }
         }
         if (scalar) {
-            return simd(mnemonic, type + "" + rd + ", " + type + rn + ", " + element);
+            return simd(mnemonic, Aarch64Operands.scalar(type, rd), Aarch64Operands.scalar(type, rn), element);
         }
-        return simd(mnemonic, vector(rd, t) + ", " + vector(rn, t) + ", " + element);
+        return simd(mnemonic, vector(rd, t), vector(rn, t), element);
     }
 
     // Immediates
@@ -856,31 +856,31 @@ final class AdvancedSimd {
         boolean op = u;
         boolean o2 = bit(11);
         long imm8 = field(16, 3) << 5 | field(5, 5);
-        String value = uimm(imm8);
+        Immediate value = uimm(imm8);
         if (o2) {
             if (cmode != 0b1111 || op) {
                 return unknown();
             }
-            return simd("fmov", vector(rd, q ? "8h" : "4h") + ", " + floatImmediate((int) imm8));
+            return simd("fmov", vector(rd, q ? "8h" : "4h"), floatImmediate((int) imm8));
         }
         if ((cmode & 0b1000) == 0) {
             // 32-bit elements, shifted by 0, 8, 16 or 24.
             int shift = (cmode >> 1 & 3) * 8;
             String mnemonic = (cmode & 1) == 0 ? (op ? "mvni" : "movi") : (op ? "bic" : "orr");
-            return simd(mnemonic, vector(rd, q ? "4s" : "2s") + ", " + value + (shift == 0 ? "" : ", lsl #" + shift));
+            return simd(mnemonic, vector(rd, q ? "4s" : "2s"), value, shift == 0 ? null : new Shift("lsl", Immediate.decimal(shift)));
         }
         if ((cmode & 0b1100) == 0b1000) {
             int shift = (cmode >> 1 & 1) * 8;
             String mnemonic = (cmode & 1) == 0 ? (op ? "mvni" : "movi") : (op ? "bic" : "orr");
-            return simd(mnemonic, vector(rd, q ? "8h" : "4h") + ", " + value + (shift == 0 ? "" : ", lsl #" + shift));
+            return simd(mnemonic, vector(rd, q ? "8h" : "4h"), value, shift == 0 ? null : new Shift("lsl", Immediate.decimal(shift)));
         }
         if ((cmode & 0b1110) == 0b1100) {
             int shift = (cmode & 1) == 0 ? 8 : 16;
-            return simd(op ? "mvni" : "movi", vector(rd, q ? "4s" : "2s") + ", " + value + ", msl #" + shift);
+            return simd(op ? "mvni" : "movi", vector(rd, q ? "4s" : "2s"), value, new Shift("msl", Immediate.decimal(shift)));
         }
         if (cmode == 0b1110) {
             if (!op) {
-                return simd("movi", vector(rd, q ? "16b" : "8b") + ", " + value);
+                return simd("movi", vector(rd, q ? "16b" : "8b"), value);
             }
             long expanded = 0;
             for (int i = 0; i < 8; i++) {
@@ -889,17 +889,15 @@ final class AdvancedSimd {
                 }
             }
             // LLVM prints these with printf's "%#016llx": zero has no prefix.
-            String text = expanded == 0 ? "#0000000000000000"
-                    : "#0x" + String.format(Locale.ROOT, "%014x", expanded);
-            return simd("movi", (q ? vector(rd, "2d") : "d" + rd) + ", " + text);
+            return simd("movi", q ? vector(rd, "2d") : Aarch64Operands.scalar('d', rd), new Immediate(expanded, BYTE_MASK));
         }
         if (op && !q) {
             return unknown();
         }
         if (op) {
-            return simd("fmov", vector(rd, "2d") + ", " + floatImmediate((int) imm8));
+            return simd("fmov", vector(rd, "2d"), floatImmediate((int) imm8));
         }
-        return simd("fmov", vector(rd, q ? "4s" : "2s") + ", " + floatImmediate((int) imm8));
+        return simd("fmov", vector(rd, q ? "4s" : "2s"), floatImmediate((int) imm8));
     }
 
     private Instruction shiftByImmediate(boolean scalar) {
@@ -945,18 +943,15 @@ final class AdvancedSimd {
                     if (mnemonic.equals("shrn") || mnemonic.equals("rshrn")) {
                         return unknown();
                     }
-                    return simd(mnemonic, SCALARS.charAt(elementSize) + "" + rd + ", " + SCALARS.charAt(elementSize + 1) + rn + ", "
-                            + uimm(right));
+                    return simd(mnemonic, Aarch64Operands.scalar(SCALARS.charAt(elementSize), rd), Aarch64Operands.scalar(SCALARS.charAt(elementSize + 1), rn), uimm(right));
                 }
-                return simd(mnemonic + (q ? "2" : ""), vector(rd, t) + ", " + vector(rn, arrangement(elementSize + 1, true)) + ", "
-                        + uimm(right));
+                return simd(mnemonic + (q ? "2" : ""), vector(rd, t), vector(rn, arrangement(elementSize + 1, true)), uimm(right));
             }
             case 0b10100 -> {
                 if (scalar || doubles) {
                     return unknown();
                 }
-                return simd((u ? "ushll" : "sshll") + (q ? "2" : ""), vector(rd, arrangement(elementSize + 1, true)) + ", "
-                        + vector(rn, t) + ", " + uimm(left));
+                return simd((u ? "ushll" : "sshll") + (q ? "2" : ""), vector(rd, arrangement(elementSize + 1, true)), vector(rn, t), uimm(left));
             }
             case 0b11100, 0b11111 -> {
                 if (elementSize == 0) {
@@ -974,13 +969,13 @@ final class AdvancedSimd {
     // A shift whose source and destination have the same element size.
     private Instruction sameShift(boolean scalar, String mnemonic, int elementSize, int amount) {
         if (scalar) {
-            return simd(mnemonic, SCALARS.charAt(elementSize) + "" + rd + ", " + SCALARS.charAt(elementSize) + rn + ", " + uimm(amount));
+            return simd(mnemonic, Aarch64Operands.scalar(SCALARS.charAt(elementSize), rd), Aarch64Operands.scalar(SCALARS.charAt(elementSize), rn), uimm(amount));
         }
         if (elementSize == 3 && !q) {
             return unknown();
         }
         String t = arrangement(elementSize, q);
-        return simd(mnemonic, vector(rd, t) + ", " + vector(rn, t) + ", " + uimm(amount));
+        return simd(mnemonic, vector(rd, t), vector(rn, t), uimm(amount));
     }
 
     // Cryptography
@@ -993,26 +988,26 @@ final class AdvancedSimd {
             case 0b00111 -> "aesimc";
             default -> null;
         };
-        return mnemonic == null ? unknown() : simd(mnemonic, vector(rd, "16b") + ", " + vector(rn, "16b"));
+        return mnemonic == null ? unknown() : simd(mnemonic, vector(rd, "16b"), vector(rn, "16b"));
     }
 
     private Instruction shaThreeRegister() {
         int opcode = field(12, 3);
-        String m = vector(rm, "4s");
+        Register m = vector(rm, "4s");
         return switch (opcode) {
-            case 0, 1, 2 -> simd(new String[] {"sha1c", "sha1p", "sha1m"}[opcode], "q" + rd + ", s" + rn + ", " + m);
-            case 3 -> simd("sha1su0", vector(rd, "4s") + ", " + vector(rn, "4s") + ", " + m);
-            case 4, 5 -> simd(opcode == 4 ? "sha256h" : "sha256h2", "q" + rd + ", q" + rn + ", " + m);
-            case 6 -> simd("sha256su1", vector(rd, "4s") + ", " + vector(rn, "4s") + ", " + m);
+            case 0, 1, 2 -> simd(new String[] {"sha1c", "sha1p", "sha1m"}[opcode], Aarch64Operands.scalar('q', rd), Aarch64Operands.scalar('s', rn), m);
+            case 3 -> simd("sha1su0", vector(rd, "4s"), vector(rn, "4s"), m);
+            case 4, 5 -> simd(opcode == 4 ? "sha256h" : "sha256h2", Aarch64Operands.scalar('q', rd), Aarch64Operands.scalar('q', rn), m);
+            case 6 -> simd("sha256su1", vector(rd, "4s"), vector(rn, "4s"), m);
             default -> unknown();
         };
     }
 
     private Instruction shaTwoRegister() {
         return switch (field(12, 5)) {
-            case 0 -> simd("sha1h", "s" + rd + ", s" + rn);
-            case 1 -> simd("sha1su1", vector(rd, "4s") + ", " + vector(rn, "4s"));
-            case 2 -> simd("sha256su0", vector(rd, "4s") + ", " + vector(rn, "4s"));
+            case 0 -> simd("sha1h", Aarch64Operands.scalar('s', rd), Aarch64Operands.scalar('s', rn));
+            case 1 -> simd("sha1su1", vector(rd, "4s"), vector(rn, "4s"));
+            case 2 -> simd("sha256su0", vector(rd, "4s"), vector(rn, "4s"));
             default -> unknown();
         };
     }
@@ -1020,25 +1015,25 @@ final class AdvancedSimd {
     // SHA-512 and SHA-3; the SM3 and SM4 instructions sharing this space are not decoded.
     private Instruction cryptographicExtensions() {
         if ((w & 0xFFE0_B000) == 0xCE60_8000 && !bit(14)) {
-            String d2 = vector(rd, "2d");
-            String n2 = vector(rn, "2d");
-            String m2 = vector(rm, "2d");
+            Register d2 = vector(rd, "2d");
+            Register n2 = vector(rn, "2d");
+            Register m2 = vector(rm, "2d");
             return switch (field(10, 2)) {
-                case 0 -> simd("sha512h", "q" + rd + ", q" + rn + ", " + m2);
-                case 1 -> simd("sha512h2", "q" + rd + ", q" + rn + ", " + m2);
-                case 2 -> simd("sha512su1", d2 + ", " + n2 + ", " + m2);
-                default -> simd("rax1", d2 + ", " + n2 + ", " + m2);
+                case 0 -> simd("sha512h", Aarch64Operands.scalar('q', rd), Aarch64Operands.scalar('q', rn), m2);
+                case 1 -> simd("sha512h2", Aarch64Operands.scalar('q', rd), Aarch64Operands.scalar('q', rn), m2);
+                case 2 -> simd("sha512su1", d2, n2, m2);
+                default -> simd("rax1", d2, n2, m2);
             };
         }
         if ((w & 0xFFFF_FC00) == 0xCEC0_8000) {
-            return simd("sha512su0", vector(rd, "2d") + ", " + vector(rn, "2d"));
+            return simd("sha512su0", vector(rd, "2d"), vector(rn, "2d"));
         }
         if ((w & 0xFFC0_8000) == 0xCE00_0000) {
-            String operands = vector(rd, "16b") + ", " + vector(rn, "16b") + ", " + vector(rm, "16b") + ", " + vector(field(10, 5), "16b");
-            return simd(bit(21) ? "bcax" : "eor3", operands);
+            return simd(bit(21) ? "bcax" : "eor3", vector(rd, "16b"), vector(rn, "16b"), vector(rm, "16b"),
+                    vector(field(10, 5), "16b"));
         }
         if ((w & 0xFFE0_0000) == 0xCE80_0000) {
-            return simd("xar", vector(rd, "2d") + ", " + vector(rn, "2d") + ", " + vector(rm, "2d") + ", " + uimm(field(10, 6)));
+            return simd("xar", vector(rd, "2d"), vector(rn, "2d"), vector(rm, "2d"), uimm(field(10, 6)));
         }
         return unknown();
     }
@@ -1079,8 +1074,8 @@ final class AdvancedSimd {
             return unknown();
         }
         String mnemonic = (load ? "ld" : "st") + structure;
-        String operands = list(rd, registers, arrangement(elementSize, q)) + ", " + address(postIndexed, registers * (q ? 16 : 8));
-        return of(mnemonic, operands, kind);
+        return of(mnemonic, kind, list(rd, registers, arrangement(elementSize, q)), address(),
+                postIndex(postIndexed, registers * (q ? 16 : 8)));
     }
 
     private Instruction singleStructure(boolean load, boolean postIndexed) {
@@ -1093,8 +1088,8 @@ final class AdvancedSimd {
             if (!load || s) {
                 return unknown();
             }
-            String operands = list(rd, structure, arrangement(sizeField, q)) + ", " + address(postIndexed, structure << sizeField);
-            return of("ld" + structure + "r", operands, kind);
+            return of("ld" + structure + "r", kind, list(rd, structure, arrangement(sizeField, q)), address(),
+                    postIndex(postIndexed, structure << sizeField));
         }
         int elementSize;
         int index;
@@ -1122,18 +1117,19 @@ final class AdvancedSimd {
                 }
             }
         }
-        String operands = list(rd, structure, String.valueOf(SCALARS.charAt(elementSize))) + "[" + index + "], "
-                + address(postIndexed, structure << elementSize);
-        return of((load ? "ld" : "st") + structure, operands, kind);
+        return of((load ? "ld" : "st") + structure, kind,
+                list(rd, structure, String.valueOf(SCALARS.charAt(elementSize)), index), address(),
+                postIndex(postIndexed, structure << elementSize));
     }
 
-    // [xn], or post-indexed by the bytes transferred (Rm = 31) or a register.
-    private String address(boolean postIndexed, int bytes) {
-        String base = "[" + (rn == 31 ? "sp" : "x" + rn) + "]";
-        if (!postIndexed) {
-            return base;
-        }
-        return base + ", " + (rm == 31 ? "#" + bytes : x(rm));
+    // [xn]: post-indexed by the bytes transferred (Rm = 31) or a register, which
+    // postIndex gives.
+    private Memory address() {
+        return new Memory(Aarch64Operands.xsp(rn), null, null, false);
+    }
+
+    private Operand postIndex(boolean postIndexed, int bytes) {
+        return !postIndexed ? null : rm == 31 ? Immediate.decimal(bytes) : x(rm);
     }
 
     // Operands and helpers
@@ -1142,37 +1138,59 @@ final class AdvancedSimd {
         return ARRANGEMENTS[size * 2 + (q ? 1 : 0)];
     }
 
-    private static String vector(int register, String arrangement) {
-        return "v" + register + "." + arrangement;
+    private static Register vector(int register, String arrangement) {
+        return Aarch64Operands.vector(register, arrangement);
     }
 
     // "{ v1.16b, v2.16b }": consecutive registers, wrapping from v31 to v0.
-    private static String list(int first, int count, String arrangement) {
-        StringBuilder text = new StringBuilder("{ ");
+    private static RegisterList list(int first, int count, String arrangement) {
+        return list(first, count, arrangement, -1);
+    }
+
+    private static RegisterList list(int first, int count, String arrangement, int lane) {
+        Register[] registers = new Register[count];
         for (int i = 0; i < count; i++) {
-            text.append(i == 0 ? "" : ", ").append("v").append((first + i) % 32).append('.').append(arrangement);
+            registers[i] = vector((first + i) % 32, arrangement);
         }
-        return text.append(" }").toString();
+        return new RegisterList(registers, lane);
     }
 
-    private static String x(int register) {
-        return register == 31 ? "xzr" : "x" + register;
+    private static Register x(int register) {
+        return Aarch64Operands.x(register);
     }
 
-    private static String wreg(int register) {
-        return register == 31 ? "wzr" : "w" + register;
+    private static Register wreg(int register) {
+        return Aarch64Operands.w(register);
     }
 
-    private static String uimm(long value) {
-        return "#0x" + Long.toHexString(value);
+    // LLVM prints a byte mask with printf's "%#016llx": zero has no prefix.
+    private static final Immediate.Format BYTE_MASK = (value, text) -> text.append(
+            value == 0 ? "#0000000000000000" : "#0x" + String.format(Locale.ROOT, "%014x", value));
+
+    private static Immediate uimm(long value) {
+        return Immediate.hex(value);
     }
 
     // VFPExpandImm: sign, a 3-bit exponent and a 4-bit fraction.
-    static String floatImmediate(int imm8) {
+    private static final Immediate.Format FLOAT = (imm8, text) -> text.append(floatText((int) imm8));
+    private static final Immediate[] FLOATS = new Immediate[256];
+
+    static {
+        for (int i = 0; i < 256; i++) {
+            FLOATS[i] = new Immediate(i, FLOAT);
+        }
+    }
+
+    private static String floatText(int imm8) {
         int sign = imm8 >> 7;
         int exponent = (((~imm8 >> 6) & 1) << 2 | (imm8 >> 4) & 3) - 3;
         double value = (16 + (imm8 & 15)) / 16.0 * Math.pow(2, exponent);
         return String.format(Locale.ROOT, "#%.8f", sign == 1 ? -value : value);
+    }
+
+    /** The 8-bit floating point immediate {@code imm8}, written as its value: {@code #1.00000000}. */
+    static Immediate floatImmediate(int imm8) {
+        return FLOATS[imm8 & 0xFF];
     }
 
     private boolean bit(int position) {
@@ -1183,12 +1201,12 @@ final class AdvancedSimd {
         return (w >>> low) & ((1 << width) - 1);
     }
 
-    private Instruction simd(String mnemonic, String operands) {
-        return of(mnemonic, operands, SIMD);
+    private Instruction simd(String mnemonic, Operand... operands) {
+        return of(mnemonic, SIMD, operands);
     }
 
-    private Instruction of(String mnemonic, String operands, InstructionKind kind) {
-        return new Instruction(address, 4, mnemonic, operands, kind, OptionalLong.empty());
+    private Instruction of(String mnemonic, InstructionKind kind, Operand... operands) {
+        return Aarch64Disassembler.instruction(w, address, mnemonic, kind, OptionalLong.empty(), operands);
     }
 
     private Instruction unknown() {
@@ -1196,6 +1214,6 @@ final class AdvancedSimd {
     }
 
     private Instruction unknown(InstructionKind kind) {
-        return new Instruction(address, 4, ".word", String.format("0x%08x", w), kind, OptionalLong.empty());
+        return Aarch64Disassembler.undecoded(w, address, kind);
     }
 }

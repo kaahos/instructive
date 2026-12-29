@@ -2,12 +2,13 @@ package instructive.analyse;
 
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
 import instructive.disassemble.RegisterModel;
 import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.BitSet;
-import java.util.HashMap;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -388,6 +389,24 @@ public final class Spills {
         }
     }
 
+    // Whether an x86 operand is memory with a size and no segment: "qword ptr [rsp + 0x8]".
+    private static boolean sizedMemory(Instruction instruction) {
+        if (!instruction.hasOperandList()) {
+            return false;
+        }
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            Operand operand = instruction.operand(i);
+            if (operand instanceof Operand.Masked masked) {
+                operand = masked.operand();
+            }
+            if (operand instanceof Operand.Pointer pointer && pointer.segment() == null
+                    && !Operand.Pointer.sizeName(pointer.size()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // A store to a stack slot is a spill; anything else that reads memory from one a reload.
     private static Optional<Kind> stackAccess(Instruction instruction, RegisterUsage usage) {
         InstructionKind kind = instruction.kind();
@@ -398,7 +417,7 @@ public final class Spills {
             return Optional.of(Kind.STACK_RELOAD);
         }
         // x86 folds a reload into other instructions; lea computes an address without a load.
-        boolean memory = instruction.operands().contains("ptr [") && !instruction.mnemonic().equals("lea")
+        boolean memory = sizedMemory(instruction) && !instruction.mnemonic().equals("lea")
                 && !instruction.mnemonic().startsWith("prefetch");
         if (memory && kind != InstructionKind.ATOMIC && kind != InstructionKind.PREFETCH) {
             return Optional.of(Kind.STACK_RELOAD);

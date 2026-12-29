@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import instructive.disassemble.Address;
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand;
 import instructive.disassemble.MemoryAccess;
 import instructive.disassemble.RegisterUsage;
 import java.io.BufferedReader;
@@ -291,39 +292,44 @@ class Aarch64RegisterModelTest {
     }
 
     @Test
-    void parsesImmediatesAsTheirPatternDid() throws IOException {
-        Pattern immediate = Pattern.compile("#(-?0x[0-9a-f]+|-?\\d+)");
-        List<String> operands = new ArrayList<>(List.of("", "#", "#-", "#0", "#-0", "#0x", "#-0x", "#0x1f", "#0x1F",
-                "#-0x8", "#16", "#-1", "#1a", "#0x1g", "#--1", "0x10", "#0123", "# 1", "#1 ", "#0x10, lsl #12"));
+    void integerImmediatesHoldTheValuesTheirTextShows() throws IOException {
+        Pattern integer = Pattern.compile("#(-?)(0x[0-9a-f]+|\\d+)");
+        int checked = 0;
         for (String line : resource("llvm-vectors.tsv")) {
             String[] fields = line.split("\t");
             Instruction instruction =
                     disassembler.decode(Integer.parseUnsignedInt(fields[1], 16), Long.parseUnsignedLong(fields[0], 16));
-            for (String part : instruction.operands().split("[\\[\\], ]+")) {
-                operands.add(part);
+            if (!instruction.isDecoded()) {
+                continue;
             }
-            for (String part : instruction.operands().split(", ")) {
-                operands.add(part);
+            List<Operand> immediates = new ArrayList<>();
+            for (Operand operand : instruction.operandList()) {
+                immediates.add(operand);
+                if (operand instanceof Operand.Memory memory) {
+                    immediates.add(memory.offset());
+                    immediates.add(memory.extend());
+                }
+                if (operand instanceof Operand.Shift shift) {
+                    immediates.add(shift.amount());
+                }
+                if (operand instanceof Operand.Memory memory && memory.extend() instanceof Operand.Shift shift) {
+                    immediates.add(shift.amount());
+                }
+            }
+            for (Operand operand : immediates) {
+                if (operand instanceof Operand.Immediate immediate && immediate.isInteger()) {
+                    var matcher = integer.matcher(immediate.text());
+                    assertTrue(matcher.matches(), immediate.text() + " in " + instruction.text());
+                    String digits = matcher.group(2);
+                    long magnitude = digits.startsWith("0x") ? Long.parseUnsignedLong(digits.substring(2), 16)
+                            : Long.parseLong(digits);
+                    long value = matcher.group(1).isEmpty() ? magnitude : -magnitude;
+                    assertEquals(value, immediate.value(), immediate.text() + " in " + instruction.text());
+                    checked++;
+                }
             }
         }
-        for (String operand : operands) {
-            // Either both give the same value (or none), or both throw: Long.decode refuses
-            // what doesn't fit, such as LLVM's #0xfffffffffffffffc.
-            var matcher = immediate.matcher(operand);
-            String expected;
-            try {
-                expected = String.valueOf(matcher.matches() ? Long.decode(matcher.group(1)) : null);
-            } catch (NumberFormatException e) {
-                expected = "throws";
-            }
-            String actual;
-            try {
-                actual = String.valueOf(Aarch64RegisterModel.immediate(operand));
-            } catch (NumberFormatException e) {
-                actual = "throws";
-            }
-            assertEquals(expected, actual, operand);
-        }
+        assertTrue(checked > 5000, "immediates: " + checked);
     }
 
     private static List<String> resource(String name) throws IOException {

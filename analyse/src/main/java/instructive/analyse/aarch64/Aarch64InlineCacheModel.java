@@ -1,10 +1,13 @@
 package instructive.analyse.aarch64;
 
+import static instructive.disassemble.aarch64.Aarch64Operands.is;
+import static instructive.disassemble.aarch64.Aarch64Operands.isInteger;
+
 import instructive.analyse.InlineCacheModel;
 import instructive.disassemble.Instruction;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Shift;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link InlineCacheModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
@@ -20,15 +23,16 @@ import java.util.regex.Pattern;
 public final class Aarch64InlineCacheModel implements InlineCacheModel {
 
     private static final Set<String> MOVES = Set.of("mov", "movz", "movk", "movn");
-    private static final Pattern IMMEDIATE_INTO_X9 = Pattern.compile("[wx]9, #-?(?:0x[0-9a-f]+|\\d+)(?:, lsl #\\d+)?");
-
-    // One matcher per pattern, reset for each instruction rather than built for it: a
-    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
-    // each Analysis has its own.
-    private final Matcher immediateIntoX9Matcher = IMMEDIATE_INTO_X9.matcher("");
 
     @Override
     public boolean loadsInlineCache(Instruction instruction) {
-        return MOVES.contains(instruction.mnemonic()) && immediateIntoX9Matcher.reset(instruction.operands()).matches();
+        // "mov x9, #0x2590", "movk x9, #0x3409, lsl #16"
+        if (!MOVES.contains(instruction.mnemonic()) || !instruction.hasOperandList()) {
+            return false;
+        }
+        int count = instruction.operandCount();
+        return (count == 2 || count == 3 && instruction.operand(2) instanceof Shift shift && shift.operation().equals("lsl")
+                        && shift.amount() != null && shift.amount().format() == Immediate.DECIMAL && shift.amount().value() >= 0)
+                && (is(instruction.operand(0), "x9") || is(instruction.operand(0), "w9")) && isInteger(instruction.operand(1));
     }
 }

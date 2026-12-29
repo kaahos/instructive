@@ -3,12 +3,9 @@ package instructive.analyse.x86;
 import instructive.analyse.InductionModel;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
-import instructive.disassemble.x86.X86RegisterModel;
+import instructive.disassemble.x86.X86Registers;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Optional;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.Set;
 
 /**
@@ -20,36 +17,30 @@ import java.util.Set;
  * base register, the element's size given by the operand's {@code ptr} keyword.
  */
 public final class X86InductionModel implements InductionModel {
-    private static final Pattern IMMEDIATE = Pattern.compile("-?(?:0x[0-9a-f]+|\\d+)");
-
-    // One matcher per pattern, reset for each instruction rather than built for it: a
-    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
-    // each Analysis has its own.
-    private final Matcher immediateMatcher = IMMEDIATE.matcher("");
 
     @Override
     public Optional<Step> step(Instruction instruction) {
-        List<String> operands = X86RegisterModel.split(instruction.operands());
-        if (operands.isEmpty() || !X86Address.isGeneralRegister(operands.get(0))) {
+        if (!instruction.hasOperandList() || instruction.operandCount() == 0
+                || !X86Address.isGeneralRegister(instruction.operand(0))) {
             return Optional.empty();
         }
-        String destination = operands.get(0);
-        boolean wide = X86RegisterModel.canonical(destination).equals(destination);
+        int count = instruction.operandCount();
+        boolean wide = X86Registers.isWide(instruction.operand(0));
         switch (instruction.mnemonic()) {
             case "inc", "dec" -> {
-                return operands.size() == 1
+                return count == 1
                         ? Optional.of(new Step(instruction.mnemonic().equals("inc") ? 1 : -1, wide)) : Optional.empty();
             }
             case "add", "sub" -> {
-                if (operands.size() != 2 || !immediate(operands.get(1))) {
+                if (count != 2 || !X86Operands.isImmediate(instruction.operand(1))) {
                     return Optional.empty();
                 }
-                long amount = Long.decode(operands.get(1));
+                long amount = X86Operands.value(instruction.operand(1));
                 return Optional.of(new Step(instruction.mnemonic().equals("add") ? amount : -amount, wide));
             }
             case "lea" -> {
                 // lea ecx, [rcx + 0x10]: a base and a displacement, no index.
-                Optional<X86Address> address = operands.size() == 2 ? X86Address.parse(operands.get(1)) : Optional.empty();
+                Optional<X86Address> address = count == 2 ? X86Address.of(instruction.operand(1)) : Optional.empty();
                 return address.filter(a -> a.base() != null && a.index() == null && a.displacement() != 0)
                         .map(a -> new Step(a.displacement(), wide));
             }
@@ -61,19 +52,22 @@ public final class X86InductionModel implements InductionModel {
 
     @Override
     public boolean isMove(Instruction instruction) {
-        List<String> operands = X86RegisterModel.split(instruction.operands());
-        return instruction.mnemonic().equals("mov") && operands.size() == 2 && X86Address.isGeneralRegister(operands.get(0)) && X86Address.isGeneralRegister(operands.get(1));
+        return instruction.mnemonic().equals("mov") && instruction.hasOperandList() && instruction.operandCount() == 2
+                && X86Address.isGeneralRegister(instruction.operand(0)) && X86Address.isGeneralRegister(instruction.operand(1));
     }
 
     @Override
     public Set<String> indexes(Instruction instruction) {
         Set<String> indexes = new HashSet<>();
-        List<String> operands = X86RegisterModel.split(instruction.operands());
-        if (instruction.mnemonic().equals("movsxd") && operands.size() == 2 && X86Address.isGeneralRegister(operands.get(1))) {
-            indexes.add(X86RegisterModel.canonical(operands.get(1)));
+        if (!instruction.hasOperandList()) {
+            return indexes;
         }
-        for (String operand : operands) {
-            X86Address.parse(operand).map(X86Address::index).ifPresent(indexes::add);
+        int count = instruction.operandCount();
+        if (instruction.mnemonic().equals("movsxd") && count == 2 && X86Address.isGeneralRegister(instruction.operand(1))) {
+            indexes.add(X86Registers.canonical(instruction.operand(1)));
+        }
+        for (int i = 0; i < count; i++) {
+            X86Address.of(instruction.operand(i)).map(X86Address::index).ifPresent(indexes::add);
         }
         return indexes;
     }
@@ -81,19 +75,15 @@ public final class X86InductionModel implements InductionModel {
     @Override
     public Optional<Access> access(Instruction instruction) {
         if (instruction.mnemonic().equals("lea") || instruction.mnemonic().equals("nop")
-                || instruction.kind() == InstructionKind.PREFETCH) {
+                || instruction.kind() == InstructionKind.PREFETCH || !instruction.hasOperandList()) {
             return Optional.empty();
         }
-        for (String operand : X86RegisterModel.split(instruction.operands())) {
-            Optional<X86Address> address = X86Address.parse(operand);
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            Optional<X86Address> address = X86Address.of(instruction.operand(i));
             if (address.isPresent() && address.get().base() != null && address.get().size() > 0) {
                 return Optional.of(new Access(address.get().base(), address.get().size()));
             }
         }
         return Optional.empty();
-    }
-
-    private boolean immediate(String operand) {
-        return immediateMatcher.reset(operand).matches();
     }
 }

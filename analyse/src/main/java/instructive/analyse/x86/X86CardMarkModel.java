@@ -2,13 +2,13 @@ package instructive.analyse.x86;
 
 import instructive.analyse.CardMarkModel;
 import instructive.disassemble.Instruction;
-import instructive.disassemble.x86.X86RegisterModel;
+import instructive.disassemble.Operand.Pointer;
+import instructive.disassemble.Operand;
+import instructive.disassemble.x86.X86Registers;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link CardMarkModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
@@ -32,60 +32,51 @@ import java.util.regex.Pattern;
  */
 public final class X86CardMarkModel implements CardMarkModel {
 
-    private static final Pattern BYTE = Pattern.compile("byte ptr \\[([^\\]]*)\\]");
-    private static final Pattern WORD = Pattern.compile("\\b[a-z][a-z0-9]*\\b");
-    private static final Pattern WIDE = Pattern.compile("r(ax|bx|cx|dx|si|di|bp|8|9|1[0-4])");
-    private static final Pattern IMMEDIATE = Pattern.compile("0x[0-9a-f]+|\\d+");
-    private static final Pattern STACK_FENCE = Pattern.compile("\\w+ ptr \\[rsp(?: [+-] 0x[0-9a-f]+)?\\], 0x0");
-
-    // One matcher per pattern, reset for each instruction rather than built for it: a
-    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
-    // each Analysis has its own.
-    private final Matcher byteMatcher = BYTE.matcher("");
-    private final Matcher wordMatcher = WORD.matcher("");
-    private final Matcher wideMatcher = WIDE.matcher("");
-    private final Matcher immediateMatcher = IMMEDIATE.matcher("");
-    private final Matcher stackFenceMatcher = STACK_FENCE.matcher("");
-
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        List<String> operands = X86RegisterModel.split(instruction.operands());
+        if (!instruction.hasOperandList()) {
+            return Optional.empty();
+        }
+        int count = instruction.operandCount();
         switch (mnemonic) {
             case "shr" -> {
-                if (operands.size() == 2 && wideMatcher.reset(operands.get(0)).matches() && immediateMatcher.reset(operands.get(1)).matches()) {
-                    int shift = Integer.decode(operands.get(1));
+                if (count == 2 && X86Operands.isWide(instruction.operand(0))
+                        && X86Operands.isUnsignedImmediate(instruction.operand(1))) {
+                    long shift = X86Operands.value(instruction.operand(1));
+                    String source = X86Registers.canonical(instruction.operand(0));
                     if (shift >= 7 && shift <= 10) {
-                        return Optional.of(new CardIndex(X86RegisterModel.canonical(operands.get(0)), shift));
+                        return Optional.of(new CardIndex(source, (int) shift));
                     }
                     if (shift >= 20 && shift <= 29) {
-                        return Optional.of(new RegionShift(X86RegisterModel.canonical(operands.get(0)), shift));
+                        return Optional.of(new RegionShift(source, (int) shift));
                     }
                 }
                 return Optional.empty();
             }
             case "mov" -> {
-                if (operands.size() != 2) {
+                if (count != 2) {
                     return Optional.empty();
                 }
                 // A zero byte: an immediate, or the zero compressed oop base in r12.
-                List<String> address = address(operands.get(0));
-                String value = operands.get(1);
-                if (!address.isEmpty() && (value.equals("0x0") || value.equals("r12b"))) {
+                List<String> address = address(instruction.operand(0));
+                Operand value = instruction.operand(1);
+                if (!address.isEmpty() && (X86Operands.isUnsignedImmediate(value) && X86Operands.value(value) == 0
+                        || X86Operands.is(value, "r12b"))) {
                     return Optional.of(new CardStore(address));
                 }
-                if (wideMatcher.reset(operands.get(0)).matches() && wideMatcher.reset(value).matches()) {
-                    return Optional.of(new Move(X86RegisterModel.canonical(value)));
+                if (X86Operands.isWide(instruction.operand(0)) && X86Operands.isWide(value)) {
+                    return Optional.of(new Move(X86Registers.canonical(value)));
                 }
                 return Optional.empty();
             }
             case "cmp", "movzx", "movsx" -> {
                 // "cmp byte ptr [rax], 0x0", "movzx eax, byte ptr [rax]"
-                for (String operand : operands) {
-                    List<String> address = address(operand);
+                for (int i = 0; i < count; i++) {
+                    List<String> address = address(instruction.operand(i));
                     if (!address.isEmpty()) {
-                        OptionalLong value = mnemonic.equals("cmp") && immediateMatcher.reset(operands.get(1)).matches()
-                                ? OptionalLong.of(Long.decode(operands.get(1))) : OptionalLong.empty();
+                        OptionalLong value = mnemonic.equals("cmp") && X86Operands.isUnsignedImmediate(instruction.operand(1))
+                                ? OptionalLong.of(X86Operands.value(instruction.operand(1))) : OptionalLong.empty();
                         return Optional.of(new CardCheck(address, value));
                     }
                 }
@@ -93,10 +84,10 @@ public final class X86CardMarkModel implements CardMarkModel {
             }
             case "xor" -> {
                 // "xor r14, r13", not a zeroing idiom
-                if (operands.size() == 2 && wideMatcher.reset(operands.get(0)).matches() && wideMatcher.reset(operands.get(1)).matches()
-                        && !operands.get(0).equals(operands.get(1))) {
-                    return Optional.of(new Xor(List.of(X86RegisterModel.canonical(operands.get(0)),
-                            X86RegisterModel.canonical(operands.get(1)))));
+                if (count == 2 && X86Operands.isWide(instruction.operand(0)) && X86Operands.isWide(instruction.operand(1))
+                        && instruction.operand(0) != instruction.operand(1)) {
+                    return Optional.of(new Xor(List.of(X86Registers.canonical(instruction.operand(0)),
+                            X86Registers.canonical(instruction.operand(1)))));
                 }
                 return Optional.empty();
             }
@@ -105,24 +96,24 @@ public final class X86CardMarkModel implements CardMarkModel {
             }
             case "lock add", "lock or" -> {
                 // "lock add dword ptr [rsp - 0x40], 0x0": HotSpot's StoreLoad fence
-                return stackFenceMatcher.reset(instruction.operands()).matches()
-                        ? Optional.of(new Fence()) : Optional.empty();
+                return X86Operands.isStackFence(instruction) ? Optional.of(new Fence()) : Optional.empty();
             }
             case "add" -> {
-                if (operands.size() != 2 || !wideMatcher.reset(operands.get(0)).matches()) {
+                if (count != 2 || !X86Operands.isWide(instruction.operand(0))) {
                     return Optional.empty();
                 }
-                List<String> sources = new ArrayList<>(List.of(X86RegisterModel.canonical(operands.get(0))));
-                if (wideMatcher.reset(operands.get(1)).matches()) {
-                    sources.add(X86RegisterModel.canonical(operands.get(1)));
+                List<String> sources = new ArrayList<>(List.of(X86Registers.canonical(instruction.operand(0))));
+                if (X86Operands.isWide(instruction.operand(1))) {
+                    sources.add(X86Registers.canonical(instruction.operand(1)));
                 }
                 return Optional.of(new Add(sources));
             }
             case "lea" -> {
-                if (operands.size() != 2 || !wideMatcher.reset(operands.get(0)).matches()) {
+                if (count != 2 || !X86Operands.isWide(instruction.operand(0))
+                        || !(instruction.operand(1) instanceof Pointer pointer)) {
                     return Optional.empty();
                 }
-                List<String> sources = registers(operands.get(1));
+                List<String> sources = registers(pointer);
                 return sources.isEmpty() ? Optional.empty() : Optional.of(new Add(sources));
             }
             default -> {
@@ -131,20 +122,21 @@ public final class X86CardMarkModel implements CardMarkModel {
         }
     }
 
-    // The registers addressing a byte in memory, or none if the operand isn't one.
-    private List<String> address(String operand) {
-        Matcher memory = byteMatcher.reset(operand);
-        return memory.matches() ? registers(memory.group(1)) : List.of();
+    // The registers addressing a byte in memory, "byte ptr [rax + rbx]", or none if the
+    // operand isn't one.
+    private static List<String> address(Operand operand) {
+        Pointer pointer = X86Operands.plainPointer(operand);
+        return pointer != null && pointer.size() == 1 ? registers(pointer) : List.of();
     }
 
-    private List<String> registers(String text) {
-        List<String> registers = new ArrayList<>();
-        Matcher words = wordMatcher.reset(text);
-        while (words.find()) {
-            String register = X86RegisterModel.canonical(words.group());
-            if (register != null) {
-                registers.add(register);
-            }
+    // The tracked registers of an address, in order.
+    private static List<String> registers(Pointer pointer) {
+        List<String> registers = new ArrayList<>(2);
+        if (pointer.base() != null && pointer.base().canonical() != null) {
+            registers.add(pointer.base().canonical());
+        }
+        if (pointer.index() != null && pointer.index().canonical() != null) {
+            registers.add(pointer.index().canonical());
         }
         return registers;
     }

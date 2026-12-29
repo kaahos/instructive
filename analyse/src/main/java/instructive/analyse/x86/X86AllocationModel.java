@@ -2,13 +2,13 @@ package instructive.analyse.x86;
 
 import instructive.analyse.AllocationModel;
 import instructive.disassemble.Instruction;
-import instructive.disassemble.x86.X86RegisterModel;
+import instructive.disassemble.Operand.Pointer;
+import instructive.disassemble.Operand;
+import instructive.disassemble.x86.X86Registers;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link AllocationModel} for x86-64, over {@link instructive.disassemble.x86.X86Disassembler}'s
@@ -26,83 +26,69 @@ import java.util.regex.Pattern;
  */
 public final class X86AllocationModel implements AllocationModel {
 
-    // "qword ptr [r15 + 0x1c8]", "qword ptr [r15]"
-    private static final Pattern THREAD_FIELD = Pattern.compile("qword ptr \\[r15(?: \\+ (0x[0-9a-f]+))?\\]");
-    // "[rax + 0x10]", "[rax + rbx + 0x10]", "[rax + 8*rbx + 0x10]"
-    private static final Pattern ADDRESS = Pattern.compile("\\[([a-z]\\w*)(?: \\+ (?:\\d\\*)?([a-z]\\w*))?(?: \\+ (0x[0-9a-f]+))?\\]");
-    private static final Pattern IMMEDIATE = Pattern.compile("0x[0-9a-f]+|\\d+");
-    private static final Pattern WIDE = Pattern.compile("r(ax|bx|cx|dx|si|di|bp|8|9|1[0-4])");
-
-    // One matcher per pattern, reset for each instruction rather than built for it: a
-    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
-    // each Analysis has its own.
-    private final Matcher threadFieldMatcher = THREAD_FIELD.matcher("");
-    private final Matcher addressMatcher = ADDRESS.matcher("");
-    private final Matcher immediateMatcher = IMMEDIATE.matcher("");
-    private final Matcher wideMatcher = WIDE.matcher("");
-
     @Override
     public Optional<Operation> describe(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        List<String> operands = X86RegisterModel.split(instruction.operands());
-        if (operands.size() != 2) {
+        if (!instruction.hasOperandList() || instruction.operandCount() != 2) {
             return Optional.empty();
         }
-        String first = operands.get(0);
-        String second = operands.get(1);
+        Operand first = instruction.operand(0);
+        Operand second = instruction.operand(1);
         switch (mnemonic) {
             case "mov" -> {
-                Matcher store = threadFieldMatcher.reset(first);
-                if (store.matches() && wide(second)) {
-                    return Optional.of(new ThreadStore(offset(store), X86RegisterModel.canonical(second)));
+                long store = X86Operands.threadField(first);
+                if (store >= 0 && X86Operands.isWide(second)) {
+                    return Optional.of(new ThreadStore(store, X86Registers.canonical(second)));
                 }
-                Matcher load = threadFieldMatcher.reset(second);
-                if (load.matches() && wide(first)) {
-                    return Optional.of(new ThreadLoad(offset(load)));
+                long load = X86Operands.threadField(second);
+                if (load >= 0 && X86Operands.isWide(first)) {
+                    return Optional.of(new ThreadLoad(load));
                 }
-                return wide(first) && wide(second) ? Optional.of(new Move(X86RegisterModel.canonical(second))) : Optional.empty();
+                return X86Operands.isWide(first) && X86Operands.isWide(second)
+                        ? Optional.of(new Move(X86Registers.canonical(second))) : Optional.empty();
             }
             case "add" -> {
-                if (!wide(first)) {
+                if (!X86Operands.isWide(first)) {
                     return Optional.empty();
                 }
-                String destination = X86RegisterModel.canonical(first);
-                if (immediateMatcher.reset(second).matches()) {
-                    return Optional.of(new Bump(List.of(destination), OptionalLong.of(Long.decode(second))));
+                String destination = X86Registers.canonical(first);
+                if (X86Operands.isUnsignedImmediate(second)) {
+                    return Optional.of(new Bump(List.of(destination), OptionalLong.of(X86Operands.value(second))));
                 }
-                return wide(second)
-                        ? Optional.of(new Bump(List.of(destination, X86RegisterModel.canonical(second)), OptionalLong.empty()))
+                return X86Operands.isWide(second)
+                        ? Optional.of(new Bump(List.of(destination, X86Registers.canonical(second)), OptionalLong.empty()))
                         : Optional.empty();
             }
             case "lea" -> {
-                Matcher address = addressMatcher.reset(second);
-                if (!wide(first) || !address.matches() || X86RegisterModel.canonical(address.group(1)) == null) {
+                // "[rax + 0x10]", "[rax + rbx + 0x10]", "[rax + 8*rbx + 0x10]"
+                Pointer address = X86Operands.plainPointer(second);
+                if (!X86Operands.isWide(first) || address == null || address.size() != 0 || address.base() == null
+                        || address.base().canonical() == null || address.displacement() < 0) {
                     return Optional.empty();
                 }
                 List<String> sources = new ArrayList<>();
-                sources.add(X86RegisterModel.canonical(address.group(1)));
-                if (address.group(2) != null) {
+                sources.add(address.base().canonical());
+                if (address.index() != null) {
                     // An index register: a size computed at run time.
-                    String index = X86RegisterModel.canonical(address.group(2));
+                    String index = address.index().canonical();
                     if (index == null) {
                         return Optional.empty();
                     }
                     sources.add(index);
                     return Optional.of(new Bump(sources, OptionalLong.empty()));
                 }
-                long size = address.group(3) == null ? 0 : Long.decode(address.group(3));
-                return Optional.of(new Bump(sources, OptionalLong.of(size)));
+                return Optional.of(new Bump(sources, OptionalLong.of(address.displacement())));
             }
             case "cmp" -> {
-                if (!wide(first)) {
+                if (!X86Operands.isWide(first)) {
                     return Optional.empty();
                 }
-                Matcher field = threadFieldMatcher.reset(second);
-                if (field.matches()) {
-                    return Optional.of(new Compare(List.of(X86RegisterModel.canonical(first)), OptionalLong.of(offset(field))));
+                long field = X86Operands.threadField(second);
+                if (field >= 0) {
+                    return Optional.of(new Compare(List.of(X86Registers.canonical(first)), OptionalLong.of(field)));
                 }
-                return wide(second)
-                        ? Optional.of(new Compare(List.of(X86RegisterModel.canonical(first), X86RegisterModel.canonical(second)),
+                return X86Operands.isWide(second)
+                        ? Optional.of(new Compare(List.of(X86Registers.canonical(first), X86Registers.canonical(second)),
                                 OptionalLong.empty()))
                         : Optional.empty();
             }
@@ -110,14 +96,5 @@ public final class X86AllocationModel implements AllocationModel {
                 return Optional.empty();
             }
         }
-    }
-
-    private static long offset(Matcher field) {
-        return field.group(1) == null ? 0 : Long.decode(field.group(1));
-    }
-
-    // A 64-bit general register other than the thread register.
-    private boolean wide(String operand) {
-        return wideMatcher.reset(operand).matches();
     }
 }

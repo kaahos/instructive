@@ -3,15 +3,24 @@ package instructive.analyse.aarch64;
 import instructive.analyse.InductionModel;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.Shift;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+
+import static instructive.disassemble.aarch64.Aarch64Operands.firstChar;
+import static instructive.disassemble.aarch64.Aarch64Operands.is;
+import static instructive.disassemble.aarch64.Aarch64Operands.isGeneral;
+import static instructive.disassemble.aarch64.Aarch64Operands.isInteger;
+import static instructive.disassemble.aarch64.Aarch64Operands.value;
 
 /**
- * {@link InductionModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
- * text. A loop steps its index with {@code add w1, w1, #0x1}, or a pointer by an
+ * {@link InductionModel} for AArch64, over the operands {@link instructive.disassemble.aarch64.Aarch64Disassembler}
+ * decodes. A loop steps its index with {@code add w1, w1, #0x1}, or a pointer by an
  * element's size, and reaches elements through an extended or shifted index
  * ({@code add x10, x11, w13, sxtw #2}, {@code [x1, x2, lsl #2]}), an index scaled by an
  * instruction of its own ({@code sbfiz x10, x29, #2, #32}, which C2 emits when several
@@ -19,70 +28,95 @@ import java.util.regex.Pattern;
  */
 public final class Aarch64InductionModel implements InductionModel {
 
-    // A register operand extended or shifted, as an index is: "w13, sxtw #2", "x2, lsl #2".
-    private static final Pattern INDEX = Pattern.compile("\\b[wx](\\d+), (?:sxtw|uxtw|sxtx|uxtx|lsl)\\b");
     // An instruction scaling or extending its source on its own, as an index:
     // "sbfiz x10, x29, #2, #32", "lsl x1, x2, #3", "sxtw x1, w2".
-    private static final Pattern SCALE = Pattern.compile("[wx]\\d+, [wx](\\d+)(?:, #\\d+)*");
     private static final Set<String> SCALING = Set.of("sbfiz", "ubfiz", "lsl", "sxtw", "uxtw");
-    private static final Pattern STEP = Pattern.compile("[wx](\\d+), [wx](\\d+), #(-?0x[0-9a-f]+|-?\\d+)(?:, lsl #12)?");
-    private static final Pattern MOVE = Pattern.compile("[wx](\\d+), [wx](\\d+)");
-    private static final Pattern BASE = Pattern.compile("\\[([wx]\\d+|sp)\\b");
-
-    // One matcher per pattern, reset for each instruction rather than built for it: a
-    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
-    // each Analysis has its own.
-    private final Matcher indexMatcher = INDEX.matcher("");
-    private final Matcher scaleMatcher = SCALE.matcher("");
-    private final Matcher stepMatcher = STEP.matcher("");
-    private final Matcher moveMatcher = MOVE.matcher("");
-    private final Matcher baseMatcher = BASE.matcher("");
+    // What an index register is extended or shifted by: "w13, sxtw #2", "x2, lsl #2".
+    private static final Set<String> INDEX_EXTENDS = Set.of("sxtw", "uxtw", "sxtx", "uxtx", "lsl");
 
     @Override
     public Optional<Step> step(Instruction instruction) {
         String mnemonic = instruction.mnemonic();
-        Matcher constant = stepMatcher.reset(instruction.operands());
-        if (!(mnemonic.equals("add") || mnemonic.equals("sub")) || !constant.matches()) {
+        if (!(mnemonic.equals("add") || mnemonic.equals("sub")) || !instruction.hasOperandList()) {
             return Optional.empty();
         }
-        long amount = Long.decode(constant.group(3));
-        if (instruction.operands().endsWith("lsl #12")) {
+        // "add w1, w1, #0x1", "add x1, x1, #0x1, lsl #12"
+        int count = instruction.operandCount();
+        if (!(count == 3 || count == 4 && isLsl12(instruction.operand(3))) || !isGeneral(instruction.operand(0))
+                || !isGeneral(instruction.operand(1)) || !isInteger(instruction.operand(2))) {
+            return Optional.empty();
+        }
+        long amount = value(instruction.operand(2));
+        if (count == 4) {
             amount <<= 12;
         }
-        return Optional.of(new Step(mnemonic.equals("add") ? amount : -amount, instruction.operands().startsWith("x")));
+        boolean wide = ((Register) instruction.operand(0)).bank() == 'x';
+        return Optional.of(new Step(mnemonic.equals("add") ? amount : -amount, wide));
+    }
+
+    private static boolean isLsl12(Operand operand) {
+        return operand instanceof Shift shift && shift.operation().equals("lsl") && shift.amount() != null
+                && shift.amount().value() == 12;
     }
 
     @Override
     public boolean isMove(Instruction instruction) {
-        return instruction.mnemonic().equals("mov") && moveMatcher.reset(instruction.operands()).matches();
+        return instruction.mnemonic().equals("mov") && instruction.hasOperandList() && instruction.operandCount() == 2
+                && isGeneral(instruction.operand(0)) && isGeneral(instruction.operand(1));
     }
 
     @Override
     public Set<String> indexes(Instruction instruction) {
         Set<String> indexes = new HashSet<>();
-        Matcher scale = scaleMatcher.reset(instruction.operands());
-        if (SCALING.contains(instruction.mnemonic()) && scale.matches()) {
-            indexes.add("x" + scale.group(1));
+        if (!instruction.hasOperandList()) {
+            return indexes;
         }
-        Matcher index = indexMatcher.reset(instruction.operands());
-        while (index.find()) {
-            indexes.add("x" + index.group(1));
+        int count = instruction.operandCount();
+        if (SCALING.contains(instruction.mnemonic()) && count >= 2 && isGeneral(instruction.operand(0))
+                && isGeneral(instruction.operand(1))) {
+            boolean immediates = true;
+            for (int i = 2; i < count && immediates; i++) {
+                immediates = instruction.operand(i) instanceof Immediate immediate
+                        && immediate.format() == Immediate.DECIMAL && immediate.value() >= 0;
+            }
+            if (immediates) {
+                indexes.add(((Register) instruction.operand(1)).canonical());
+            }
+        }
+        // A register extended or shifted, as an operand or a memory operand's index.
+        for (int i = 0; i < count; i++) {
+            Operand operand = instruction.operand(i);
+            if (i + 1 < count && isGeneral(operand) && isIndexExtend(instruction.operand(i + 1))) {
+                indexes.add(((Register) operand).canonical());
+            } else if (operand instanceof Memory memory && isGeneral(memory.offset()) && isIndexExtend(memory.extend())) {
+                indexes.add(((Register) memory.offset()).canonical());
+            }
         }
         return indexes;
     }
 
+    private static boolean isIndexExtend(Operand operand) {
+        return operand instanceof Shift shift && INDEX_EXTENDS.contains(shift.operation());
+    }
+
     @Override
     public Optional<Access> access(Instruction instruction) {
-        if (instruction.kind() != InstructionKind.LOAD && instruction.kind() != InstructionKind.STORE) {
+        if (instruction.kind() != InstructionKind.LOAD && instruction.kind() != InstructionKind.STORE
+                || !instruction.hasOperandList()) {
             return Optional.empty();
         }
-        Matcher base = baseMatcher.reset(instruction.operands());
         int size = elementSize(instruction);
-        if (!base.find() || size == 0) {
+        if (size == 0) {
             return Optional.empty();
         }
-        String register = base.group(1);
-        return Optional.of(new Access(register.equals("sp") ? "sp" : "x" + register.substring(1), size));
+        // The first memory operand based on a general register or sp.
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            if (instruction.operand(i) instanceof Memory memory
+                    && (isGeneral(memory.base()) || is(memory.base(), "sp"))) {
+                return Optional.of(new Access(memory.base().canonical(), size));
+            }
+        }
+        return Optional.empty();
     }
 
     // The size of one element a load or store moves (one register of a pair), or 0 if
@@ -98,8 +132,7 @@ public final class Aarch64InductionModel implements InductionModel {
         if (mnemonic.endsWith("h")) {
             return 2;
         }
-        String operands = instruction.operands();
-        return switch (operands.isEmpty() ? ' ' : operands.charAt(0)) {
+        return switch (firstChar(instruction)) {
             case 'b' -> 1;
             case 'h' -> 2;
             case 'w', 's' -> 4;

@@ -1,12 +1,21 @@
 package instructive.analyse.aarch64;
 
+import static instructive.disassemble.aarch64.Aarch64Operands.isGeneral;
+import static instructive.disassemble.aarch64.Aarch64Operands.isInteger;
+import static instructive.disassemble.aarch64.Aarch64Operands.isUnsignedInteger;
+import static instructive.disassemble.aarch64.Aarch64Operands.isX;
+import static instructive.disassemble.aarch64.Aarch64Operands.value;
+
 import instructive.analyse.CallTargetModel;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Label;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.Shift;
 import java.util.List;
 import java.util.OptionalLong;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@link CallTargetModel} for AArch64, over {@link instructive.disassemble.aarch64.Aarch64Disassembler}'s
@@ -17,35 +26,17 @@ import java.util.regex.Pattern;
  */
 public final class Aarch64CallTargetModel implements CallTargetModel {
 
-    private static final Pattern REGISTER = Pattern.compile("x(\\d+)");
-    private static final Pattern MOVE = Pattern.compile("x(\\d+), #(-?(?:0x[0-9a-f]+|\\d+))");
-    private static final Pattern MOVK = Pattern.compile("x(\\d+), #(0x[0-9a-f]+|\\d+)(?:, lsl #(\\d+))?");
-    private static final Pattern ADRP = Pattern.compile("x(\\d+), (0x[0-9a-f]+)");
-    private static final Pattern ADD = Pattern.compile("x(\\d+), x(\\d+), #(0x[0-9a-f]+|\\d+)");
-
-    // One matcher per pattern, reset for each instruction rather than built for it: a
-    // Matcher allocates its group and local arrays. An instance isn't thread-safe, then;
-    // each Analysis has its own.
-    private final Matcher registerMatcher = REGISTER.matcher("");
-    private final Matcher moveMatcher = MOVE.matcher("");
-    private final Matcher movkMatcher = MOVK.matcher("");
-    private final Matcher adrpMatcher = ADRP.matcher("");
-    private final Matcher addMatcher = ADD.matcher("");
-
     @Override
     public OptionalLong target(List<Instruction> code, int start, int index) {
         Instruction call = code.get(index);
         if (call.kind() == InstructionKind.CALL) {
             return call.branchTarget();
         }
-        if (call.kind() != InstructionKind.INDIRECT_CALL || !call.mnemonic().equals("blr")) {
+        if (call.kind() != InstructionKind.INDIRECT_CALL || !call.mnemonic().equals("blr") || !call.hasOperandList()
+                || call.operandCount() != 1 || !isX(call.operand(0))) {
             return OptionalLong.empty();
         }
-        Matcher register = registerMatcher.reset(call.operands());
-        if (!register.matches()) {
-            return OptionalLong.empty();
-        }
-        String target = register.group(1);
+        int target = ((Register) call.operand(0)).number();
         // Bits set by movk, applied over the base once it is found.
         long kept = 0;
         long keptMask = 0;
@@ -55,60 +46,68 @@ public final class Aarch64CallTargetModel implements CallTargetModel {
             if (instruction.kind().isControlFlow()) {
                 break;
             }
-            String operands = instruction.operands();
+            if (!instruction.hasOperandList()) {
+                continue;
+            }
+            int count = instruction.operandCount();
             switch (instruction.mnemonic()) {
                 case "movk" -> {
-                    Matcher m = movkMatcher.reset(operands);
-                    if (m.matches() && m.group(1).equals(target)) {
-                        int shift = m.group(3) == null ? 0 : Integer.parseInt(m.group(3));
+                    // "movk x8, #0x1234, lsl #16"
+                    if ((count == 2 || count == 3 && isDecimalLsl(instruction.operand(2))) && isXNumber(instruction.operand(0), target)
+                            && isUnsignedInteger(instruction.operand(1))) {
+                        int shift = count == 2 ? 0 : (int) ((Shift) instruction.operand(2)).amount().value();
                         long mask = 0xFFFFL << shift;
                         if ((keptMask & mask) == 0) {
-                            kept |= (parse(m.group(2)) << shift) & mask;
+                            kept |= (value(instruction.operand(1)) << shift) & mask;
                             keptMask |= mask;
                         }
                         continue;
                     }
                 }
                 case "mov", "movz", "movn" -> {
-                    Matcher m = moveMatcher.reset(operands);
-                    if (m.matches() && m.group(1).equals(target)) {
-                        return OptionalLong.of(((parse(m.group(2)) & ~keptMask) | kept) + add);
+                    // "mov x8, #0x1234"
+                    if (count == 2 && isXNumber(instruction.operand(0), target) && isInteger(instruction.operand(1))) {
+                        return OptionalLong.of(((value(instruction.operand(1)) & ~keptMask) | kept) + add);
                     }
                 }
                 case "add" -> {
-                    Matcher m = addMatcher.reset(operands);
-                    if (m.matches() && m.group(1).equals(target) && m.group(2).equals(target) && keptMask == 0) {
-                        add += parse(m.group(3));
+                    // "add x8, x8, #0x123"
+                    if (count == 3 && isXNumber(instruction.operand(0), target) && isXNumber(instruction.operand(1), target)
+                            && isUnsignedInteger(instruction.operand(2)) && keptMask == 0) {
+                        add += value(instruction.operand(2));
                         continue;
                     }
                 }
                 case "adrp" -> {
-                    Matcher m = adrpMatcher.reset(operands);
-                    if (m.matches() && m.group(1).equals(target) && keptMask == 0) {
-                        return OptionalLong.of(parse(m.group(2)) + add);
+                    // "adrp x8, 0x12345000"
+                    if (count == 2 && isXNumber(instruction.operand(0), target) && instruction.operand(1) instanceof Label page
+                            && keptMask == 0) {
+                        return OptionalLong.of(page.address() + add);
                     }
                 }
                 default -> {
                 }
             }
-            if (writes(operands, target)) {
+            if (writes(instruction, target)) {
                 return OptionalLong.empty();
             }
         }
         return OptionalLong.empty();
     }
 
-    // Whether an instruction's first operand, its destination for the instructions that
-    // matter here, is x<register> or w<register>.
-    private static boolean writes(String operands, String register) {
-        return operands.startsWith("x" + register + ",") || operands.startsWith("w" + register + ",")
-                || operands.equals("x" + register) || operands.equals("w" + register);
+    private static boolean isXNumber(Operand operand, int number) {
+        return isX(operand) && ((Register) operand).number() == number;
     }
 
-    private static long parse(String text) {
-        boolean negative = text.startsWith("-");
-        String digits = negative ? text.substring(1) : text;
-        long value = digits.startsWith("0x") ? Long.parseUnsignedLong(digits.substring(2), 16) : Long.parseLong(digits);
-        return negative ? -value : value;
+    private static boolean isDecimalLsl(Operand operand) {
+        return operand instanceof Shift shift && shift.operation().equals("lsl") && shift.amount() != null
+                && shift.amount().format() == Immediate.DECIMAL && shift.amount().value() >= 0;
+    }
+
+    // Whether an instruction's first operand, its destination for the instructions that
+    // matter here, is x<register> or w<register>.
+    private static boolean writes(Instruction instruction, int register) {
+        return instruction.operandCount() > 0 && isGeneral(instruction.operand(0))
+                && ((Register) instruction.operand(0)).number() == register;
     }
 }

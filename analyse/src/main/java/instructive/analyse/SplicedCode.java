@@ -194,8 +194,7 @@ public final class SplicedCode {
         if (branch && target.isPresent() && stub.contains(target.getAsLong())) {
             target = OptionalLong.of(target.getAsLong() + shift);
         }
-        return new Instruction(instruction.address() + shift, instruction.length(), instruction.mnemonic(),
-                instruction.operands(), instruction.kind(), target, instruction.encodingLow(), instruction.encodingHigh());
+        return instruction.relocated(instruction.address() + shift, target);
     }
 
     private static long end(Instruction instruction) {

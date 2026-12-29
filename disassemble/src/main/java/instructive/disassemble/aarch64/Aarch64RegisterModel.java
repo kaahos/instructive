@@ -3,10 +3,15 @@ package instructive.disassemble.aarch64;
 import instructive.disassemble.Address;
 import instructive.disassemble.Instruction;
 import instructive.disassemble.MemoryAccess;
+import instructive.disassemble.Operand;
+import instructive.disassemble.Operand.Immediate;
+import instructive.disassemble.Operand.Memory;
+import instructive.disassemble.Operand.Register;
+import instructive.disassemble.Operand.RegisterList;
+import instructive.disassemble.Operand.Shift;
 import instructive.disassemble.RegisterModel;
 import instructive.disassemble.RegisterSets;
 import instructive.disassemble.RegisterUsage;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +30,9 @@ import java.util.regex.Pattern;
  * {@code h}, {@code s}, {@code d}, {@code q}, {@code v} or {@code z}, which overlap), and
  * {@code p0}-{@code p15} for SVE predicates (also written {@code pn}). The zero register
  * is left out.
+ *
+ * <p>It reads the decoder's {@link Operand}s, never text: an instruction known only as text
+ * (made by hand, as some tests do) uses no registers it knows of.
  *
  * <p>Generally the first operand is written and the rest are read. The exceptions:
  * <ul>
@@ -51,8 +59,8 @@ import java.util.regex.Pattern;
  * </ul>
  * Condition flags are not modelled.
  *
- * <p>An instance reuses its regex {@link Matcher}s from call to call, so it must not be
- * used by more than one thread at a time.
+ * <p>An instance reuses its scratch sets from call to call, so it must not be used by more
+ * than one thread at a time.
  */
 public final class Aarch64RegisterModel implements RegisterModel {
 
@@ -90,10 +98,6 @@ public final class Aarch64RegisterModel implements RegisterModel {
     private static final int COUNT_UPDATE_KIND = 1 << 6;
     private final Map<String, Integer> kinds = new HashMap<>();
 
-    // The last instruction's operands, split: usage and memoryAccesses are asked of the same
-    // instruction one after the other.
-    private Instruction splitInstruction;
-    private List<String> splitOperands;
     // Where usage() and addresses() build their sets, reused: like kinds, they make an
     // instance single-threaded.
     private final RegisterSets.Builder readsScratch = new RegisterSets.Builder();
@@ -111,22 +115,19 @@ public final class Aarch64RegisterModel implements RegisterModel {
                 | (COUNT_UPDATE.matcher(m).matches() ? COUNT_UPDATE_KIND : 0));
     }
 
-    // The instruction's operands, split; callers only read the list.
-    private List<String> operands(Instruction instruction) {
-        if (instruction != splitInstruction) {
-            splitOperands = split(instruction.operands());
-            splitInstruction = instruction;
-        }
-        return splitOperands;
+    // Whether the model can read the instruction: decoded, with its operands as Operands
+    // (an instruction made from text, as some tests make, has only its text).
+    private static boolean readable(Instruction instruction) {
+        return instruction.isDecoded() && instruction.hasOperandList();
     }
 
     @Override
     public RegisterUsage usage(Instruction instruction) {
-        if (!instruction.isDecoded()) {
+        if (!readable(instruction)) {
             return RegisterUsage.UNKNOWN;
         }
         String mnemonic = instruction.mnemonic();
-        List<String> operands = operands(instruction);
+        int count = instruction.operandCount();
         int kind = kinds(mnemonic);
         // Built in this model's scratch sets, then frozen: small, ordered and immutable.
         RegisterSets.Builder reads = readsScratch;
@@ -135,94 +136,103 @@ public final class Aarch64RegisterModel implements RegisterModel {
         reads.clear();
         writes.clear();
         stored.clear();
-        int memory = memoryOperand(operands);
+        int memory = memoryOperand(instruction);
 
         switch (mnemonic) {
             case "bl" -> writes.add("x30");
             case "blr" -> {
-                registers(operands.get(0), reads);
+                registers(instruction.operand(0), reads);
                 writes.add("x30");
             }
             case "ret" -> {
-                if (operands.isEmpty()) {
+                if (count == 0) {
                     reads.add("x30");
                 } else {
-                    registers(operands.get(0), reads);
+                    registers(instruction.operand(0), reads);
                 }
             }
-            case "mrs" -> registers(operands.get(0), writes);
+            case "mrs" -> registers(instruction.operand(0), writes);
             default -> {
                 if (READ_ONLY.contains(mnemonic)) {
-                    operands.forEach(operand -> registers(operand, reads));
+                    all(instruction, reads);
                 } else if ((kind & ATOMIC_STORE_KIND) != 0) {
-                    operands.forEach(operand -> registers(operand, reads));
-                    registers(operands.get(0), stored);
+                    all(instruction, reads);
+                    registers(instruction.operand(0), stored);
                 } else if ((kind & (ATOMIC_LOAD_KIND | SWAP_KIND)) != 0) {
-                    registers(operands.get(0), reads);
-                    registers(operands.get(2), reads);
-                    registers(operands.get(1), writes);
-                    registers(operands.get(0), stored);
+                    registers(instruction.operand(0), reads);
+                    registers(instruction.operand(2), reads);
+                    registers(instruction.operand(1), writes);
+                    registers(instruction.operand(0), stored);
                 } else if ((kind & COMPARE_AND_SWAP_KIND) != 0) {
-                    operands.forEach(operand -> registers(operand, reads));
-                    registers(operands.get(0), writes);
+                    all(instruction, reads);
+                    registers(instruction.operand(0), writes);
                     // The new value; a pair (casp) stores the second pair.
                     for (int i = memory / 2; i < memory; i++) {
-                        registers(operands.get(i), stored);
+                        registers(instruction.operand(i), stored);
                     }
                 } else if ((kind & STORE_EXCLUSIVE_KIND) != 0) {
-                    registers(operands.get(0), writes);
-                    for (int i = 1; i < operands.size(); i++) {
-                        registers(operands.get(i), reads);
+                    registers(instruction.operand(0), writes);
+                    for (int i = 1; i < count; i++) {
+                        registers(instruction.operand(i), reads);
                         if (i < memory) {
-                            registers(operands.get(i), stored);
+                            registers(instruction.operand(i), stored);
                         }
                     }
                 } else if (mnemonic.startsWith("ld")) {
                     int destinations = LOAD_PAIRS.contains(mnemonic) ? 2 : 1;
-                    for (int i = 0; i < operands.size(); i++) {
-                        registers(operands.get(i), i < destinations ? writes : reads);
+                    for (int i = 0; i < count; i++) {
+                        registers(instruction.operand(i), i < destinations ? writes : reads);
                     }
-                    if (lane(operands.get(0)) || merging(operands)) {
-                        registers(operands.get(0), reads);
+                    if (lane(instruction.operand(0)) || merging(instruction)) {
+                        registers(instruction.operand(0), reads);
                     }
                 } else if (mnemonic.startsWith("st")) {
-                    operands.forEach(operand -> registers(operand, reads));
+                    all(instruction, reads);
                     // The operands before the address are the data.
                     for (int i = 0; i < memory; i++) {
                         // Not an SVE store's governing predicate ("st1w { z0.s }, p0, [x0]").
-                        if (i == 0 || !operands.get(i).startsWith("p")) {
-                            registers(operands.get(i), stored);
+                        if (i == 0 || !isPredicate(instruction.operand(i))) {
+                            registers(instruction.operand(i), stored);
                         }
                     }
-                } else if (!mnemonic.equals("b") && !mnemonic.startsWith("b.") && !operands.isEmpty()) {
+                } else if (!mnemonic.equals("b") && !mnemonic.startsWith("b.") && count > 0) {
                     // b, b.cond, and anything without operands (hints, barriers) use none.
-                    registers(operands.get(0), writes);
+                    registers(instruction.operand(0), writes);
                     if (READ_MODIFY_WRITE.contains(mnemonic) || (kind & NARROW_HIGH_KIND) != 0
-                            || lane(operands.get(0)) || (kind & COUNT_UPDATE_KIND) != 0 || merging(operands)) {
-                        registers(operands.get(0), reads);
+                            || lane(instruction.operand(0)) || (kind & COUNT_UPDATE_KIND) != 0 || merging(instruction)) {
+                        registers(instruction.operand(0), reads);
                     }
-                    for (int i = 1; i < operands.size(); i++) {
-                        registers(operands.get(i), reads);
+                    for (int i = 1; i < count; i++) {
+                        registers(instruction.operand(i), reads);
                     }
                 }
             }
         }
-        if (memory >= 0 && writesBack(operands, memory)) {
-            registers(baseRegister(operands.get(memory)), writes);
+        if (memory >= 0 && writesBack(instruction, memory)) {
+            String base = ((Memory) instruction.operand(memory)).base().canonical();
+            if (base != null) {
+                writes.add(base);
+            }
         }
         return new RegisterUsage(reads.freeze(), writes.freeze(), stored.freeze(), true);
     }
 
+    private static void all(Instruction instruction, RegisterSets.Builder into) {
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            registers(instruction.operand(i), into);
+        }
+    }
+
     // Pre-indexed ([xn, #imm]!) or post-indexed ([xn], #imm or [xn], xm) addressing updates
     // the base: nothing else follows a memory operand.
-    private static boolean writesBack(List<String> operands, int memory) {
-        return operands.get(memory).endsWith("!") || memory + 1 < operands.size();
+    private static boolean writesBack(Instruction instruction, int memory) {
+        return ((Memory) instruction.operand(memory)).preIndexed() || memory + 1 < instruction.operandCount();
     }
 
     // SVE merging predication: inactive elements of the destination are kept.
-    private static boolean merging(List<String> operands) {
-        for (String operand : operands) {
-            if (operand.endsWith("/m")) {
+    private static boolean merging(Instruction instruction) {
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            if (instruction.operand(i) instanceof Register register && register.suffix().endsWith("/m")) {
                 return true;
             }
         }
@@ -230,71 +240,33 @@ public final class Aarch64RegisterModel implements RegisterModel {
     }
 
     // A single lane of a vector register: "v0.s[1]", "{ v0.s, v1.s }[1]".
-    private static boolean lane(String operand) {
-        return operand.endsWith("]") && !operand.startsWith("[");
+    private static boolean lane(Operand operand) {
+        return operand instanceof Register register ? register.lane() >= 0
+                : operand instanceof RegisterList list && list.lane() >= 0;
     }
 
-    private static int memoryOperand(List<String> operands) {
-        for (int i = 0; i < operands.size(); i++) {
-            if (operands.get(i).startsWith("[")) {
+    private static boolean isPredicate(Operand operand) {
+        return operand instanceof Register register && register.bank() == 'p';
+    }
+
+    private static int memoryOperand(Instruction instruction) {
+        for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+            if (instruction.operand(i) instanceof Memory) {
                 return i;
             }
         }
         return -1;
     }
 
-    private static String baseRegister(String memory) {
-        int end = memory.indexOf(',');
-        return memory.substring(1, end >= 0 ? end : memory.indexOf(']'));
-    }
-
-    // Splits at commas outside brackets: "x0, [x1, #0x8]!" is two operands.
-    static List<String> split(String operands) {
-        List<String> result = new ArrayList<>();
-        int depth = 0;
-        int start = 0;
-        for (int i = 0; i < operands.length(); i++) {
-            char c = operands.charAt(i);
-            if (c == '[' || c == '{') {
-                depth++;
-            } else if (c == ']' || c == '}') {
-                depth--;
-            } else if (c == ',' && depth == 0) {
-                result.add(trimmed(operands, start, i));
-                start = i + 1;
-            }
-        }
-        if (start < operands.length()) {
-            result.add(trimmed(operands, start, operands.length()));
-        }
-        return result;
-    }
-
-    // operands.substring(start, end).trim(), without the untrimmed copy.
-    private static String trimmed(String operands, int start, int end) {
-        while (start < end && operands.charAt(start) <= ' ') {
-            start++;
-        }
-        while (end > start && operands.charAt(end - 1) <= ' ') {
-            end--;
-        }
-        return operands.substring(start, end);
-    }
-
     @Override
     public Set<String> addresses(Instruction instruction) {
         RegisterSets.Builder addresses = addressesScratch;
         addresses.clear();
-        if (instruction.isDecoded()) {
-            // Each "[...]": from a '[' to the next ']'.
-            String operands = instruction.operands();
-            for (int open = operands.indexOf('['); open >= 0; ) {
-                int close = operands.indexOf(']', open + 1);
-                if (close < 0) {
-                    break;
+        if (readable(instruction)) {
+            for (int i = 0, count = instruction.operandCount(); i < count; i++) {
+                if (instruction.operand(i) instanceof Memory memory) {
+                    registers(memory, addresses);
                 }
-                registers(operands.substring(open + 1, close), addresses);
-                open = operands.indexOf('[', close + 1);
             }
         }
         return addresses.freeze();
@@ -302,54 +274,42 @@ public final class Aarch64RegisterModel implements RegisterModel {
 
     private static final Set<String> PAIRS = Set.of("ldp", "ldnp", "ldpsw", "stp", "stnp", "ldxp", "ldaxp", "stxp",
             "stlxp", "casp", "caspa", "caspl", "caspal");
-    // An index register's shift or extension: "lsl #3", "sxtw #2", "uxtw".
-    private static final Pattern EXTEND = Pattern.compile("(?:lsl|[su]xt[wx]) #(\\d)|[su]xt[wx]");
 
-    // One matcher per pattern, reset for each instruction rather than built for it: a
-    // Matcher allocates its group and local arrays. Like kinds, it makes an instance
-    // single-threaded.
-    private final Matcher extendMatcher = EXTEND.matcher("");
-
-    // An immediate operand's value: "#0x10", "#-0x8", "#16", "#-1" (#(-?0x[0-9a-f]+|-?\d+)),
-    // or null; parsed by hand, since every address and address computation has one to try.
-    static Long immediate(String operand) {
-        int length = operand.length();
-        if (length < 2 || operand.charAt(0) != '#') {
-            return null;
-        }
-        int i = operand.charAt(1) == '-' ? 2 : 1;
-        if (operand.startsWith("0x", i)) {
-            if (i + 2 == length) {
-                return null;
-            }
-            for (int j = i + 2; j < length; j++) {
-                char c = operand.charAt(j);
-                if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) {
-                    return null;
-                }
-            }
-        } else {
-            if (i == length) {
-                return null;
-            }
-            for (int j = i; j < length; j++) {
-                char c = operand.charAt(j);
-                if (c < '0' || c > '9') {
-                    return null;
-                }
+    // An immediate's value, if it is an integer written in hex or decimal ("#0x10", "#-0x8",
+    // "#16"); null for anything else (a floating point value, a register).
+    private static Long integer(Operand operand) {
+        if (operand instanceof Immediate immediate) {
+            Immediate.Format format = immediate.format();
+            if (format == Immediate.HEX || format == Immediate.SIGNED_HEX || format == Immediate.DECIMAL) {
+                return immediate.value();
             }
         }
-        return Long.decode(operand.substring(1));
+        return null;
+    }
+
+    // The scale of an index's shift or extension, "lsl #3", "sxtw #2", "uxtw" (1); 0 for
+    // anything else.
+    private static int scale(Operand operand) {
+        if (!(operand instanceof Shift shift)) {
+            return 0;
+        }
+        String operation = shift.operation();
+        boolean extend = operation.equals("sxtw") || operation.equals("uxtw") || operation.equals("sxtx")
+                || operation.equals("uxtx");
+        if (shift.amount() == null) {
+            return extend ? 1 : 0;
+        }
+        long amount = shift.amount().value();
+        return (extend || operation.equals("lsl")) && amount >= 0 && amount <= 9 ? 1 << amount : 0;
     }
 
     @Override
     public List<MemoryAccess> memoryAccesses(Instruction instruction) {
-        if (!instruction.isDecoded()) {
+        if (!readable(instruction)) {
             return List.of();
         }
         String mnemonic = instruction.mnemonic();
-        List<String> operands = operands(instruction);
-        int memory = memoryOperand(operands);
+        int memory = memoryOperand(instruction);
         if (memory < 0 || mnemonic.startsWith("prf")) {
             return List.of();
         }
@@ -374,8 +334,8 @@ public final class Aarch64RegisterModel implements RegisterModel {
         } else {
             return List.of();
         }
-        Address address = address(operands.get(memory), memory + 1 < operands.size());
-        int size = address == null || data >= memory ? 0 : size(mnemonic, operands.get(data));
+        Address address = address((Memory) instruction.operand(memory), memory + 1 < instruction.operandCount());
+        int size = address == null || data >= memory ? 0 : size(mnemonic, instruction.operand(data));
         if (PAIRS.contains(mnemonic)) {
             size *= 2;
         }
@@ -389,56 +349,40 @@ public final class Aarch64RegisterModel implements RegisterModel {
     // The address of a memory operand, "[x13, #0x10]"; a post-indexed one's ("[x1], #0x8")
     // is the base itself. Null for a vector-length multiple ("[x0, #1, mul vl]") or a vector
     // base or index (SVE gathers).
-    private Address address(String operand, boolean postIndexed) {
-        int close = operand.indexOf(']');
-        String[] parts = splitAddress(operand.substring(1, close));
-        String base = canonical(parts[0]);
-        if (base == null || base.startsWith("v") || operand.contains("mul vl")) {
+    private static Address address(Memory memory, boolean postIndexed) {
+        String base = plain(memory.base());
+        if (base == null || base.startsWith("v") || memory.extend() instanceof Shift shift
+                && shift.operation().equals("mul vl")) {
             return null;
         }
-        if (parts.length == 1) {
+        Operand offset = memory.offset();
+        if (offset == null) {
             return Address.of(base, 0);
         }
-        Long immediate = immediate(parts[1]);
+        Long immediate = integer(offset);
         if (immediate != null) {
             return Address.of(base, postIndexed ? 0 : immediate);
         }
-        String index = canonical(parts[1]);
+        String index = plain(offset);
         if (index == null || index.startsWith("v")) {
             return null;
         }
         int scale = 1;
-        if (parts.length > 2) {
-            Matcher extend = extendMatcher.reset(parts[2]);
-            if (!extend.matches()) {
+        if (memory.extend() != null) {
+            scale = scale(memory.extend());
+            if (scale == 0) {
                 return null;
             }
-            scale = extend.group(1) == null ? 1 : 1 << Integer.parseInt(extend.group(1));
         }
         return new Address(base, index, scale, 0);
     }
 
-    // An address's parts, split at ", " (what String.split(", ") gave, without a regex).
-    private static String[] splitAddress(String inside) {
-        List<String> parts = new ArrayList<>(3);
-        int start = 0;
-        for (int comma = inside.indexOf(", "); comma >= 0; comma = inside.indexOf(", ", start)) {
-            parts.add(inside.substring(start, comma));
-            start = comma + 2;
-        }
-        parts.add(inside.substring(start));
-        // String.split drops trailing empty strings.
-        int size = parts.size();
-        while (size > 0 && parts.get(size - 1).isEmpty()) {
-            size--;
-        }
-        return parts.subList(0, size).toArray(new String[0]);
-    }
-
     // The bytes one register of a load or store moves: from the mnemonic's size suffix,
     // else the register's width. 0 for vectors and structures, whose length varies.
-    private static int size(String mnemonic, String register) {
-        if (register.isEmpty() || "{vzp".indexOf(register.charAt(0)) >= 0) {
+    private static int size(String mnemonic, Operand register) {
+        char first = register instanceof Register r ? r.name().charAt(0)
+                : register instanceof RegisterList ? '{' : firstChar(register);
+        if (first == 0 || "{vzp".indexOf(first) >= 0) {
             return 0;
         }
         if (mnemonic.endsWith("sw")) {
@@ -450,7 +394,7 @@ public final class Aarch64RegisterModel implements RegisterModel {
         if (mnemonic.endsWith("h")) {
             return 2;
         }
-        return switch (register.charAt(0)) {
+        return switch (first) {
             case 'b' -> 1;
             case 'h' -> 2;
             case 'w', 's' -> 4;
@@ -460,61 +404,61 @@ public final class Aarch64RegisterModel implements RegisterModel {
         };
     }
 
+    private static char firstChar(Operand operand) {
+        String text = operand.text();
+        return text.isEmpty() ? 0 : text.charAt(0);
+    }
+
     @Override
     public Optional<Map.Entry<String, Address>> computedAddress(Instruction instruction) {
-        if (!instruction.isDecoded()) {
+        if (!readable(instruction)) {
             return Optional.empty();
         }
         String mnemonic = instruction.mnemonic();
-        List<String> operands = operands(instruction);
-        if (operands.size() < 2 || !isAddressRegister(operands.get(0)) || !isAddressRegister(operands.get(1))) {
+        int count = instruction.operandCount();
+        if (count < 2 || !isAddressRegister(instruction.operand(0)) || !isAddressRegister(instruction.operand(1))) {
             return Optional.empty();
         }
-        String destination = canonical(operands.get(0));
-        String base = canonical(operands.get(1));
-        if (mnemonic.equals("mov") && operands.size() == 2) {
+        String destination = ((Register) instruction.operand(0)).canonical();
+        String base = ((Register) instruction.operand(1)).canonical();
+        if (mnemonic.equals("mov") && count == 2) {
             return Optional.of(Map.entry(destination, Address.of(base, 0)));
         }
-        if ((!mnemonic.equals("add") && !mnemonic.equals("sub")) || operands.size() < 3) {
+        if ((!mnemonic.equals("add") && !mnemonic.equals("sub")) || count < 3) {
             return Optional.empty();
         }
-        Long immediate = immediate(operands.get(2));
+        Long immediate = integer(instruction.operand(2));
         if (immediate != null) {
             long value = immediate;
-            if (operands.size() == 4) {
-                if (!operands.get(3).equals("lsl #12")) {
+            if (count == 4) {
+                if (!(instruction.operand(3) instanceof Shift shift && shift.operation().equals("lsl")
+                        && shift.amount() != null && shift.amount().value() == 12)) {
                     return Optional.empty();
                 }
                 value <<= 12;
             }
             return Optional.of(Map.entry(destination, Address.of(base, mnemonic.equals("sub") ? -value : value)));
         }
-        String index = canonical(operands.get(2));
+        String index = plain(instruction.operand(2));
         if (!mnemonic.equals("add") || index == null || index.startsWith("v") || index.startsWith("p")) {
             return Optional.empty();
         }
         int scale = 1;
-        if (operands.size() == 4) {
-            Matcher extend = extendMatcher.reset(operands.get(3));
-            if (!extend.matches()) {
+        if (count == 4) {
+            scale = scale(instruction.operand(3));
+            if (scale == 0) {
                 return Optional.empty();
             }
-            scale = extend.group(1) == null ? 1 : 1 << Integer.parseInt(extend.group(1));
-        } else if (operands.get(2).startsWith("w")) {
+        } else if (((Register) instruction.operand(2)).bank() == 'w') {
             return Optional.empty();
         }
         return Optional.of(Map.entry(destination, new Address(base, index, scale, 0)));
     }
 
     // A 64-bit general register or the stack pointer: what an address is held in.
-    private static boolean isAddressRegister(String operand) {
-        int length = operand.length();
-        return operand.equals("sp") || length >= 2 && length <= 3 && operand.charAt(0) == 'x'
-                && isDigit(operand.charAt(1)) && (length == 2 || isDigit(operand.charAt(2)));
-    }
-
-    private static boolean isDigit(char c) {
-        return c >= '0' && c <= '9';
+    private static boolean isAddressRegister(Operand operand) {
+        return operand instanceof Register register && register.bank() == 'x' && register.canonical() != null
+                && register.suffix().isEmpty();
     }
 
     @Override
@@ -522,118 +466,29 @@ public final class Aarch64RegisterModel implements RegisterModel {
         return Optional.of("sp");
     }
 
-    // The canonical name of one register as written, or null.
-    private static String canonical(String operand) {
-        String trimmed = operand.trim();
-        return isWord(trimmed, 0, trimmed.length()) ? register(trimmed, 0, trimmed.length()) : null;
+    // The canonical name of a register written plainly, with no arrangement, lane or
+    // predication; null for anything else or the zero register.
+    private static String plain(Operand operand) {
+        return operand instanceof Register register && register.suffix().isEmpty() ? register.canonical() : null;
     }
 
-    // Adds the canonical names of the registers in `operand` to `into`. A register is a
-    // whole word (a maximal run of letters, digits and underscores), as REGISTER's \b
-    // anchors had it: "x0", but not the "s" of "v0.4s" or anything in "0x10".
-    private static void registers(String operand, Set<String> into) {
-        int length = operand.length();
-        int i = 0;
-        while (i < length) {
-            if (!isWordChar(operand.charAt(i))) {
-                i++;
-                continue;
-            }
-            int end = i + 1;
-            while (end < length && isWordChar(operand.charAt(end))) {
-                end++;
-            }
-            String name = register(operand, i, end);
+    // Adds the canonical names of the registers in `operand` to `into`: a register, the
+    // registers of a list, a memory operand's base and index register.
+    private static void registers(Operand operand, Set<String> into) {
+        if (operand instanceof Register register) {
+            String name = register.canonical();
             if (name != null) {
                 into.add(name);
             }
-            i = end;
-        }
-    }
-
-    // Whether text[start, end) is one non-empty word.
-    private static boolean isWord(String text, int start, int end) {
-        if (start >= end) {
-            return false;
-        }
-        for (int i = start; i < end; i++) {
-            if (!isWordChar(text.charAt(i))) {
-                return false;
+        } else if (operand instanceof Memory memory) {
+            registers(memory.base(), into);
+            if (memory.offset() instanceof Register index) {
+                registers(index, into);
+            }
+        } else if (operand instanceof RegisterList list) {
+            for (Register register : list.registers()) {
+                registers(register, into);
             }
         }
-        return true;
-    }
-
-    // A word character, as regex's \b sees one.
-    private static boolean isWordChar(char c) {
-        return Character.isLetterOrDigit(c) || c == '_';
-    }
-
-    // The canonical name of the register the word text[start, end) names, or null if it
-    // names none (or one there isn't, x31): [wx]N, [wx]zr (none), sp/wsp, [bhsdqvz]N (vN),
-    // pN/pnN.
-    private static String register(String text, int start, int end) {
-        int length = end - start;
-        char first = text.charAt(start);
-        if (length == 2 && first == 's' && text.charAt(start + 1) == 'p'
-                || length == 3 && first == 'w' && text.startsWith("sp", start + 1)) {
-            return "sp";
-        }
-        int digits;
-        String prefix;
-        int limit;
-        switch (first) {
-            case 'w', 'x' -> {
-                digits = start + 1;
-                prefix = "x";
-                limit = 30;
-            }
-            case 'b', 'h', 's', 'd', 'q', 'v', 'z' -> {
-                digits = start + 1;
-                prefix = "v";
-                limit = 31;
-            }
-            case 'p' -> {
-                digits = length > 1 && text.charAt(start + 1) == 'n' ? start + 2 : start + 1;
-                prefix = "p";
-                limit = 15;
-            }
-            default -> {
-                return null;
-            }
-        }
-        int count = end - digits;
-        if (count < 1 || count > 2) {
-            return null;
-        }
-        int number = 0;
-        for (int i = digits; i < end; i++) {
-            char c = text.charAt(i);
-            if (c < '0' || c > '9') {
-                return null;
-            }
-            number = number * 10 + (c - '0');
-        }
-        if (number > limit) {
-            return null;
-        }
-        // The canonical names, shared: built once, not per operand.
-        return switch (prefix) {
-            case "x" -> X_NAMES[number];
-            case "v" -> V_NAMES[number];
-            default -> P_NAMES[number];
-        };
-    }
-
-    private static final String[] X_NAMES = names("x", 31);
-    private static final String[] V_NAMES = names("v", 32);
-    private static final String[] P_NAMES = names("p", 16);
-
-    private static String[] names(String prefix, int count) {
-        String[] names = new String[count];
-        for (int i = 0; i < count; i++) {
-            names[i] = prefix + i;
-        }
-        return names;
     }
 }
