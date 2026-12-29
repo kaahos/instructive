@@ -90,19 +90,18 @@ public final class NotUnrolledLoopRule {
         List<NotUnrolledLoop> findings = new ArrayList<>();
         for (int loop = 0; loop < controlFlow.loops().size(); loop++) {
             BitSet blocks = controlFlow.loops().get(loop).blocks();
-            List<Integer> body = new ArrayList<>();
+            BitSet inLoop = new BitSet();
             boolean innermost = true;
             for (int block = blocks.nextSetBit(0); block >= 0; block = blocks.nextSetBit(block + 1)) {
                 innermost &= controlFlow.innermostLoop(block) == loop;
                 ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
-                for (int i = basicBlock.start(); i < basicBlock.end(); i++) {
-                    body.add(i);
-                }
+                inLoop.set(basicBlock.start(), basicBlock.end());
             }
             if (!innermost) {
                 continue;
             }
-            body.sort(null);
+            // The loop's instructions, ascending.
+            int[] body = inLoop.stream().toArray();
             long samples = 0;
             for (int i : body) {
                 samples += sampleCount.applyAsLong(code.get(i));
@@ -191,7 +190,7 @@ public final class NotUnrolledLoopRule {
     // How many elements one step of `variable` covers: the most implied by any use as an
     // index or a base register, or 0 if it has neither use.
     private long elementsPerStep(
-            DependencyGraph graph, List<Integer> body, InductionVariable variable) {
+            DependencyGraph graph, int[] body, InductionVariable variable) {
         BitSet cycle = Bits.of(variable.cycle());
         long most = 0;
         for (int i : body) {

@@ -124,8 +124,8 @@ public final class UnpredictableBranchRule {
                 }
                 ControlFlowGraph.BasicBlock basicBlock = controlFlow.blocks().get(block);
                 int last = basicBlock.end() - 1;
-                if (code.get(last).kind() != InstructionKind.CONDITIONAL_BRANCH || basicBlock.successors().size() != 2
-                        || !basicBlock.successors().stream().allMatch(loop::contains)) {
+                if (code.get(last).kind() != InstructionKind.CONDITIONAL_BRANCH || basicBlock.successors().length != 2
+                        || !loop.contains(basicBlock.successors()[0]) || !loop.contains(basicBlock.successors()[1])) {
                     continue;
                 }
                 int condition = condition(code, basicBlock, last);

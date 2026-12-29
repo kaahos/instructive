@@ -4,7 +4,6 @@ import instructive.disassemble.Instruction;
 import instructive.disassemble.InstructionKind;
 import instructive.disassemble.RegisterModel;
 import java.util.ArrayList;
-import java.util.ArrayDeque;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Collections;
@@ -315,7 +314,10 @@ public final class Spills {
             FrameModel.StackSlot slot = slots[index] == null ? EVERY_SLOT : slots[index];
             boolean found = false;
             BitSet visited = new BitSet();
-            ArrayDeque<Integer> work = new ArrayDeque<>();
+            // A queue of blocks, each queued at most once (visited).
+            int[] work = new int[blocks.size()];
+            int head = 0;
+            int tail = 0;
             ControlFlowGraph.BasicBlock block = blocks.get(controlFlow.blockOf(index));
             int step = forward ? 1 : -1;
             int scan = index + step;
@@ -357,14 +359,14 @@ public final class Spills {
                     for (int next : forward ? block.successors() : block.predecessors()) {
                         if (!visited.get(next)) {
                             visited.set(next);
-                            work.add(next);
+                            work[tail++] = next;
                         }
                     }
                 }
-                if (work.isEmpty()) {
+                if (head == tail) {
                     return found;
                 }
-                block = blocks.get(work.poll());
+                block = blocks.get(work[head++]);
                 scan = forward ? block.start() : block.end() - 1;
             }
         }

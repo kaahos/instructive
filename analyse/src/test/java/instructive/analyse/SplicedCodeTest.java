@@ -1,5 +1,6 @@
 package instructive.analyse;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -109,10 +110,10 @@ class SplicedCodeTest {
         SplicedCode.Splice outer = splices.stream().filter(s -> s.call() == call).findFirst().orElseThrow();
         assertTrue(spliced.within(outer.first(), splices.indexOf(outer)));
         assertTrue(!spliced.within(call, splices.indexOf(outer)));
-        assertEquals(List.of(controlFlow.blockOf(outer.first())), controlFlow.blocks().get(controlFlow.blockOf(call)).successors());
+        assertArrayEquals(new int[] {controlFlow.blockOf(outer.first())}, controlFlow.blocks().get(controlFlow.blockOf(call)).successors());
         int ret = outer.end() - 1;
         assertEquals(InstructionKind.RETURN, spliced.instructions().get(ret).kind());
-        assertEquals(List.of(controlFlow.blockOf(call + 1)), controlFlow.blocks().get(controlFlow.blockOf(ret)).successors());
+        assertArrayEquals(new int[] {controlFlow.blockOf(call + 1)}, controlFlow.blocks().get(controlFlow.blockOf(ret)).successors());
         // The copy's branches stay in the copy.
         int branch = outer.first() + 4;
         assertEquals("b.hi", spliced.instructions().get(branch).mnemonic());
@@ -123,7 +124,7 @@ class SplicedCodeTest {
         assertEquals(splices.indexOf(outer), inner.parent());
         assertEquals("bl", spliced.instructions().get(inner.call()).mnemonic());
         assertEquals("arrayof_jint_disjoint_arraycopy+0xe0", spliced.location(inner.call(), fixture.base()));
-        assertEquals(List.of(controlFlow.blockOf(inner.first())),
+        assertArrayEquals(new int[] {controlFlow.blockOf(inner.first())},
                 controlFlow.blocks().get(controlFlow.blockOf(inner.call())).successors());
         assertEquals(List.of("+0xec", "arrayof_jint_disjoint_arraycopy+0xe0"),
                 spliced.callPath(inner.first(), fixture.base()));
@@ -228,14 +229,14 @@ class SplicedCodeTest {
         assertEquals(controlFlow.blockOf(deepest.first()), controlFlow.blockOf(deepest.first() + 1));
         // The b.eq to 0x1008, out of the stub, isn't an edge into the method.
         int branch = spliced.splices().get(0).first() + 1;
-        assertEquals(List.of(controlFlow.blockOf(branch + 1)), controlFlow.blocks().get(controlFlow.blockOf(branch)).successors());
+        assertArrayEquals(new int[] {controlFlow.blockOf(branch + 1)}, controlFlow.blocks().get(controlFlow.blockOf(branch)).successors());
         // The first call's copy returns to the second call, the second's to the add.
         int firstReturn = spliced.splices().get(0).end() - 1;
-        assertEquals(List.of(controlFlow.blockOf(1)), controlFlow.blocks().get(controlFlow.blockOf(firstReturn)).successors());
+        assertArrayEquals(new int[] {controlFlow.blockOf(1)}, controlFlow.blocks().get(controlFlow.blockOf(firstReturn)).successors());
         int secondReturn = spliced.splices().get(1).end() - 1;
-        assertEquals(List.of(controlFlow.blockOf(2)), controlFlow.blocks().get(controlFlow.blockOf(secondReturn)).successors());
+        assertArrayEquals(new int[] {controlFlow.blockOf(2)}, controlFlow.blocks().get(controlFlow.blockOf(secondReturn)).successors());
         // A copy's last instruction never falls through into the next copy.
-        assertTrue(controlFlow.blocks().get(controlFlow.blockOf(spliced.methodLength() - 1)).successors().isEmpty());
+        assertTrue(controlFlow.blocks().get(controlFlow.blockOf(spliced.methodLength() - 1)).successors().length == 0);
     }
 
     // Synthetic code: an outer stub calling one inner stub from two places has two copies

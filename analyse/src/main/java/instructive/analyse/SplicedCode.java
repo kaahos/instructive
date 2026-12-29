@@ -98,6 +98,9 @@ public final class SplicedCode {
 
     private SplicedCode(List<Instruction> instructions, int methodLength, List<Splice> splices, int[] segmentEnds,
             Map<Integer, Integer> continuations) {
+        int[] continuing = new int[instructions.size()];
+        java.util.Arrays.fill(continuing, -1);
+        continuations.forEach((from, to) -> continuing[from] = to);
         this.instructions = List.copyOf(instructions);
         this.methodLength = methodLength;
         this.splices = List.copyOf(splices);
@@ -108,7 +111,7 @@ public final class SplicedCode {
                 spliceOf[i] = s;
             }
         }
-        this.controlFlow = ControlFlowGraph.of(this.instructions, segmentEnds, continuations);
+        this.controlFlow = ControlFlowGraph.of(this.instructions, segmentEnds, continuing);
     }
 
     /**

@@ -234,7 +234,7 @@ public final class SveVectorLength {
         String counter = null;
         for (int b = blocks.nextSetBit(0); b >= 0 && counter == null; b = blocks.nextSetBit(b + 1)) {
             ControlFlowGraph.BasicBlock block = controlFlow.blocks().get(b);
-            if (!block.successors().contains(l.header())) {
+            if (!block.hasSuccessor(l.header())) {
                 continue;
             }
             for (int i = block.end() - 2; i >= block.start(); i--) {

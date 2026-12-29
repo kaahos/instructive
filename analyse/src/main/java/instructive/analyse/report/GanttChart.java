@@ -738,7 +738,7 @@ public final class GanttChart {
             double barWidth = row.cycles() * CYCLE_WIDTH;
             double labelWidth = barLabel(instruction, barWidth).length() * BAR_CHAR_WIDTH + 8;
             double extra = (labelWidth > barWidth - 4 ? labelWidth : 0)
-                    + (row.exits().isEmpty() ? 0 : 12 + (7 + 8 * row.exits().size()) * 6.2);
+                    + (row.exits().length == 0 ? 0 : 12 + (7 + 8 * row.exits().length) * 6.2);
             overflow = Math.max(overflow, (row.end() - cycles) * CYCLE_WIDTH + extra);
         }
         double plotRight = plotX + cycles * CYCLE_WIDTH;
@@ -989,7 +989,7 @@ public final class GanttChart {
                         top[r] + height[r] / 2.0 + 4, WARNING));
                 textEnd[r] = after + 14;
             }
-            if (!row.exits().isEmpty()) {
+            if (row.exits().length > 0) {
                 StringBuilder exits = new StringBuilder("→ exit");
                 for (int block : row.exits()) {
                     exits.append(' ').append(where(code.get(schedule.controlFlow().blocks().get(block).start())));

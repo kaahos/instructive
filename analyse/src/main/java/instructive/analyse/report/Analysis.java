@@ -314,7 +314,7 @@ public final class Analysis {
         long call = method.codeBegin() + method.interpreterCall();
         Optional<InferredIpc> ipc = schedule.inferredIpc();
         boolean taken = ipc.isPresent() && ipc.get().taken().stream()
-                .flatMap(path -> path.rows().stream())
+                .flatMapToInt(path -> java.util.Arrays.stream(path.rows()))
                 .anyMatch(row -> code.get(schedule.rows().get(row).instruction()).address() == call);
         if (!taken) {
             return Optional.empty();
@@ -355,8 +355,8 @@ public final class Analysis {
         Optional<InferredIpc> ipc = hot == null || ipcWithheld.isPresent() ? Optional.empty() : hot.inferredIpc();
         add(findings, "LowIpc", ipc.filter(found -> found.maximumIpc() < LowIpcRule.DEFAULT_MAXIMUM_IPC).stream().toList(),
                 InferredIpc::samples, describe::lowIpc, found -> found.taken().stream()
-                        .flatMap(path -> path.rows().stream())
-                        .map(row -> code.get(hot.rows().get(row).instruction())).toList());
+                        .flatMapToInt(path -> java.util.Arrays.stream(path.rows()))
+                        .mapToObj(row -> code.get(hot.rows().get(row).instruction())).toList());
         add(findings, "LongDependencyChain", new LongDependencyChainRule(Set.of(frames.threadRegister())).apply(graphs, samples),
                 DependencyChain::samples, describe::chain, DependencyChain::instructions);
         // A vectorised loop's pre- and post-loops handle one element an iteration by design:

@@ -20,7 +20,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.ToLongFunction;
 
 /**
@@ -206,13 +205,20 @@ public final class G1PostBarrierRule {
         // instructions join `members`.
         G1PostBarrierInLoop.Barrier barrier(int shift, long[] samples, BitSet members) {
             RegionShift region = (RegionShift) operation(shift);
-            List<Integer> xors = roots.of(shift, region.source()).stream()
-                    .filter(root -> operation(root) instanceof Xor).map(root -> (Integer) root).toList();
-            if (xors.size() != 1) {
+            CardRoots.Roots shifted = roots.of(shift, region.source());
+            int xor = -1;
+            for (int k = 0; k < shifted.size(); k++) {
+                if (operation(shifted.root(k)) instanceof Xor) {
+                    if (xor >= 0) {
+                        return null;
+                    }
+                    xor = shifted.root(k);
+                }
+            }
+            if (xor < 0) {
                 return null;
             }
-            int xor = xors.get(0);
-            Set<Object> xored = roots.of(xor, ((Xor) operation(xor)).sources());
+            CardRoots.Roots xored = roots.of(xor, ((Xor) operation(xor)).sources());
             // The reference store whose address is one of the XOR's sources.
             // The nearest, the first of equals: looked up by the XOR's roots.
             int referenceStore = -1;
@@ -228,7 +234,7 @@ public final class G1PostBarrierRule {
             if (referenceStore < 0) {
                 return null;
             }
-            Set<Object> storeAddress = addressRoots(referenceStore);
+            CardRoots.Roots storeAddress = addressRoots(referenceStore);
             // The card index of the same address, and its young check: a load of the card
             // compared with a non-zero constant.
             int cardIndex = -1;
@@ -303,7 +309,7 @@ public final class G1PostBarrierRule {
         }
 
         // The roots of a store's address registers.
-        private Set<Object> addressRoots(int store) {
+        private CardRoots.Roots addressRoots(int store) {
             return roots.of(store, CardRoots.addressRegisters(graph.usage(store)));
         }
 
@@ -329,13 +335,9 @@ public final class G1PostBarrierRule {
             }
         }
 
-        private Operation operation(int i) {
-            return described.get(i).orElse(null);
-        }
-
         // An instruction's operation, or null if `root` is an invariant register.
-        private Operation operation(Object root) {
-            return root instanceof Integer i ? operation(i.intValue()) : null;
+        private Operation operation(int root) {
+            return CardRoots.isInstruction(root) ? described.get(root).orElse(null) : null;
         }
     }
 }

@@ -261,9 +261,9 @@ final class ReachingDefinitions {
     private static void entry(ControlFlowGraph controlFlow, List<ControlFlowGraph.BasicBlock> blocks, int block,
             long[] out, int words, boolean forwardOnly, long[] into) {
         java.util.Arrays.fill(into, 0, words, 0);
-        List<Integer> predecessors = blocks.get(block).predecessors();
-        for (int p = 0, n = predecessors.size(); p < n; p++) {
-            int predecessor = predecessors.get(p);
+        int[] predecessors = blocks.get(block).predecessors();
+        for (int p = 0, n = predecessors.length; p < n; p++) {
+            int predecessor = predecessors[p];
             if (forwardOnly && controlFlow.isRetreating(predecessor, block)) {
                 continue;
             }
@@ -358,9 +358,8 @@ final class ReachingDefinitions {
                 if (java.util.Arrays.mismatch(exit, 0, words, out, row, row + words) >= 0) {
                     System.arraycopy(exit, 0, out, row, words);
                     changed = true;
-                    List<Integer> successors = blocks.get(block).successors();
-                    for (int s = 0, n = successors.size(); s < n; s++) {
-                        dirty[successors.get(s)] = true;
+                    for (int successor : blocks.get(block).successors()) {
+                        dirty[successor] = true;
                     }
                 }
             }

@@ -10,38 +10,125 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * The roots of values within one loop's body, traced back through adds and moves, for
  * {@link CardMarkRule} and {@link G1PostBarrierRule}. A root is an instruction in the body
- * that may compute the value (an add on the way is one too), or an {@link Invariant}
- * register the body doesn't write. The walk goes at most {@link #MAXIMUM_DEPTH} steps back
- * and never through an instruction twice. Not thread-safe.
+ * that may compute the value (an add on the way is one too), or an invariant register the
+ * body doesn't write, standing for its value. Roots are ints: an instruction's index, or
+ * for an invariant register {@code -1 - id}, by an id given each register in the order
+ * met ({@link #isInstruction}). The walk goes at most {@link #MAXIMUM_DEPTH} steps back and
+ * never through an instruction twice. Not thread-safe.
  */
 final class CardRoots {
 
     /** How many adds and moves a value is traced back through. */
     static final int MAXIMUM_DEPTH = 8;
 
-    /** A register the loop doesn't write, standing for its value as a root. */
-    record Invariant(String register) {}
+    /** Whether a root is an instruction (not an invariant register). */
+    static boolean isInstruction(int root) {
+        return root >= 0;
+    }
+
+    // Invariant registers' ids, in the order met.
+    private final Map<String, Integer> invariantIds = new HashMap<>();
+
+    private int invariant(String register) {
+        Integer id = invariantIds.get(register);
+        if (id == null) {
+            id = invariantIds.size();
+            invariantIds.put(register, id);
+        }
+        return -1 - id;
+    }
+
+    /**
+     * Distinct roots, in the order found: a handful, searched in order. Those {@link #of}
+     * gives are cached, so not to be changed.
+     */
+    static final class Roots {
+        private int[] roots;
+        private int size;
+
+        Roots(int capacity) {
+            roots = new int[Math.max(1, capacity)];
+        }
+
+        int size() {
+            return size;
+        }
+
+        int root(int k) {
+            return roots[k];
+        }
+
+        boolean contains(int root) {
+            for (int k = 0; k < size; k++) {
+                if (roots[k] == root) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void add(int root) {
+            if (contains(root)) {
+                return;
+            }
+            if (size == roots.length) {
+                roots = Arrays.copyOf(roots, size * 2);
+            }
+            roots[size++] = root;
+        }
+    }
+
+    private static final Roots NO_ROOTS = new Roots(1);
+
+    /** Roots, each with the instructions on the path to it: {@link #withPaths}'. */
+    static final class RootPaths {
+        private final Roots roots = new Roots(4);
+        private BitSet[] paths = new BitSet[4];
+
+        int size() {
+            return roots.size();
+        }
+
+        int root(int k) {
+            return roots.root(k);
+        }
+
+        /** The path to the {@code k}th root. */
+        BitSet path(int k) {
+            return paths[k];
+        }
+
+        // Records a root with a copy of its path, unless already there.
+        void addIfAbsent(int root, BitSet path) {
+            if (roots.contains(root)) {
+                return;
+            }
+            int k = roots.size();
+            roots.add(root);
+            if (k == paths.length) {
+                paths = Arrays.copyOf(paths, k * 2);
+            }
+            paths[k] = (BitSet) path.clone();
+        }
+    }
 
     private final DependencyGraph graph;
     private final List<Optional<Operation>> described;
     private final BitSet body;
     // The roots of (user, register), by user then register.
-    private final RegisterCache<Set<Object>> cache = new RegisterCache<>();
+    private final RegisterCache<Roots> cache = new RegisterCache<>();
     // Built on first use: each root of a reference store's address, with the stores whose
     // address it is a root of; each root of a card index's source, with those card indexes.
     // A barrier then looks its store up by its own roots instead of asking every store.
-    private Map<Object, BitSet> storesByAddressRoot;
-    private Map<Object, BitSet> cardIndexesBySourceRoot;
+    private ByRoot storesByAddressRoot;
+    private ByRoot cardIndexesBySourceRoot;
 
     CardRoots(DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
         this.graph = graph;
@@ -54,25 +141,26 @@ final class CardRoots {
     }
 
     /** The roots of `registers` at `user`, without the instructions on the way. */
-    Set<Object> of(int user, List<String> registers) {
+    Roots of(int user, List<String> registers) {
         if (registers.size() == 1) {
             return of(user, registers.get(0));
         }
-        Set<Object> roots = new HashSet<>();
+        Roots roots = new Roots(4);
         for (String register : registers) {
-            roots.addAll(of(user, register));
+            Roots of = of(user, register);
+            for (int k = 0; k < of.size(); k++) {
+                roots.add(of.root(k));
+            }
         }
         return roots;
     }
 
     /** Whether `registers` at `user` have a root in `other`: {@link #of}'s, without building the union. */
-    boolean intersects(int user, List<String> registers, Set<Object> other) {
+    boolean intersects(int user, List<String> registers, Roots other) {
         for (String register : registers) {
-            Set<Object> roots = of(user, register);
-            Set<Object> small = roots.size() <= other.size() ? roots : other;
-            Set<Object> large = small == roots ? other : roots;
-            for (Object root : small) {
-                if (large.contains(root)) {
+            Roots roots = of(user, register);
+            for (int k = 0; k < roots.size(); k++) {
+                if (other.contains(roots.root(k))) {
                     return true;
                 }
             }
@@ -81,7 +169,7 @@ final class CardRoots {
     }
 
     /** Whether `root` is a root of `registers` at `user`: {@link #of}'s, without building the union. */
-    boolean contains(int user, List<String> registers, Object root) {
+    boolean contains(int user, List<String> registers, int root) {
         for (String register : registers) {
             if (of(user, register).contains(root)) {
                 return true;
@@ -97,7 +185,7 @@ final class CardRoots {
      * its first visit would be shorter), so the depth-first walk's simple paths reach no
      * more within the depth.
      */
-    Set<Object> of(int user, String register) {
+    Roots of(int user, String register) {
         return cache.get(user, register, r -> trace(user, r));
     }
 
@@ -109,8 +197,8 @@ final class CardRoots {
     private int queued;
 
     // Breadth first from `register` at `user`, as {@link #of} describes.
-    private Set<Object> trace(int user, String register) {
-        List<Object> roots = new ArrayList<>();
+    private Roots trace(int user, String register) {
+        Roots roots = new Roots(4);
         queued = 0;
         enqueue(user, register, 0);
         for (int next = 0; next < queued; next++) {
@@ -119,59 +207,23 @@ final class CardRoots {
             int depth = queuedDepths[next];
             int[] writers = writers(stepUser, stepRegister);
             if (writers.length == 0) {
-                addRoot(roots, new Invariant(stepRegister));
+                roots.add(invariant(stepRegister));
             }
             for (int writer : writers) {
                 Operation operation = operation(writer);
                 if (operation instanceof Move move) {
                     follow(writer, move.source(), depth + 1);
                 } else if (operation instanceof Add add) {
-                    addRoot(roots, writer);
+                    roots.add(writer);
                     for (String source : add.sources()) {
                         follow(writer, source, depth + 1);
                     }
                 } else {
-                    addRoot(roots, writer);
+                    roots.add(writer);
                 }
             }
         }
-        return roots.isEmpty() ? Set.of() : new RootSet(roots.toArray());
-    }
-
-    // A trace's roots: distinct already (addRoot), and a handful, so an array searched in
-    // order, without Set.copyOf's hashing.
-    private static final class RootSet extends java.util.AbstractSet<Object> {
-        private final Object[] roots;
-
-        RootSet(Object[] roots) {
-            this.roots = roots;
-        }
-
-        @Override
-        public boolean contains(Object o) {
-            for (Object root : roots) {
-                if (root.equals(o)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        @Override
-        public int size() {
-            return roots.length;
-        }
-
-        @Override
-        public java.util.Iterator<Object> iterator() {
-            return java.util.Arrays.asList(roots).iterator();
-        }
-    }
-
-    private static void addRoot(List<Object> roots, Object root) {
-        if (!roots.contains(root)) {
-            roots.add(root);
-        }
+        return roots.size() == 0 ? NO_ROOTS : roots;
     }
 
     private void follow(int user, String register, int depth) {
@@ -203,15 +255,15 @@ final class CardRoots {
      * The roots of `registers` at `user`, each with the adds and moves on the first path to
      * it found depth first, in the order found.
      */
-    Map<Object, BitSet> withPaths(int user, List<String> registers) {
-        Map<Object, BitSet> roots = new LinkedHashMap<>();
+    RootPaths withPaths(int user, List<String> registers) {
+        RootPaths roots = new RootPaths();
         for (String register : registers) {
             withPaths(user, register, new BitSet(), roots, 0);
         }
         return roots;
     }
 
-    private void withPaths(int user, String register, BitSet path, Map<Object, BitSet> roots, int depth) {
+    private void withPaths(int user, String register, BitSet path, RootPaths roots, int depth) {
         if (depth > MAXIMUM_DEPTH) {
             return;
         }
@@ -219,7 +271,7 @@ final class CardRoots {
         if (writers.length == 0) {
             // Not written in the loop: the register itself, such as an object the loop
             // stores into, is the value's source.
-            roots.computeIfAbsent(new Invariant(register), root -> (BitSet) path.clone());
+            roots.addIfAbsent(invariant(register), path);
         }
         // One path, extended and restored: copied only when a root is recorded.
         for (int writer : writers) {
@@ -232,14 +284,14 @@ final class CardRoots {
                 withPaths(writer, move.source(), path, roots, depth + 1);
                 path.clear(writer);
             } else if (operation instanceof Add add) {
-                roots.computeIfAbsent(writer, root -> (BitSet) path.clone());
+                roots.addIfAbsent(writer, path);
                 path.set(writer);
                 for (String source : add.sources()) {
                     withPaths(writer, source, path, roots, depth + 1);
                 }
                 path.clear(writer);
             } else {
-                roots.computeIfAbsent(writer, root -> (BitSet) path.clone());
+                roots.addIfAbsent(writer, path);
             }
         }
     }
@@ -249,9 +301,9 @@ final class CardRoots {
      * registers have a root in `roots`: the stores `s` for which {@link #intersects}(s,
      * address registers, roots) holds.
      */
-    BitSet storesAddressedFrom(Set<Object> roots) {
+    BitSet storesAddressedFrom(Roots roots) {
         if (storesByAddressRoot == null) {
-            storesByAddressRoot = new HashMap<>();
+            storesByAddressRoot = new ByRoot();
             for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (graph.instruction(i).kind() != InstructionKind.STORE) {
                     continue;
@@ -270,9 +322,9 @@ final class CardRoots {
      * The card indexes in the body whose source has a root in `roots`: those `c` for which
      * {@link #intersects}(c, its source, roots) holds.
      */
-    BitSet cardIndexesFrom(Set<Object> roots) {
+    BitSet cardIndexesFrom(Roots roots) {
         if (cardIndexesBySourceRoot == null) {
-            cardIndexesBySourceRoot = new HashMap<>();
+            cardIndexesBySourceRoot = new ByRoot();
             for (int i = body.nextSetBit(0); i >= 0; i = body.nextSetBit(i + 1)) {
                 if (operation(i) instanceof CardIndex index) {
                     index(cardIndexesBySourceRoot, i, List.of(index.source()));
@@ -289,18 +341,48 @@ final class CardRoots {
         return address;
     }
 
-    private void index(Map<Object, BitSet> into, int instruction, List<String> registers) {
+    // Instructions by root: instructions' and invariants' apart, each by index.
+    private static final class ByRoot {
+        private BitSet[] byInstruction = new BitSet[16];
+        private BitSet[] byInvariant = new BitSet[4];
+
+        BitSet get(int root) {
+            BitSet[] table = isInstruction(root) ? byInstruction : byInvariant;
+            int at = isInstruction(root) ? root : -1 - root;
+            return at < table.length ? table[at] : null;
+        }
+
+        void add(int root, int instruction) {
+            int at = isInstruction(root) ? root : -1 - root;
+            BitSet[] table = isInstruction(root) ? byInstruction : byInvariant;
+            if (at >= table.length) {
+                table = Arrays.copyOf(table, Math.max(at + 1, table.length * 2));
+                if (isInstruction(root)) {
+                    byInstruction = table;
+                } else {
+                    byInvariant = table;
+                }
+            }
+            if (table[at] == null) {
+                table[at] = new BitSet();
+            }
+            table[at].set(instruction);
+        }
+    }
+
+    private void index(ByRoot into, int instruction, List<String> registers) {
         for (String register : registers) {
-            for (Object root : of(instruction, register)) {
-                into.computeIfAbsent(root, r -> new BitSet()).set(instruction);
+            Roots roots = of(instruction, register);
+            for (int k = 0; k < roots.size(); k++) {
+                into.add(roots.root(k), instruction);
             }
         }
     }
 
-    private static BitSet meeting(Map<Object, BitSet> byRoot, Set<Object> roots) {
+    private static BitSet meeting(ByRoot byRoot, Roots roots) {
         BitSet found = new BitSet();
-        for (Object root : roots) {
-            BitSet with = byRoot.get(root);
+        for (int k = 0; k < roots.size(); k++) {
+            BitSet with = byRoot.get(roots.root(k));
             if (with != null) {
                 found.or(with);
             }

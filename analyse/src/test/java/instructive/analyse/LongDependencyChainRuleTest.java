@@ -101,7 +101,7 @@ class LongDependencyChainRuleTest {
         ControlFlowGraph controlFlow = ControlFlowGraph.of(decode(HASH_LOOP));
         // The whole loop is one block, ending in the back-edge to itself.
         assertEquals(1, controlFlow.blocks().size());
-        assertEquals(List.of(0), controlFlow.blocks().get(0).successors());
+        assertArrayEquals(new int[] {0}, controlFlow.blocks().get(0).successors());
         assertEquals(1, controlFlow.loops().size());
         assertEquals(0, controlFlow.loops().get(0).header());
         assertTrue(controlFlow.isRetreating(0, 0));

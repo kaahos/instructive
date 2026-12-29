@@ -1,6 +1,8 @@
 package instructive.analyse;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The instructions per cycle an {@link IssueSchedule} infers for its region, as a range over
@@ -37,6 +39,7 @@ public record InferredIpc(boolean inLoop, long header, List<Path> taken, long ta
      * One path's inferred IPC.
      *
      * @param rows        the path's rows in {@link IssueSchedule#rows()}, each instruction once
+     *                    (not copied: not to be changed)
      * @param cycles      the cycles per iteration in a steady state, iterations overlapped and
      *                    branches holding nothing up; for a path that isn't a loop's iteration,
      *                    the cycle its one pass's last bar ends in
@@ -49,15 +52,31 @@ public record InferredIpc(boolean inLoop, long header, List<Path> taken, long ta
      *                    indexes all repeat; {@code cycles} for a path without such accesses,
      *                    whose cycles assume no two meet
      */
-    public record Path(List<Integer> rows, double cycles, int chartCycles, boolean overlapped, long samples,
+    public record Path(int[] rows, double cycles, int chartCycles, boolean overlapped, long samples,
             double repeatedCycles) {
-        public Path {
-            rows = List.copyOf(rows);
+        /** A path whose accesses are all matched exactly: no indexes to repeat. */
+        public Path(int[] rows, double cycles, int chartCycles, boolean overlapped, long samples) {
+            this(rows, cycles, chartCycles, overlapped, samples, cycles);
         }
 
-        /** A path whose accesses are all matched exactly: no indexes to repeat. */
-        public Path(List<Integer> rows, double cycles, int chartCycles, boolean overlapped, long samples) {
-            this(rows, cycles, chartCycles, overlapped, samples, cycles);
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Path p && Arrays.equals(rows, p.rows)
+                    && Double.compare(cycles, p.cycles) == 0 && chartCycles == p.chartCycles
+                    && overlapped == p.overlapped && samples == p.samples
+                    && Double.compare(repeatedCycles, p.repeatedCycles) == 0;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(Arrays.hashCode(rows), cycles, chartCycles, overlapped, samples, repeatedCycles);
+        }
+
+        @Override
+        public String toString() {
+            return "Path[rows=" + Arrays.toString(rows) + ", cycles=" + cycles + ", chartCycles=" + chartCycles
+                    + ", overlapped=" + overlapped + ", samples=" + samples + ", repeatedCycles=" + repeatedCycles
+                    + "]";
         }
 
         /** The IPC if every indexed access meets the last one of its location: {@link #repeatedCycles()}'s. */
@@ -66,7 +85,7 @@ public record InferredIpc(boolean inLoop, long header, List<Path> taken, long ta
         }
 
         public int instructions() {
-            return rows.size();
+            return rows.length;
         }
 
         public double ipc() {

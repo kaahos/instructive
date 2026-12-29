@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -111,7 +110,8 @@ public final class MemoryLocations {
             if (resolver.opaque) {
                 continue;
             }
-            for (int i : resolver.members) {
+            BitSet members = resolver.members;
+            for (int i = members.nextSetBit(0); i >= 0; i = members.nextSetBit(i + 1)) {
                 if (accesses.get(i).isEmpty()) {
                     continue;
                 }
@@ -305,7 +305,8 @@ public final class MemoryLocations {
         final List<List<MemoryAccess>> accesses;
         final int loop;
         final Optional<String> stackPointer;
-        final List<Integer> members = new ArrayList<>();
+        // The loop's own instructions (blocks are numbered in address order: ascending).
+        final BitSet members = new BitSet();
         final Set<String> written = new HashSet<>();
         boolean opaque;
         boolean calls;
@@ -339,7 +340,7 @@ public final class MemoryLocations {
                         }
                     }
                     if (controlFlow.innermostLoop(b) == loop) {
-                        members.add(i);
+                        members.set(i);
                     }
                 }
             }
@@ -498,12 +499,12 @@ public final class MemoryLocations {
                         return i;
                     }
                 }
-                List<Integer> predecessors = basicBlock.predecessors();
-                if (predecessors.size() != 1 || controlFlow.isRetreating(predecessors.get(0), block)
-                        || !body.contains(predecessors.get(0))) {
+                int[] predecessors = basicBlock.predecessors();
+                if (predecessors.length != 1 || controlFlow.isRetreating(predecessors[0], block)
+                        || !body.contains(predecessors[0])) {
                     return -1;
                 }
-                block = predecessors.get(0);
+                block = predecessors[0];
                 i = controlFlow.blocks().get(block).end() - 1;
             }
             return -1;

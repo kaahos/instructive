@@ -7,7 +7,6 @@ import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,6 +50,10 @@ public final class FailedCheckRule {
     private static final int FAILURE_PATH_LIMIT = 48;
 
     /** The failure path at an address: a throw, or a trap with its request. */
+    // A finding's checks: by kind and failure target, or for a loop's traps (target -1) by
+    // kind, trap request and loop.
+    private record GroupKey(FailedCheck.Kind kind, int target, int request, int loop) {}
+
     private record FailurePath(FailedCheck.Failure failure, OptionalInt trapRequest, BitSet instructions) {}
 
     private final CheckModel model;
@@ -77,9 +80,11 @@ public final class FailedCheckRule {
         List<Instruction> code = controlFlow.instructions();
 
         // Every branch to a failure path, and the instructions on those paths.
-        Map<Integer, FailurePath> paths = new HashMap<>();
+        // By target instruction, once looked at (`looked`): its failure path, or null.
+        FailurePath[] paths = new FailurePath[code.size()];
+        BitSet looked = new BitSet();
         BitSet onFailurePaths = new BitSet();
-        List<Integer> branches = new ArrayList<>();
+        BitSet branches = new BitSet();
         for (int i = 0; i < code.size(); i++) {
             Instruction branch = code.get(i);
             if (branch.kind() != InstructionKind.CONDITIONAL_BRANCH || branch.branchTarget().isEmpty()) {
@@ -89,28 +94,34 @@ public final class FailedCheckRule {
             if (target < 0 || target <= i) {
                 continue;
             }
-            FailurePath path = paths.computeIfAbsent(target, t -> failurePath(code, controlFlow, t));
+            if (!looked.get(target)) {
+                looked.set(target);
+                paths[target] = failurePath(code, controlFlow, target);
+            }
+            FailurePath path = paths[target];
             if (path != null) {
-                branches.add(i);
+                branches.set(i);
                 onFailurePaths.or(path.instructions());
             }
         }
 
         // Lengths compared by range checks, so that a test of one for zero is one too.
         BitSet rangeChecks = new BitSet();
-        for (int i : branches) {
+        for (int i = branches.nextSetBit(0); i >= 0; i = branches.nextSetBit(i + 1)) {
             if (!onFailurePaths.get(i) && model.unsignedCompare(code, i).isPresent()) {
                 rangeChecks.set(i);
             }
         }
 
-        Map<List<Object>, List<Integer>> groups = new LinkedHashMap<>();
-        for (int i : branches) {
+        // The checks of each finding, by kind and target, or for traps in loops by kind,
+        // request and loop; in the order first found.
+        Map<GroupKey, BitSet> groups = new LinkedHashMap<>();
+        for (int i = branches.nextSetBit(0); i >= 0; i = branches.nextSetBit(i + 1)) {
             if (onFailurePaths.get(i)) {
                 continue;
             }
             int target = controlFlow.indexOfAddress(code.get(i).branchTarget().getAsLong());
-            FailurePath path = paths.get(target);
+            FailurePath path = paths[target];
             FailedCheck.Kind kind;
             if (rangeChecks.get(i) || isLengthTest(code, graph, i, rangeChecks)) {
                 kind = FailedCheck.Kind.RANGE_CHECK;
@@ -119,7 +130,7 @@ public final class FailedCheckRule {
             } else {
                 continue;
             }
-            List<Object> key = List.of(kind, target);
+            GroupKey key = new GroupKey(kind, target, 0, -1);
             if (path.failure() == FailedCheck.Failure.TRAP) {
                 // Only range checks a loop kept: a null check that traps is C2 speculating
                 // the reference is never null where it can't fold the check into a load,
@@ -130,20 +141,21 @@ public final class FailedCheckRule {
                     continue;
                 }
                 // Each unrolled copy traps through a stub of its own: one finding per loop.
-                key = List.of(kind, path.trapRequest().getAsInt(), "loop", loop);
+                key = new GroupKey(kind, -1, path.trapRequest().getAsInt(), loop);
             }
-            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(i);
+            groups.computeIfAbsent(key, k -> new BitSet()).set(i);
         }
 
         List<FailedCheck> findings = new ArrayList<>();
-        for (Map.Entry<List<Object>, List<Integer>> group : groups.entrySet()) {
-            FailedCheck.Kind kind = (FailedCheck.Kind) group.getKey().get(0);
-            int target = controlFlow.indexOfAddress(code.get(group.getValue().get(0)).branchTarget().getAsLong());
-            FailurePath path = paths.get(target);
+        for (Map.Entry<GroupKey, BitSet> group : groups.entrySet()) {
+            FailedCheck.Kind kind = group.getKey().kind();
+            BitSet members = group.getValue();
+            int target = controlFlow.indexOfAddress(code.get(members.nextSetBit(0)).branchTarget().getAsLong());
+            FailurePath path = paths[target];
             BitSet hot = new BitSet();
             boolean inLoop = false;
             List<Instruction> checks = new ArrayList<>();
-            for (int i : group.getValue()) {
+            for (int i = members.nextSetBit(0); i >= 0; i = members.nextSetBit(i + 1)) {
                 checks.add(code.get(i));
                 int block = controlFlow.blockOf(i);
                 int loop = controlFlow.innermostLoop(block);

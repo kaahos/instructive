@@ -1,5 +1,6 @@
 package instructive.analyse;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -54,7 +55,7 @@ class IssueScheduleTest {
         ControlFlowGraph controlFlow = ControlFlowGraph.of(code.code());
         assertTrue(controlFlow.isPatchedEntry(0));
         assertEquals(0, controlFlow.entry());
-        assertEquals(List.of(1), controlFlow.blocks().get(0).successors());
+        assertArrayEquals(new int[] {1}, controlFlow.blocks().get(0).successors());
         IssueSchedule schedule = IssueSchedule.ofMethod(controlFlow, Architecture.AARCH64.registers,
                 Architecture.AARCH64.branches, InstructionCosts.forCpu("apple-m2").orElseThrow(), samples(code));
         assertTrue(schedule.rows().size() > 100, schedule.rows().toString());
@@ -78,7 +79,7 @@ class IssueScheduleTest {
         assertTrue(patchedFlow.isPatchedEntry(entry));
         assertFalse(patchedFlow.isPatchedEntry(entry - 1));
         int verified = patchedFlow.blockOf(entry);
-        assertEquals(List.of(patchedFlow.blockOf(entry + 1)), patchedFlow.blocks().get(verified).successors());
+        assertArrayEquals(new int[] {patchedFlow.blockOf(entry + 1)}, patchedFlow.blocks().get(verified).successors());
         assertEquals(ControlFlowGraph.of(latin1).loops().size(), patchedFlow.loops().size());
         // Unpatched methods have none.
         for (String listing : List.of("string-latin1.tsv", "slow-remainders.tsv", "linked-list-sum-osr.tsv")) {
@@ -228,7 +229,7 @@ class IssueScheduleTest {
             IssueSchedule.Row row = schedule.rows().get(r);
             if (code.get(row.instruction()).mnemonic().equals("sub") && r > 2) {
                 int shift = r;
-                assertTrue(row.dependencies().stream().anyMatch(d -> d < shift
+                assertTrue(java.util.Arrays.stream(row.dependencies()).anyMatch(d -> d < shift
                         && code.get(schedule.rows().get(d).instruction()).mnemonic().equals("lsl")), row.toString());
             }
         }
@@ -295,7 +296,7 @@ class IssueScheduleTest {
         // The branch waits for the compare that set its flags.
         IssueSchedule.Row last = control.get(2);
         IssueSchedule.Row flags = control.get(1);
-        assertTrue(last.dependencies().contains(schedule.rows().indexOf(flags)), last.toString());
+        assertTrue(last.dependsOn(schedule.rows().indexOf(flags)), last.toString());
         assertTrue(last.start() >= flags.end());
     }
 
@@ -385,10 +386,10 @@ class IssueScheduleTest {
             boolean siblingSampled = schedule.arms().stream()
                     .anyMatch(other -> other != arm && other.branch() == arm.branch() && other.samples() > 0);
             if (arm.greyed()) {
-                greyedBlocks.addAll(arm.blocks());
+                java.util.Arrays.stream(arm.blocks()).forEach(greyedBlocks::add);
             } else {
                 assertTrue(arm.samples() > 0 || !siblingSampled
-                        || schedule.arms().stream().anyMatch(outer -> outer.greyed() && outer.blocks().contains(arm.target())),
+                        || schedule.arms().stream().anyMatch(outer -> outer.greyed() && outer.contains(arm.target())),
                         arm.toString());
             }
         }
@@ -410,7 +411,7 @@ class IssueScheduleTest {
         assertFalse(loads.isEmpty());
         for (IssueSchedule.Row load : loads) {
             assertEquals(-1, load.loadStart(), load.toString());
-            assertTrue(load.addressDependencies().isEmpty(), load.toString());
+            assertTrue(load.addressDependencies().length == 0, load.toString());
         }
     }
 

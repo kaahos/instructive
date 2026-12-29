@@ -12,9 +12,7 @@ import instructive.disassemble.RegisterModel;
 import instructive.disassemble.RegisterUsage;
 import java.util.ArrayList;
 import java.util.BitSet;
-import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -173,7 +171,7 @@ public final class AllocationInLoopRule {
         final BitSet body;
         // roots(user, register), by user then register: the walk starts afresh at each, so
         // its result depends on nothing else.
-        final RegisterCache<Map<Integer, BitSet>> cache = new RegisterCache<>();
+        final RegisterCache<Roots> cache = new RegisterCache<>();
 
         Tracer(DependencyGraph graph, List<Optional<Operation>> described, BitSet body) {
             this.graph = graph;
@@ -187,25 +185,37 @@ public final class AllocationInLoopRule {
             BitSet fastPath = new BitSet();
             fastPath.set(store);
             // The stored value is a bump of the TLAB's top.
-            Map<Integer, BitSet> stored = roots(store, top.source());
-            List<Integer> bumps = stored.keySet().stream().filter(root -> operation(root) instanceof Bump).toList();
-            if (bumps.size() != 1) {
+            Roots stored = roots(store, top.source());
+            int bump = -1;
+            for (int k = 0; k < stored.size(); k++) {
+                if (operation(stored.root(k)) instanceof Bump) {
+                    if (bump >= 0) {
+                        return null;
+                    }
+                    bump = stored.root(k);
+                }
+            }
+            if (bump < 0) {
                 return null;
             }
-            int bump = bumps.get(0);
             Bump add = (Bump) operation(bump);
             fastPath.set(bump);
-            fastPath.or(stored.get(bump));
+            fastPath.or(stored.moves(bump));
             // One of the bump's sources is the TLAB's top, loaded from the same field.
             int load = -1;
             for (String source : add.sources()) {
-                Map<Integer, BitSet> roots = roots(bump, source);
-                List<Integer> loads = roots.keySet().stream()
-                        .filter(root -> operation(root) instanceof ThreadLoad field && field.offset() == top.offset())
-                        .toList();
-                if (loads.size() == 1) {
-                    load = loads.get(0);
-                    fastPath.or(roots.get(load));
+                Roots roots = roots(bump, source);
+                int only = -1;
+                int found = 0;
+                for (int k = 0; k < roots.size(); k++) {
+                    if (operation(roots.root(k)) instanceof ThreadLoad field && field.offset() == top.offset()) {
+                        only = roots.root(k);
+                        found++;
+                    }
+                }
+                if (found == 1) {
+                    load = only;
+                    fastPath.or(roots.moves(load));
                     break;
                 }
             }
@@ -226,7 +236,7 @@ public final class AllocationInLoopRule {
                 RegisterUsage usage = graph.usage(i);
                 // Its address registers: what it reads but doesn't store.
                 for (String register : usage.reads()) {
-                    if (!usage.stored().contains(register) && roots(i, register).containsKey(load)) {
+                    if (!usage.stored().contains(register) && roots(i, register).contains(load)) {
                         initialisation.set(i);
                         break;
                     }
@@ -255,11 +265,12 @@ public final class AllocationInLoopRule {
                 boolean readsBump = false;
                 int end = -1;
                 for (String register : compare.registers()) {
-                    Map<Integer, BitSet> roots = roots(i, register);
-                    if (roots.containsKey(bump)) {
+                    Roots roots = roots(i, register);
+                    if (roots.contains(bump)) {
                         readsBump = true;
                     }
-                    for (int root : roots.keySet()) {
+                    for (int k = 0; k < roots.size(); k++) {
+                        int root = roots.root(k);
                         if (operation(root) instanceof ThreadLoad field && field.offset() != topOffset) {
                             end = root;
                         }
@@ -281,15 +292,15 @@ public final class AllocationInLoopRule {
         // this iteration or from the one before, each with the moves on the way. More than
         // one can reach where the control flow graph lets an uncommon trap's call fall
         // through; the callers pick the one with the shape they need.
-        private Map<Integer, BitSet> roots(int user, String register) {
+        private Roots roots(int user, String register) {
             return cache.get(user, register, r -> {
-                Map<Integer, BitSet> roots = new LinkedHashMap<>();
+                Roots roots = new Roots();
                 roots(user, r, new BitSet(), roots, 0);
-                return Collections.unmodifiableMap(roots);
+                return roots;
             });
         }
 
-        private void roots(int user, String register, BitSet moves, Map<Integer, BitSet> roots, int depth) {
+        private void roots(int user, String register, BitSet moves, Roots roots, int depth) {
             if (depth > 8) {
                 return;
             }
@@ -300,13 +311,60 @@ public final class AllocationInLoopRule {
                     roots(writer, move.source(), moves, roots, depth + 1);
                     moves.clear(writer);
                 } else {
-                    roots.computeIfAbsent(writer, root -> (BitSet) moves.clone());
+                    roots.addIfAbsent(writer, moves);
                 }
             }
         }
 
         private Operation operation(int i) {
             return described.get(i).orElse(null);
+        }
+    }
+
+    // The roots a value may come from, in the order found, each with the moves on the way
+    // to it (a handful: searched in order). Not changed once cached.
+    private static final class Roots {
+        private int[] roots = new int[2];
+        private BitSet[] moves = new BitSet[2];
+        private int size;
+
+        int size() {
+            return size;
+        }
+
+        int root(int k) {
+            return roots[k];
+        }
+
+        boolean contains(int root) {
+            return indexOf(root) >= 0;
+        }
+
+        // The moves on the way to a root it contains.
+        BitSet moves(int root) {
+            return moves[indexOf(root)];
+        }
+
+        // Records a root, with a copy of the moves, unless already there.
+        void addIfAbsent(int root, BitSet path) {
+            if (contains(root)) {
+                return;
+            }
+            if (size == roots.length) {
+                roots = java.util.Arrays.copyOf(roots, size * 2);
+                moves = java.util.Arrays.copyOf(moves, size * 2);
+            }
+            roots[size] = root;
+            moves[size++] = (BitSet) path.clone();
+        }
+
+        private int indexOf(int root) {
+            for (int k = 0; k < size; k++) {
+                if (roots[k] == root) {
+                    return k;
+                }
+            }
+            return -1;
         }
     }
 }

@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.ToLongFunction;
 
 /**
@@ -181,19 +180,26 @@ public final class CardMarkRule {
         CardMarkInLoop.CardMark mark(int dirty, long[] samples) {
             CardStore store = (CardStore) operation(dirty);
             // The card's address: the table's base plus the card index.
-            Map<Object, BitSet> address = roots.withPaths(dirty, store.address());
-            List<Integer> indexes = address.keySet().stream().filter(root -> operation(root) instanceof CardIndex)
-                    .map(root -> (Integer) root).toList();
-            if (indexes.size() != 1) {
+            CardRoots.RootPaths address = roots.withPaths(dirty, store.address());
+            int found = -1;
+            for (int k = 0; k < address.size(); k++) {
+                if (operation(address.root(k)) instanceof CardIndex) {
+                    if (found >= 0) {
+                        return null;
+                    }
+                    found = k;
+                }
+            }
+            if (found < 0) {
                 return null;
             }
-            int index = indexes.get(0);
-            BitSet barrier = (BitSet) address.get(index).clone();
+            int index = address.root(found);
+            BitSet barrier = (BitSet) address.path(found).clone();
             barrier.set(index);
             barrier.set(dirty);
             // The reference store the barrier follows: its address and the shifted value
             // come from the same instructions.
-            Set<Object> shifted = roots.of(index, ((CardIndex) operation(index)).source());
+            CardRoots.Roots shifted = roots.of(index, ((CardIndex) operation(index)).source());
             // The nearest, the first of equals: looked up by the shifted value's roots.
             int referenceStore = -1;
             BitSet stores = roots.storesAddressedFrom(shifted);
@@ -242,13 +248,9 @@ public final class CardMarkRule {
             return Math.abs(a - b);
         }
 
-        private Operation operation(int i) {
-            return described.get(i).orElse(null);
-        }
-
         // An instruction's operation, or null if `root` is an invariant register.
-        private Operation operation(Object root) {
-            return root instanceof Integer i ? operation(i.intValue()) : null;
+        private Operation operation(int root) {
+            return CardRoots.isInstruction(root) ? described.get(root).orElse(null) : null;
         }
     }
 }
